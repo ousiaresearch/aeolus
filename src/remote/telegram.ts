@@ -141,6 +141,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "quota", description: "Live Gemini & Claude/GPT dual-pool headroom" },
   { command: "model", description: "Switch active model (paginated inline picker)" },
   { command: "mode", description: "Switch execution mode (default/plan/auto)" },
+  { command: "yolo", description: "Toggle private-DM auto-approval (keeps hard-deny)" },
   { command: "verbose", description: "Set tool verbosity (off/compact/normal/verbose/log)" },
   { command: "pivot", description: "Smart dual-pool quota pivot" },
   { command: "sessions", description: "Browse and resume recent sessions" },
@@ -2207,6 +2208,7 @@ export class TelegramGateway {
           "- `/quota` — live Gemini & Claude/GPT dual-pool headroom",
           "- `/model [name]` — paginated pool/model picker or direct switch",
           "- `/mode [name]` — switch execution mode (`default` / `plan` / `auto`)",
+          "- `/yolo [on|off|status]` — toggle private-DM auto-approval (keeps hard-deny & ESTOP)",
           "- `/verbose [off|compact|normal|verbose|log]` — tool progress verbosity",
           "- `/pivot [model]` — smart quota pool pivot",
           "- `/sessions` — paginated inline session resumer",
@@ -2303,7 +2305,7 @@ export class TelegramGateway {
         ...quotaLines,
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
         `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
-        `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
+        `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · YOLO: ${snap.yolo ? "**ON**" : "off"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
         `> Workspace: \`${snap.cwd}\``,
       ];
       const statusGroup = `st-${Date.now()}-${randomBytes(2).toString("hex")}`;
@@ -2440,6 +2442,51 @@ export class TelegramGateway {
         ...threadOpt,
         reply_markup: { inline_keyboard: keyboard },
       });
+      return;
+    }
+
+    if (cmd === "/yolo") {
+      if (!route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 `/yolo` is restricted to private DM chats (refused in shared groups/threads).",
+          threadOpt,
+        );
+        return;
+      }
+      const sub = arg.toLowerCase();
+      if (sub === "status") {
+        const snap = this.opts.bridge.getSnapshot();
+        await this.sendTextSafe(
+          chatId,
+          snap.yolo
+            ? "⚡ **YOLO mode is ON** (hard-deny floor, user denyRules, promptvars & ESTOP remain enforced). Run `/yolo off` to restore interactive approvals."
+            : "🛡 **YOLO mode is OFF** (interactive tool approvals active). Run `/yolo` or `/yolo on` to enable.",
+          threadOpt,
+        );
+        return;
+      }
+      const res =
+        sub === "on" || sub === "enable" || sub === "true" || sub === "1"
+          ? this.opts.bridge.setYolo(true)
+          : sub === "off" || sub === "disable" || sub === "false" || sub === "0"
+            ? this.opts.bridge.setYolo(false)
+            : sub === ""
+              ? this.opts.bridge.toggleYolo()
+              : null;
+      if (!res) {
+        await this.sendTextSafe(
+          chatId,
+          "Usage: `/yolo` (toggle), `/yolo on`, `/yolo off`, or `/yolo status`",
+          threadOpt,
+        );
+        return;
+      }
+      await this.sendTextSafe(
+        chatId,
+        res.ok ? (res.yolo ? `⚡ **${res.message}**` : `🛡 ${res.message}`) : `⚠ ${res.message}`,
+        threadOpt,
+      );
       return;
     }
 

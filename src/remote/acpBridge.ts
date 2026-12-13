@@ -65,6 +65,7 @@ export interface BridgeSnapshot {
   activity: AgentActivityState;
   statusNote: string;
   paused: boolean;
+  yolo: boolean;
   models: AcpModelInfo[];
   currentModelId: string;
   modes: AcpModeInfo[];
@@ -361,6 +362,7 @@ export class RemoteAcpBridge {
       activity: "connecting",
       statusNote: "Connecting to agy acp…",
       paused: isEstopActive(this.opts.estopPath),
+      yolo: false,
       models: [],
       currentModelId: "",
       modes: [],
@@ -736,6 +738,23 @@ export class RemoteAcpBridge {
       return;
     }
 
+    // 2.4 Private-DM YOLO mode: auto-approve non-blocked tool calls
+    //     (never overrides ESTOP, hard-deny floor, user denyRules, supervised-daemon guard, or promptvars `ask`).
+    if (this.state.yolo && staticHit?.decision !== "ask") {
+      const allowOpt =
+        req.options.find((o) => o.kind === "allow_once" || Boolean(o.kind?.includes("allow"))) ??
+        req.options[0];
+      if (allowOpt) {
+        this.client?.respondPermission(req.rpcId, allowOpt.optionId);
+        this.emit({
+          type: "notice",
+          level: "info",
+          message: `⚡ YOLO auto-allowed: ${this.scrub(req.toolCall.title ?? "tool")}`,
+        });
+        return;
+      }
+    }
+
     // 2.5 Session-scoped "Always" allowlist (never overrides hard-deny, ESTOP, promptvars `ask`, or subshells)
     if (staticHit?.decision !== "ask" && this.alwaysAllowedKeys.size > 0) {
       const derived = deriveAlwaysAllowKeys({
@@ -1077,6 +1096,9 @@ export class RemoteAcpBridge {
   setPaused(paused: boolean, reason = "Paused remotely"): boolean {
     setEstopState(paused, reason, this.opts.estopPath);
     this.state.paused = paused;
+    if (paused) {
+      this.state.yolo = false;
+    }
     if (paused && this.state.pendingApproval) {
       this.respondPermission(
         this.state.pendingApproval.approvalId,
@@ -1093,9 +1115,35 @@ export class RemoteAcpBridge {
     return paused;
   }
 
+  setYolo(enabled: boolean): { ok: boolean; yolo: boolean; message: string } {
+    if (enabled && isEstopActive(this.opts.estopPath)) {
+      return {
+        ok: false,
+        yolo: false,
+        message: "Cannot enable YOLO while ESTOP /pause is active — run /unpause first",
+      };
+    }
+    this.state.yolo = enabled;
+    const message = enabled
+      ? "YOLO mode ON — auto-approving tool calls (hard-deny floor, user denyRules, promptvars & ESTOP remain enforced)"
+      : "YOLO mode OFF — interactive tool approvals restored";
+    this.emit({
+      type: "notice",
+      level: enabled ? "warning" : "info",
+      message: enabled ? `⚡ ${message}` : `🛡 ${message}`,
+    });
+    this.broadcastSnapshot();
+    return { ok: true, yolo: this.state.yolo, message };
+  }
+
+  toggleYolo(): { ok: boolean; yolo: boolean; message: string } {
+    return this.setYolo(!this.state.yolo);
+  }
+
   close(): void {
     this.closed = true;
     this.reconnecting = false;
+    this.state.yolo = false;
     this.alwaysAllowedKeys.clear();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

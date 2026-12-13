@@ -777,4 +777,133 @@ describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow,
       mock.bridge.close();
     }
   });
+
+  test("Telegram /yolo toggles private-DM auto-approval while enforcing group refusal, hard-deny, promptvars, and ESTOP", async () => {
+    const mock = makeRichMockBridge();
+    await mock.bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 400;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      groupAllowedChats: ["-100999"],
+      requireMention: false,
+      bridge: mock.bridge,
+      receiptsPath: join(tempDir, "receipts.json"),
+      streamingTransport: "edit",
+      streamDebounceMs: 10,
+      apiCall,
+    });
+    gw.start();
+
+    try {
+      // 1. Group chat /yolo is refused and never enables YOLO
+      await gw.handleUpdate({
+        update_id: 1,
+        message: {
+          message_id: 1,
+          from: { id: 42 },
+          chat: { id: -100999, type: "supergroup" },
+          text: "/yolo",
+        },
+      });
+      expect(mock.bridge.getSnapshot().yolo).toBe(false);
+      expect(String(apiCalls.filter((c) => c.method === "sendMessage").pop()!.body.text)).toContain(
+        "restricted to private DM",
+      );
+
+      // 2. Private DM /yolo enables YOLO and auto-approves normal commands
+      await gw.handleUpdate({
+        update_id: 2,
+        message: { message_id: 2, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo" },
+      });
+      expect(mock.bridge.getSnapshot().yolo).toBe(true);
+
+      mock.triggerPermission({
+        rpcId: 201,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-201",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "mkdir -p /tmp/aeolus-yolo-test" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(mock.permissionResponses).toContainEqual({ rpcId: 201, optionId: "allow_once" });
+
+      // 3. Hard-deny floor STILL blocks rm -rf / even in YOLO mode
+      mock.triggerPermission({
+        rpcId: 202,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-202",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "rm -rf /" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(mock.permissionResponses).toContainEqual({ rpcId: 202, optionId: null });
+
+      // 4. Bash promptvars STILL require explicit manual approval even in YOLO mode
+      mock.triggerPermission({
+        rpcId: 203,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-203",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "echo ${foo@P}" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      expect(mock.bridge.getSnapshot().pendingApproval?.rpcId).toBe(203);
+      mock.bridge.respondPermission(mock.bridge.getSnapshot().pendingApproval!.approvalId, null);
+
+      // 5. ESTOP /pause forces YOLO off and blocks /yolo on until unpaused
+      mock.bridge.setPaused(true, "test estop");
+      expect(mock.bridge.getSnapshot().yolo).toBe(false);
+      await gw.handleUpdate({
+        update_id: 3,
+        message: { message_id: 3, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo on" },
+      });
+      expect(mock.bridge.getSnapshot().yolo).toBe(false);
+      mock.bridge.setPaused(false, "clear estop");
+
+      // 6. /yolo on then /yolo off restores interactive approvals cleanly
+      await gw.handleUpdate({
+        update_id: 4,
+        message: { message_id: 4, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo on" },
+      });
+      expect(mock.bridge.getSnapshot().yolo).toBe(true);
+      await gw.handleUpdate({
+        update_id: 5,
+        message: { message_id: 5, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo off" },
+      });
+      expect(mock.bridge.getSnapshot().yolo).toBe(false);
+    } finally {
+      gw.stop();
+      mock.bridge.close();
+    }
+  });
 });
