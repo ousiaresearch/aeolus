@@ -267,15 +267,16 @@ export function buildMobileAppHtml(): string {
 <script>
 (() => {
   const qs = new URLSearchParams(location.search);
-  const urlToken = qs.get("token");
+  let urlToken = qs.get("token");
   if (urlToken) {
-    localStorage.setItem("agy_remote_token", urlToken);
     history.replaceState({}, "", location.pathname);
   }
-  let token = localStorage.getItem("agy_remote_token") || "";
   let ws = null;
   let snap = null;
   let reconnectMs = 1000;
+  let emptyPlaceholder = null;
+  const msgNodes = new Map();
+  let renderedApprovalId = null;
 
   const $ = (id) => document.getElementById(id);
   const messagesEl = $("messages");
@@ -353,6 +354,146 @@ export function buildMobileAppHtml(): string {
     return frag;
   }
 
+  function formatToolBodyHtml(tc) {
+    if (tc.diffText) {
+      return tc.diffText.split("\\n").map((line) => {
+        const cls = line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-del" : "";
+        return "<span class='" + cls + "'>" + esc(line) + "</span>";
+      }).join("\\n");
+    }
+    if (tc.outputText) {
+      return esc(tc.outputText.slice(0, 2000));
+    }
+    return "";
+  }
+
+  function createMessageEntry(m) {
+    const card = document.createElement("div");
+    card.className = "msg " + m.role;
+    card.setAttribute("data-msg-id", m.id);
+
+    const head = document.createElement("div");
+    head.className = "msg-head";
+    const labelSpan = document.createElement("span");
+    head.appendChild(labelSpan);
+
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "copy-btn";
+    copyBtn.type = "button";
+    copyBtn.textContent = "Copy";
+    copyBtn.style.display = "none";
+    head.appendChild(copyBtn);
+    card.appendChild(head);
+
+    const thoughtDet = document.createElement("details");
+    thoughtDet.className = "tool";
+    thoughtDet.style.display = "none";
+    const thoughtSum = document.createElement("summary");
+    const thoughtPre = document.createElement("pre");
+    thoughtPre.className = "code";
+    thoughtPre.style.margin = "6px 0 0";
+    thoughtDet.appendChild(thoughtSum);
+    thoughtDet.appendChild(thoughtPre);
+    card.appendChild(thoughtDet);
+
+    const bodyHost = document.createElement("div");
+    card.appendChild(bodyHost);
+
+    const toolHost = document.createElement("div");
+    card.appendChild(toolHost);
+
+    const entry = {
+      card,
+      labelSpan,
+      copyBtn,
+      thoughtDet,
+      thoughtSum,
+      thoughtPre,
+      bodyHost,
+      toolHost,
+      toolNodes: new Map(),
+      lastBadge: null,
+      lastThought: null,
+      lastContent: null,
+    };
+    copyBtn.onclick = () => copyText(entry.lastContent || "");
+    return entry;
+  }
+
+  function patchMessageEntry(entry, m) {
+    const badge = m.role === "user" ? "YOU" : (m.modelBadge || m.role.toUpperCase());
+    if (entry.lastBadge !== badge) {
+      entry.labelSpan.textContent = badge;
+      entry.lastBadge = badge;
+    }
+
+    const thoughtText = m.thought || "";
+    if (entry.lastThought !== thoughtText) {
+      entry.lastThought = thoughtText;
+      if (thoughtText) {
+        entry.thoughtDet.style.display = "";
+        entry.thoughtSum.textContent = "Reasoning (" + thoughtText.length + " chars)";
+        entry.thoughtPre.textContent = thoughtText;
+      } else {
+        entry.thoughtDet.style.display = "none";
+      }
+    }
+
+    const contentText = m.content || "";
+    if (entry.lastContent !== contentText) {
+      entry.lastContent = contentText;
+      entry.copyBtn.style.display = contentText ? "" : "none";
+      entry.bodyHost.replaceChildren();
+      if (contentText) {
+        entry.bodyHost.appendChild(renderRichBody(contentText));
+      }
+    }
+
+    const activeToolIds = new Set();
+    for (const tc of (m.toolCalls || [])) {
+      const tid = tc.toolCallId || tc.title;
+      activeToolIds.add(tid);
+      let tn = entry.toolNodes.get(tid);
+      if (!tn) {
+        const det = document.createElement("details");
+        det.className = "tool";
+        const sum = document.createElement("summary");
+        const pre = document.createElement("pre");
+        pre.className = "code";
+        pre.style.margin = "6px 0 0";
+        pre.style.display = "none";
+        det.appendChild(sum);
+        det.appendChild(pre);
+        entry.toolHost.appendChild(det);
+        tn = { det, sum, pre, lastSum: "", lastBody: "" };
+        entry.toolNodes.set(tid, tn);
+      }
+      const icon = tc.status === "completed" ? "✓" : tc.status === "failed" ? "✖" : "◐";
+      const sumText = icon + " " + (tc.title || "tool");
+      if (tn.lastSum !== sumText) {
+        tn.sum.textContent = sumText;
+        tn.lastSum = sumText;
+      }
+      const bodyHtml = formatToolBodyHtml(tc);
+      if (tn.lastBody !== bodyHtml) {
+        tn.lastBody = bodyHtml;
+        if (bodyHtml) {
+          tn.pre.style.display = "";
+          tn.pre.innerHTML = bodyHtml;
+        } else {
+          tn.pre.style.display = "none";
+          tn.pre.textContent = "";
+        }
+      }
+    }
+    for (const [tid, tn] of entry.toolNodes.entries()) {
+      if (!activeToolIds.has(tid)) {
+        tn.det.remove();
+        entry.toolNodes.delete(tid);
+      }
+    }
+  }
+
   function renderSnapshot(s) {
     snap = s;
     const busy = ["thinking","working","tool_use"].includes(s.activity);
@@ -374,77 +515,65 @@ export function buildMobileAppHtml(): string {
     sendBtn.className = busy ? "stop" : "";
 
     const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
-    messagesEl.innerHTML = "";
-    if (!s.messages || s.messages.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "msg system";
-      empty.textContent = "Connected to " + (s.agentInfo || "Antigravity ACP") + " in " + s.cwd + ". Send a prompt below.";
-      messagesEl.appendChild(empty);
+    const list = s.messages || [];
+    if (list.length === 0) {
+      for (const entry of msgNodes.values()) entry.card.remove();
+      msgNodes.clear();
+      if (!emptyPlaceholder) {
+        emptyPlaceholder = document.createElement("div");
+        emptyPlaceholder.className = "msg system";
+        messagesEl.appendChild(emptyPlaceholder);
+      }
+      emptyPlaceholder.textContent = "Connected to " + (s.agentInfo || "Antigravity ACP") + " in " + s.cwd + ". Send a prompt below.";
     } else {
-      for (const m of s.messages) {
-        const card = document.createElement("div");
-        card.className = "msg " + m.role;
-        const head = document.createElement("div");
-        head.className = "msg-head";
-        head.innerHTML = "<span>" + esc(m.role === "user" ? "YOU" : (m.modelBadge || m.role.toUpperCase())) + "</span>";
-        if (m.content) {
-          const cb = document.createElement("button");
-          cb.className = "copy-btn";
-          cb.type = "button";
-          cb.textContent = "Copy";
-          cb.onclick = () => copyText(m.content);
-          head.appendChild(cb);
+      if (emptyPlaceholder) {
+        emptyPlaceholder.remove();
+        emptyPlaceholder = null;
+      }
+      const nextIds = new Set(list.map((m) => m.id));
+      for (const [id, entry] of msgNodes.entries()) {
+        if (!nextIds.has(id)) {
+          entry.card.remove();
+          msgNodes.delete(id);
         }
-        card.appendChild(head);
-        if (m.thought) {
-          const det = document.createElement("details");
-          det.className = "tool";
-          det.innerHTML = "<summary>Reasoning (" + m.thought.length + " chars)</summary><pre class='code' style='margin:6px 0 0'>" + esc(m.thought) + "</pre>";
-          card.appendChild(det);
+      }
+      for (const m of list) {
+        let entry = msgNodes.get(m.id);
+        if (!entry) {
+          entry = createMessageEntry(m);
+          msgNodes.set(m.id, entry);
+          messagesEl.appendChild(entry.card);
         }
-        if (m.content) card.appendChild(renderRichBody(m.content));
-        for (const tc of (m.toolCalls || [])) {
-          const det = document.createElement("details");
-          det.className = "tool";
-          const icon = tc.status === "completed" ? "✓" : tc.status === "failed" ? "✖" : "◐";
-          let body = "";
-          if (tc.diffText) {
-            body = tc.diffText.split("\\n").map((line) => {
-              const cls = line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-del" : "";
-              return "<span class='" + cls + "'>" + esc(line) + "</span>";
-            }).join("\\n");
-          } else if (tc.outputText) {
-            body = esc(tc.outputText.slice(0, 2000));
-          }
-          det.innerHTML = "<summary>" + icon + " " + esc(tc.title) + "</summary>" + (body ? "<pre class='code' style='margin:6px 0 0'>" + body + "</pre>" : "");
-          card.appendChild(det);
-        }
-        messagesEl.appendChild(card);
+        patchMessageEntry(entry, m);
       }
     }
     if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
 
     const ah = $("approvalHost");
-    ah.innerHTML = "";
-    if (s.pendingApproval) {
-      const ap = s.pendingApproval;
-      const card = document.createElement("div");
-      card.className = "approval-card";
-      const payloadText = typeof ap.rawInput === "string" ? ap.rawInput : JSON.stringify(ap.rawInput || {}, null, 2);
-      card.innerHTML = "<div class='approval-title'>⚠ Permission Required: " + esc(ap.title) + "</div><div class='approval-payload'>" + esc(payloadText) + "</div>";
-      const actions = document.createElement("div");
-      actions.className = "approval-actions";
-      for (const opt of (ap.options || [])) {
-        const b = document.createElement("button");
-        const isDeny = opt.kind.includes("reject");
-        b.className = "btn " + (isDeny ? "deny" : "ok");
-        b.type = "button";
-        b.textContent = opt.name;
-        b.onclick = () => sendAction({ type: "permission", approvalId: ap.approvalId, optionId: opt.optionId });
-        actions.appendChild(b);
+    const nextApprovalId = s.pendingApproval ? s.pendingApproval.approvalId : null;
+    if (nextApprovalId !== renderedApprovalId) {
+      renderedApprovalId = nextApprovalId;
+      ah.innerHTML = "";
+      if (s.pendingApproval) {
+        const ap = s.pendingApproval;
+        const card = document.createElement("div");
+        card.className = "approval-card";
+        const payloadText = typeof ap.rawInput === "string" ? ap.rawInput : JSON.stringify(ap.rawInput || {}, null, 2);
+        card.innerHTML = "<div class='approval-title'>⚠ Permission Required: " + esc(ap.title) + "</div><div class='approval-payload'>" + esc(payloadText) + "</div>";
+        const actions = document.createElement("div");
+        actions.className = "approval-actions";
+        for (const opt of (ap.options || [])) {
+          const b = document.createElement("button");
+          const isDeny = opt.kind.includes("reject");
+          b.className = "btn " + (isDeny ? "deny" : "ok");
+          b.type = "button";
+          b.textContent = opt.name;
+          b.onclick = () => sendAction({ type: "permission", approvalId: ap.approvalId, optionId: opt.optionId });
+          actions.appendChild(b);
+        }
+        card.appendChild(actions);
+        ah.appendChild(card);
       }
-      card.appendChild(actions);
-      ah.appendChild(card);
     }
   }
 
@@ -455,9 +584,16 @@ export function buildMobileAppHtml(): string {
     }
     fetch("/api/action", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token },
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    }).then((r) => r.json()).then((d) => {
+    }).then((r) => {
+      if (r.status === 401) {
+        $("authGate").classList.add("open");
+        throw new Error("Unauthorized");
+      }
+      return r.json();
+    }).then((d) => {
       if (d.message) showToast(d.message);
       if (d.snapshot) renderSnapshot(d.snapshot);
     }).catch(() => showToast("Not connected"));
@@ -511,15 +647,41 @@ export function buildMobileAppHtml(): string {
   function closeSheet() { $("sheetBackdrop").classList.remove("open"); }
   $("sheetBackdrop").onclick = (e) => { if (e.target === $("sheetBackdrop")) closeSheet(); };
 
-  function connect() {
-    if (!token) {
-      $("authGate").classList.add("open");
-      $("statusText").textContent = "Authentication required";
-      return;
+  async function exchangeToken(rawToken) {
+    const res = await fetch("/api/auth", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: rawToken }),
+    });
+    return res.ok;
+  }
+
+  async function connect() {
+    if (urlToken) {
+      const oneTime = urlToken;
+      urlToken = null;
+      try {
+        await exchangeToken(oneTime);
+      } catch {}
+    }
+    try {
+      const probe = await fetch("/api/state", { credentials: "same-origin" });
+      if (probe.status === 401) {
+        $("authGate").classList.add("open");
+        $("statusText").textContent = "Authentication required";
+        return;
+      }
+      if (probe.ok) {
+        const data = await probe.json();
+        if (data && data.snapshot) renderSnapshot(data.snapshot);
+      }
+    } catch {
+      // Fall through to WebSocket reconnect loop
     }
     $("authGate").classList.remove("open");
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/ws?token=" + encodeURIComponent(token));
+    ws = new WebSocket(proto + "//" + location.host + "/ws");
     ws.onopen = () => {
       reconnectMs = 1000;
       $("connDot").className = "dot ok";
@@ -529,11 +691,19 @@ export function buildMobileAppHtml(): string {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot" && msg.snapshot) renderSnapshot(msg.snapshot);
         else if (msg.type === "notice" && msg.message) showToast(msg.message);
-        else if (msg.type === "delta" && snap && snap.messages.length) {
+        else if ((msg.type === "delta" || msg.type === "thought") && snap && snap.messages.length) {
           const last = snap.messages[snap.messages.length - 1];
           if (last && last.role === "assistant") {
-            last.content = msg.fullText;
-            renderSnapshot(snap);
+            const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+            if (msg.type === "delta") last.content = msg.fullText;
+            else last.thought = (last.thought || "") + (msg.text || "");
+            const entry = msgNodes.get(last.id);
+            if (entry) {
+              patchMessageEntry(entry, last);
+              if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+            } else {
+              renderSnapshot(snap);
+            }
           }
         }
       } catch {}
@@ -541,8 +711,6 @@ export function buildMobileAppHtml(): string {
     ws.onclose = (ev) => {
       $("connDot").className = "dot err";
       if (ev.code === 4401) {
-        localStorage.removeItem("agy_remote_token");
-        token = "";
         $("authGate").classList.add("open");
         showToast("Invalid bearer token");
         return;
@@ -553,10 +721,16 @@ export function buildMobileAppHtml(): string {
     };
   }
 
-  $("tokenSaveBtn").onclick = () => {
-    token = $("tokenInput").value.trim();
-    if (!token) return;
-    localStorage.setItem("agy_remote_token", token);
+  $("tokenSaveBtn").onclick = async () => {
+    const raw = $("tokenInput").value.trim();
+    if (!raw) return;
+    const ok = await exchangeToken(raw).catch(() => false);
+    if (!ok) {
+      showToast("Invalid bearer token");
+      return;
+    }
+    $("tokenInput").value = "";
+    $("authGate").classList.remove("open");
     connect();
   };
 

@@ -28,10 +28,47 @@ interface WsData {
   authorized: boolean;
 }
 
+export const AUTH_COOKIE_NAME = "aeolus_token";
+
+function extractCookieValue(cookieHeader: string, name: string): string {
+  if (!cookieHeader) return "";
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
+    }
+  }
+  return "";
+}
+
+function buildAuthCookieHeader(token: string, req: Request, url: URL): string {
+  const isSecure =
+    url.protocol === "https:" ||
+    (req.headers.get("x-forwarded-proto") ?? "").toLowerCase().split(",")[0]?.trim() === "https";
+  return `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/${isSecure ? "; Secure" : ""}`;
+}
+
+function buildClearCookieHeader(req: Request, url: URL): string {
+  const isSecure =
+    url.protocol === "https:" ||
+    (req.headers.get("x-forwarded-proto") ?? "").toLowerCase().split(",")[0]?.trim() === "https";
+  return `${AUTH_COOKIE_NAME}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${isSecure ? "; Secure" : ""}`;
+}
+
 function extractRequestToken(req: Request, url: URL): string {
   const auth = req.headers.get("authorization") ?? "";
   if (auth.toLowerCase().startsWith("bearer ")) {
     return auth.slice(7).trim();
+  }
+  const cookieToken = extractCookieValue(req.headers.get("cookie") ?? "", AUTH_COOKIE_NAME);
+  if (cookieToken) {
+    return cookieToken;
   }
   return url.searchParams.get("token")?.trim() ?? "";
 }
@@ -87,12 +124,62 @@ export function createMobileWebFetchHandler(opts: {
     const url = new URL(req.url);
 
     if (url.pathname === "/" || url.pathname === "/index.html") {
+      // One-time `?token=` exchange: mint HttpOnly cookie and 302-strip token from browser URL/history
+      const queryToken = url.searchParams.get("token")?.trim() ?? "";
+      if (queryToken && constantTimeTokenEqual(queryToken, opts.token)) {
+        return new Response(null, {
+          status: 302,
+          headers: {
+            Location: url.pathname,
+            "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
+            "Cache-Control": "no-store",
+            "Referrer-Policy": "no-referrer",
+          },
+        });
+      }
       return new Response(html, {
         headers: {
           "Content-Type": "text/html; charset=utf-8",
           "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
         },
       });
+    }
+
+    if (url.pathname === "/api/auth" && req.method === "POST") {
+      return req
+        .json()
+        .then((body) => {
+          const candidate =
+            body && typeof body === "object" && typeof (body as Record<string, unknown>).token === "string"
+              ? String((body as Record<string, unknown>).token).trim()
+              : "";
+          if (!constantTimeTokenEqual(candidate, opts.token)) {
+            return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+          }
+          return Response.json(
+            { ok: true },
+            {
+              headers: {
+                "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
+                "Cache-Control": "no-store",
+              },
+            },
+          );
+        })
+        .catch(() => Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 }));
+    }
+
+    if (url.pathname === "/api/logout" && req.method === "POST") {
+      return Response.json(
+        { ok: true },
+        {
+          headers: {
+            "Set-Cookie": buildClearCookieHeader(req, url),
+            "Cache-Control": "no-store",
+          },
+        },
+      );
     }
 
     if (url.pathname === "/manifest.webmanifest") {

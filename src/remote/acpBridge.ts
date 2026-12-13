@@ -637,7 +637,8 @@ export class RemoteAcpBridge {
 
   async newSession(): Promise<{ ok: boolean; message: string }> {
     if (!this.client) return { ok: false, message: "Client not connected" };
-    const sess = await this.client.newSession(this.opts.cwd, this.opts.systemPromptAppend);
+    const append = this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
+    const sess = await this.client.newSession(this.opts.cwd, append);
     this.state.messages = [];
     this.state.sessionTitle = "Remote Session";
     this.applySessionResult(sess);

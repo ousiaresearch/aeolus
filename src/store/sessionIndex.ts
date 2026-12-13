@@ -256,7 +256,7 @@ export class SessionIndexDb {
       }
     }
 
-    // 2. Hermes sessions (~/.hermes/sessions/)
+    // 2. Hermes sessions (~/.hermes/sessions/ flat JSON + ~/.hermes/**/state.db SQLite)
     collectJsonTranscripts(join(home, ".hermes", "sessions"), "hermes", limit, candidates);
 
     // 3. Claude Code projects (~/.claude/projects/)
@@ -309,6 +309,12 @@ export class SessionIndexDb {
       indexedFiles += 1;
     }
 
+    // 2b. Hermes SQLite state.db transcripts (~/.hermes/state.db & ~/.hermes/profiles/*/state.db)
+    const hermesSql = this.syncHermesStateDbs(home, limit, checkFile, markFile);
+    scannedFiles += hermesSql.scanned;
+    indexedFiles += hermesSql.indexed;
+    skippedFiles += hermesSql.skipped;
+
     const totals = this.getCounts();
     return {
       scannedFiles,
@@ -318,6 +324,219 @@ export class SessionIndexDb {
       totalMessages: totals.totalMessages,
       bySource: totals.bySource,
     };
+  }
+
+  private syncHermesStateDbs(
+    home: string,
+    limit: number,
+    checkFile: ReturnType<Database["query"]>,
+    markFile: ReturnType<Database["query"]>,
+  ): { scanned: number; indexed: number; skipped: number } {
+    let scanned = 0;
+    let indexed = 0;
+    let skipped = 0;
+
+    const dbCandidates: Array<{ dbPath: string; profile: string }> = [];
+    const rootStateDb = join(home, ".hermes", "state.db");
+    if (existsSync(rootStateDb)) {
+      dbCandidates.push({ dbPath: rootStateDb, profile: "" });
+    }
+    const profilesRoot = join(home, ".hermes", "profiles");
+    if (existsSync(profilesRoot)) {
+      for (const prof of safeReaddir(profilesRoot)) {
+        const p = join(profilesRoot, prof, "state.db");
+        if (existsSync(p)) {
+          dbCandidates.push({ dbPath: p, profile: prof });
+        }
+      }
+    }
+
+    interface HermesSessionRow {
+      id: string;
+      title: string | null;
+      display_name: string | null;
+      cwd: string | null;
+      model: string | null;
+      profile_name: string | null;
+      started_at: number | null;
+      last_activity_at: number | null;
+      message_count: number | null;
+      input_tokens: number | null;
+      output_tokens: number | null;
+      cache_read_tokens: number | null;
+      tool_names: string | null;
+      transcript_revision: number | null;
+    }
+
+    interface HermesMsgRow {
+      role: string | null;
+      content: string | null;
+      tool_name: string | null;
+    }
+
+    for (const candidate of dbCandidates) {
+      if (isForbiddenIndexPath(candidate.dbPath)) {
+        skipped += 1;
+        continue;
+      }
+      let hdb: Database | null = null;
+      try {
+        hdb = new Database(candidate.dbPath, { readonly: true });
+        const tables = hdb
+          .query<{ name: string }, []>(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('sessions', 'messages')",
+          )
+          .all()
+          .map((t) => t.name);
+        if (!tables.includes("sessions") || !tables.includes("messages")) {
+          continue;
+        }
+
+        // Inspect optional columns safely so older Hermes state.db schemas still work
+        const sessCols = new Set(
+          hdb
+            .query<{ name: string }, []>("PRAGMA table_info(sessions)")
+            .all()
+            .map((c) => c.name),
+        );
+        const msgCols = new Set(
+          hdb
+            .query<{ name: string }, []>("PRAGMA table_info(messages)")
+            .all()
+            .map((c) => c.name),
+        );
+
+        const colOrNull = (name: string) => (sessCols.has(name) ? name : `NULL AS ${name}`);
+        const hiddenClause = sessCols.has("hidden") ? "WHERE COALESCE(hidden, 0) = 0" : "";
+        const orderExpr = sessCols.has("last_activity_at")
+          ? "COALESCE(last_activity_at, started_at)"
+          : "started_at";
+
+        const sessRows = hdb
+          .query<HermesSessionRow, [number]>(
+            `SELECT id,
+                    ${colOrNull("title")},
+                    ${colOrNull("display_name")},
+                    ${colOrNull("cwd")},
+                    ${colOrNull("model")},
+                    ${colOrNull("profile_name")},
+                    ${colOrNull("started_at")},
+                    ${colOrNull("last_activity_at")},
+                    ${colOrNull("message_count")},
+                    ${colOrNull("input_tokens")},
+                    ${colOrNull("output_tokens")},
+                    ${colOrNull("cache_read_tokens")},
+                    ${colOrNull("tool_names")},
+                    ${colOrNull("transcript_revision")}
+             FROM sessions
+             ${hiddenClause}
+             ORDER BY ${orderExpr} DESC
+             LIMIT ?`,
+          )
+          .all(limit);
+
+        const msgFilter = msgCols.has("active")
+          ? msgCols.has("compacted")
+            ? "AND (active = 1 OR compacted = 1)"
+            : "AND active = 1"
+          : "";
+        const toolNameExpr = msgCols.has("tool_name") ? "tool_name" : "NULL AS tool_name";
+        const msgStmt = hdb.query<HermesMsgRow, [string]>(
+          `SELECT role, content, ${toolNameExpr}
+           FROM messages
+           WHERE session_id = ? ${msgFilter}
+           ORDER BY id ASC`,
+        );
+
+        for (const row of sessRows) {
+          scanned += 1;
+          const sidKey = `sqlite://${candidate.dbPath}#${row.id}`;
+          const activitySec = Number(row.last_activity_at ?? row.started_at ?? 0);
+          const mtimeMs = Math.round(activitySec * 1000);
+          const revisionSig =
+            Number(row.transcript_revision ?? 0) * 1_000_000 + Number(row.message_count ?? 0);
+
+          const prev = checkFile.get(sidKey) as { mtime_ms: number; size_bytes: number } | null;
+          if (prev && Math.abs(prev.mtime_ms - mtimeMs) < 1 && prev.size_bytes === revisionSig) {
+            skipped += 1;
+            continue;
+          }
+
+          const rawMsgs = msgStmt.all(row.id);
+          const messages: Array<{ role: string; content: string }> = [];
+          const toolCounts: Record<string, number> = {};
+
+          for (const m of rawMsgs) {
+            const role = (m.role ?? "assistant").trim() || "assistant";
+            const content = typeof m.content === "string" ? m.content.trim() : "";
+            if (m.tool_name && m.tool_name.trim()) {
+              toolCounts[m.tool_name.trim()] = (toolCounts[m.tool_name.trim()] ?? 0) + 1;
+            }
+            if (content) {
+              messages.push({ role, content });
+            }
+          }
+
+          if (messages.length === 0) {
+            skipped += 1;
+            continue;
+          }
+
+          if (Object.keys(toolCounts).length === 0 && row.tool_names) {
+            try {
+              const parsedTools = JSON.parse(row.tool_names);
+              if (Array.isArray(parsedTools)) {
+                for (const t of parsedTools) {
+                  if (typeof t === "string" && t.trim()) {
+                    toolCounts[t.trim()] = (toolCounts[t.trim()] ?? 0) + 1;
+                  }
+                }
+              }
+            } catch {
+              // ignore malformed tool_names JSON
+            }
+          }
+
+          const profLabel = candidate.profile || row.profile_name || "";
+          const sessionId = profLabel ? `hermes:${profLabel}:${row.id}` : `hermes:${row.id}`;
+          const firstUser = messages.find((m) => m.role === "user")?.content ?? "";
+          const title =
+            (row.display_name || row.title || firstUser.slice(0, 80) || `Hermes ${row.id.slice(0, 8)}`).trim();
+          const updatedAt =
+            activitySec > 0 ? new Date(activitySec * 1000).toISOString() : new Date().toISOString();
+
+          this.upsertSession(
+            {
+              sessionId,
+              source: "hermes",
+              title,
+              cwd: row.cwd ?? "",
+              model: row.model ?? "",
+              updatedAt,
+              messageCount: messages.length,
+              tokensIn: Number(row.input_tokens ?? 0) || 0,
+              tokensOut: Number(row.output_tokens ?? 0) || 0,
+              cacheRead: Number(row.cache_read_tokens ?? 0) || 0,
+              toolsJson: JSON.stringify(toolCounts),
+              sourcePath: `${candidate.dbPath}#session=${row.id}`,
+            },
+            messages,
+          );
+          markFile.run(sidKey, mtimeMs, revisionSig, sessionId);
+          indexed += 1;
+        }
+      } catch {
+        skipped += 1;
+      } finally {
+        try {
+          hdb?.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return { scanned, indexed, skipped };
   }
 
   getCounts(): {

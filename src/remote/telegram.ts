@@ -30,6 +30,8 @@ export interface TelegramDocument {
 
 export interface TelegramMessage {
   message_id: number;
+  message_thread_id?: number;
+  media_group_id?: string;
   from?: TelegramUser;
   chat: { id: number; type: string };
   text?: string;
@@ -70,12 +72,16 @@ export interface TelegramGatewayOptions {
   allowedUsers: string[];
   bridge: RemoteAcpBridge;
   streamDebounceMs?: number;
+  /** Debounce window (ms) for batching multi-photo Telegram albums (`media_group_id`). Default: 1200ms. */
+  albumDebounceMs?: number;
   pollTimeoutSeconds?: number;
   redactOutputs?: boolean;
   /** Optional path to persist processed update_ids across restarts (prevents duplicate redelivery). */
   receiptsPath?: string;
   /** Optional directory for inbound Telegram photos/documents. */
   inboundDir?: string;
+  /** Optional downloader override for hermetic media/album tests. */
+  downloadFile?: (url: string) => Promise<Uint8Array | null>;
   /** Returns the current cellular-reachable HTTPS Mobile Web Companion URL (with token). */
   getPublicWebUrl?: () => string | null;
   apiCall?: TelegramApiCaller;
@@ -696,11 +702,31 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
  * button taps, `/approve`, `/deny`, `/stop`, `/pause`, and `/status` are processed IMMEDIATELY
  * while a turn is mid-flight!
  */
+interface TelegramRoute {
+  chatId: number;
+  threadId?: number;
+  key: string;
+}
+
+function makeTelegramRoute(chatId: number, threadId?: number): TelegramRoute {
+  return {
+    chatId,
+    threadId,
+    key: threadId !== undefined ? `${chatId}:${threadId}` : String(chatId),
+  };
+}
+
 export class TelegramGateway {
   private opts: Required<
     Pick<
       TelegramGatewayOptions,
-      "token" | "allowedUsers" | "bridge" | "streamDebounceMs" | "pollTimeoutSeconds" | "redactOutputs"
+      | "token"
+      | "allowedUsers"
+      | "bridge"
+      | "streamDebounceMs"
+      | "albumDebounceMs"
+      | "pollTimeoutSeconds"
+      | "redactOutputs"
     >
   > &
     TelegramGatewayOptions;
@@ -708,12 +734,22 @@ export class TelegramGateway {
   private running = false;
   private pollAbort: AbortController | null = null;
   private offset = 0;
-  private activeChatId: number | null = null;
+  private activeRoute: TelegramRoute | null = null;
+  private routeSessions = new Map<string, string>();
+  private pendingAlbums = new Map<
+    string,
+    {
+      route: TelegramRoute;
+      caption: string;
+      attachments: string[];
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private unsubscribeBridge: (() => void) | null = null;
 
   // Detached turn execution + follow-up queue (prevents polling deadlocks!)
   private activeTurnPromise: Promise<void> | null = null;
-  private promptQueue: Array<{ chatId: number; text: string }> = [];
+  private promptQueue: Array<{ route: TelegramRoute; text: string }> = [];
 
   // Live streaming preview state for active turn
   private streamMessageId: number | null = null;
@@ -729,7 +765,7 @@ export class TelegramGateway {
   // Active approval cards mapped by approvalId (preserves full audited prompt text on resolve!)
   private approvalMessages = new Map<
     string,
-    { chatId: number; messageId: number; title: string; cardText: string }
+    { chatId: number; threadId?: number; messageId: number; title: string; cardText: string }
   >();
   private processedReceipts = new Map<number, number>();
   private receiptsPath: string | null;
@@ -741,6 +777,7 @@ export class TelegramGateway {
   constructor(opts: TelegramGatewayOptions) {
     this.opts = {
       streamDebounceMs: 900,
+      albumDebounceMs: 1200,
       pollTimeoutSeconds: 25,
       redactOutputs: true,
       ...opts,
@@ -861,6 +898,10 @@ export class TelegramGateway {
       clearInterval(this.stallWatchdogTimer);
       this.stallWatchdogTimer = null;
     }
+    for (const album of this.pendingAlbums.values()) {
+      clearTimeout(album.timer);
+    }
+    this.pendingAlbums.clear();
     this.pollAbort?.abort();
     this.pollAbort = null;
     this.stopTyping();
@@ -869,12 +910,21 @@ export class TelegramGateway {
     this.unsubscribeBridge = null;
   }
 
-  /** Wait for any currently dispatched detached prompt turn (useful in tests / graceful shutdown). */
+  /** Wait for any pending album debounce windows and currently dispatched detached prompt turns. */
   async waitForIdle(): Promise<void> {
-    while (this.activeTurnPromise) {
-      await this.activeTurnPromise;
+    while (this.pendingAlbums.size > 0 || this.activeTurnPromise) {
+      if (this.activeTurnPromise) {
+        await this.activeTurnPromise;
+      } else if (this.pendingAlbums.size > 0) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
     }
     await this.bridgeEventQueue;
+  }
+
+  /** Exposes per-route (chatId or chatId:threadId) session mapping for diagnostics & tests. */
+  getRouteSessionMap(): Record<string, string> {
+    return Object.fromEntries(this.routeSessions.entries());
   }
 
   private async pollLoop(): Promise<void> {
@@ -940,11 +990,15 @@ export class TelegramGateway {
     }
   }
 
-  private startTyping(chatId: number): void {
+  private startTyping(chatId: number, threadId?: number): void {
     this.stopTyping();
     const sendTyping = () => {
       if (this.opts.bridge.getSnapshot().pendingApproval) return;
-      void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
+      void this.api("sendChatAction", {
+        chat_id: chatId,
+        action: "typing",
+        ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+      }).catch(() => {});
     };
     sendTyping();
     this.typingTimer = setInterval(sendTyping, 3500);
@@ -965,6 +1019,7 @@ export class TelegramGateway {
     chatId: number,
     rawText: string,
     extra?: {
+      threadId?: number;
       reply_markup?: Record<string, unknown>;
       disableHtml?: boolean;
       replyToMessageId?: number;
@@ -977,6 +1032,7 @@ export class TelegramGateway {
       ? chunkTelegramMessage(clean, TELEGRAM_MAX_LEN)
       : chunkTelegramHtmlAware(clean, TELEGRAM_MAX_LEN);
     let lastMsgId: number | null = null;
+    const threadParam = extra?.threadId !== undefined ? { message_thread_id: extra.threadId } : {};
 
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]!;
@@ -988,6 +1044,7 @@ export class TelegramGateway {
       const useHtml = !extra?.disableHtml && htmlText.length <= TELEGRAM_MAX_LEN;
       const body: Record<string, unknown> = {
         chat_id: chatId,
+        ...threadParam,
         text: useHtml ? htmlText : sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
         ...(useHtml ? { parse_mode: "HTML" } : {}),
         ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
@@ -1004,6 +1061,7 @@ export class TelegramGateway {
       ) {
         res = await this.api<{ message_id: number }>("sendMessage", {
           chat_id: chatId,
+          ...threadParam,
           text: sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
           ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
           ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
@@ -1022,7 +1080,8 @@ export class TelegramGateway {
 
       if (res.ok && res.result?.message_id) {
         lastMsgId = res.result.message_id;
-        if (!extra?.isStreamBubble && chatId === this.activeChatId && this.streamMessageId !== null) {
+        const sentRouteKey = makeTelegramRoute(chatId, extra?.threadId).key;
+        if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey && this.streamMessageId !== null) {
           this.streamBuried = true;
         }
       } else if (!res.ok) {
@@ -1110,67 +1169,129 @@ export class TelegramGateway {
    * Dispatches a prompt on a detached async worker so `pollLoop()` NEVER blocks waiting for
    * agent tool calls or permissions! Queues up to 5 follow-up prompts cleanly if busy.
    */
-  private enqueuePrompt(chatId: number, text: string): void {
+  private enqueuePrompt(route: TelegramRoute, text: string): void {
     if (this.activeTurnPromise) {
       if (this.promptQueue.length >= MAX_QUEUED_PROMPTS) {
         void this.sendTextSafe(
-          chatId,
+          route.chatId,
           `⚠ Queue full (${MAX_QUEUED_PROMPTS} pending). Send /stop to cancel the active turn.`,
-          { disableHtml: true },
+          { threadId: route.threadId, disableHtml: true },
         );
         return;
       }
-      this.promptQueue.push({ chatId, text });
+      this.promptQueue.push({ route, text });
       void this.sendTextSafe(
-        chatId,
+        route.chatId,
         `⏳ Queued (#${this.promptQueue.length}) — will run right after the current turn. (Send /stop to interrupt.)`,
-        { disableHtml: true },
+        { threadId: route.threadId, disableHtml: true },
       );
       return;
     }
 
-    this.activeTurnPromise = this.runTurnLoop(chatId, text).finally(() => {
+    this.activeTurnPromise = this.runTurnLoop(route, text).finally(() => {
       this.activeTurnPromise = null;
     });
   }
 
-  private async runTurnLoop(initialChatId: number, initialText: string): Promise<void> {
-    let next: { chatId: number; text: string } | undefined = {
-      chatId: initialChatId,
+  /**
+   * Ensures each Telegram chat / forum topic (`chatId` or `chatId:threadId`) stays bound
+   * to its own ACP session rather than colliding across parallel chats or forum topics.
+   */
+  private async ensureSessionForRoute(route: TelegramRoute): Promise<void> {
+    const mappedSid = this.routeSessions.get(route.key);
+    const currentSid = this.opts.bridge.getSnapshot().sessionId;
+
+    if (mappedSid) {
+      if (mappedSid !== currentSid) {
+        try {
+          const resumed = await this.opts.bridge.resumeSession(mappedSid);
+          if (!resumed.ok) {
+            await this.opts.bridge.newSession();
+          }
+        } catch {
+          try {
+            await this.opts.bridge.newSession();
+          } catch {
+            // proceed on active session
+          }
+        }
+        const afterSid = this.opts.bridge.getSnapshot().sessionId;
+        if (afterSid) this.routeSessions.set(route.key, afterSid);
+      }
+      return;
+    }
+
+    const currentOwnedByOther = currentSid
+      ? Array.from(this.routeSessions.entries()).some(
+          ([k, sid]) => k !== route.key && sid === currentSid,
+        )
+      : false;
+
+    if (currentOwnedByOther) {
+      try {
+        await this.opts.bridge.newSession();
+      } catch {
+        // fallback to existing session if newSession unavailable
+      }
+    }
+    const assignedSid = this.opts.bridge.getSnapshot().sessionId;
+    if (assignedSid) this.routeSessions.set(route.key, assignedSid);
+  }
+
+  private async runTurnLoop(initialRoute: TelegramRoute, initialText: string): Promise<void> {
+    let next: { route: TelegramRoute; text: string } | undefined = {
+      route: initialRoute,
       text: initialText,
     };
 
     while (next && this.running) {
-      const { chatId, text } = next;
-      this.activeChatId = chatId;
+      const { route, text } = next;
+      this.activeRoute = route;
       this.resetStreamState();
-      this.startTyping(chatId);
+      this.startTyping(route.chatId, route.threadId);
       try {
+        await this.ensureSessionForRoute(route);
         const res = await this.opts.bridge.sendPrompt(text);
         await this.bridgeEventQueue;
         this.stopTyping();
         if (!res.ok && res.error) {
           if (this.streamMessageId !== null && !this.streamHasProse) {
-            await this.deleteMessageSafe(chatId, this.streamMessageId);
+            await this.deleteMessageSafe(route.chatId, this.streamMessageId);
           }
           this.resetStreamState();
-          await this.sendTextSafe(chatId, `⚠ ${res.error}`, { disableHtml: true });
+          await this.sendTextSafe(route.chatId, `⚠ ${res.error}`, {
+            threadId: route.threadId,
+            disableHtml: true,
+          });
         }
       } catch (err) {
         await this.bridgeEventQueue;
         this.stopTyping();
         if (this.streamMessageId !== null && !this.streamHasProse) {
-          await this.deleteMessageSafe(chatId, this.streamMessageId);
+          await this.deleteMessageSafe(route.chatId, this.streamMessageId);
         }
         this.resetStreamState();
         await this.sendTextSafe(
-          chatId,
+          route.chatId,
           `⚠ Turn failed: ${err instanceof Error ? err.message : String(err)}`,
-          { disableHtml: true },
+          { threadId: route.threadId, disableHtml: true },
         );
       }
       next = this.promptQueue.shift();
     }
+  }
+
+  private flushAlbum(albumKey: string): void {
+    const entry = this.pendingAlbums.get(albumKey);
+    if (!entry) return;
+    this.pendingAlbums.delete(albumKey);
+    const header =
+      entry.attachments.length > 1
+        ? `[Attached album (${entry.attachments.length} items)]\n${entry.attachments.join("\n")}`
+        : entry.attachments[0] ?? "";
+    const prompt = `${header}\n${entry.caption || "Inspect these attachments."}`.trim();
+    if (!prompt) return;
+    this.enqueuePrompt(entry.route, prompt);
   }
 
   private async downloadInboundMedia(
@@ -1183,10 +1304,14 @@ export class TelegramGateway {
       const info = await this.api<{ file_path?: string }>("getFile", { file_id: fileId });
       if (!info.ok || !info.result?.file_path) return null;
       const dlUrl = `https://api.telegram.org/file/bot${this.opts.token}/${info.result.file_path}`;
-      const res = await fetch(dlUrl);
-      if (!res.ok) return null;
-      const buf = new Uint8Array(await res.arrayBuffer());
-      if (buf.byteLength > MAX_INBOUND_FILE_BYTES) return null;
+      let buf: Uint8Array | null = null;
+      if (this.opts.downloadFile) {
+        buf = await this.opts.downloadFile(dlUrl);
+      } else {
+        const res = await fetch(dlUrl);
+        if (res.ok) buf = new Uint8Array(await res.arrayBuffer());
+      }
+      if (!buf || buf.byteLength > MAX_INBOUND_FILE_BYTES) return null;
       mkdirSync(this.inboundDir, { recursive: true });
       const safeName = suggestedName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
       const localPath = join(
@@ -1221,14 +1346,16 @@ export class TelegramGateway {
       return;
     }
 
-    let text = (msg.text ?? msg.caption ?? "").trim();
+    const route = makeTelegramRoute(msg.chat.id, msg.message_thread_id);
+    const captionOrText = (msg.text ?? msg.caption ?? "").trim();
+    let attachmentLine: string | null = null;
 
     // Handle iPhone photos & documents by saving locally and annotating the prompt
     if (msg.photo && msg.photo.length > 0) {
-      const largest = msg.photo[msg.photo.length - 1];
+      const largest = msg.photo[msg.photo.length - 1]!;
       const saved = await this.downloadInboundMedia(largest.file_id, "photo.jpg", largest.file_size);
       if (saved) {
-        text = `[Attached image saved at ${saved}]\n${text || "Inspect this image."}`;
+        attachmentLine = `[Attached image saved at ${saved}]`;
       }
     } else if (msg.document) {
       const saved = await this.downloadInboundMedia(
@@ -1237,16 +1364,47 @@ export class TelegramGateway {
         msg.document.file_size,
       );
       if (saved) {
-        text = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]\n${text || "Inspect this file."}`;
+        attachmentLine = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]`;
       }
+    }
+
+    // Batch Telegram media albums (`media_group_id`) so N screenshots become 1 combined turn
+    if (msg.media_group_id && attachmentLine) {
+      const albumKey = `${route.key}:${msg.media_group_id}`;
+      const existing = this.pendingAlbums.get(albumKey);
+      if (existing) {
+        clearTimeout(existing.timer);
+        existing.attachments.push(attachmentLine);
+        if (!existing.caption && captionOrText) existing.caption = captionOrText;
+        existing.timer = setTimeout(() => this.flushAlbum(albumKey), this.opts.albumDebounceMs);
+      } else {
+        const timer = setTimeout(() => this.flushAlbum(albumKey), this.opts.albumDebounceMs);
+        this.pendingAlbums.set(albumKey, {
+          route,
+          caption: captionOrText,
+          attachments: [attachmentLine],
+          timer,
+        });
+      }
+      return;
+    }
+
+    let text = captionOrText;
+    if (attachmentLine) {
+      const fallback = msg.photo ? "Inspect this image." : "Inspect this file.";
+      text = `${attachmentLine}\n${text || fallback}`;
     }
 
     if (!text) return;
 
-    if (this.activeChatId === msg.chat.id && this.streamMessageId !== null) {
+    // Only mark stream buried if the new message lands in the SAME active chat/topic!
+    // Never overwrite `this.activeRoute` eagerly here while another chat/topic's turn is streaming.
+    if (this.activeRoute?.key === route.key && this.streamMessageId !== null) {
       this.streamBuried = true;
     }
-    this.activeChatId = msg.chat.id;
+    if (!this.activeTurnPromise) {
+      this.activeRoute = route;
+    }
 
     // Quick text-based approval shortcuts while a permission card is pending (`y`, `n`, `always`)
     const pending = this.opts.bridge.getSnapshot().pendingApproval;
@@ -1257,7 +1415,8 @@ export class TelegramGateway {
           pending.options.find((o) => o.kind === "allow_once" || o.kind.includes("allow")) ??
           pending.options[0];
         const res = this.opts.bridge.respondPermission(pending.approvalId, allowOpt?.optionId ?? null);
-        await this.sendTextSafe(msg.chat.id, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+        await this.sendTextSafe(route.chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          threadId: route.threadId,
           disableHtml: true,
         });
         return;
@@ -1268,28 +1427,34 @@ export class TelegramGateway {
           pending.options.find((o) => o.kind.includes("allow")) ??
           pending.options[0];
         const res = this.opts.bridge.respondPermission(pending.approvalId, alwaysOpt?.optionId ?? null);
-        await this.sendTextSafe(msg.chat.id, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+        await this.sendTextSafe(route.chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          threadId: route.threadId,
           disableHtml: true,
         });
         return;
       }
       if (lower === "n" || lower === "no" || lower === "/deny") {
         const res = this.opts.bridge.respondPermission(pending.approvalId, null, "Denied via Telegram");
-        await this.sendTextSafe(msg.chat.id, `✖ ${res.message}`, { disableHtml: true });
+        await this.sendTextSafe(route.chatId, `✖ ${res.message}`, {
+          threadId: route.threadId,
+          disableHtml: true,
+        });
         return;
       }
     }
 
     if (text.startsWith("/")) {
-      await this.handleSlashCommand(msg.chat.id, text);
+      await this.handleSlashCommand(route, text);
       return;
     }
 
     // Detached prompt dispatch — returns IMMEDIATELY so polling stays live for permissions!
-    this.enqueuePrompt(msg.chat.id, text);
+    this.enqueuePrompt(route, text);
   }
 
-  private async handleSlashCommand(chatId: number, raw: string): Promise<void> {
+  private async handleSlashCommand(route: TelegramRoute, raw: string): Promise<void> {
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
     const [cmdToken, ...rest] = raw.split(/\s+/);
     const cmd = cmdToken.toLowerCase().split("@")[0];
     const arg = rest.join(" ").trim();
@@ -1314,6 +1479,7 @@ export class TelegramGateway {
           "",
           "_Send any message to prompt Antigravity directly._",
         ].join("\n"),
+        threadOpt,
       );
       return;
     }
@@ -1324,6 +1490,7 @@ export class TelegramGateway {
         await this.sendTextSafe(
           chatId,
           "⚠️ **Cellular Mobile Web URL is not active yet.**\nStart with `aeolus daemon install` or `aeolus remote --telegram --tunnel auto`.",
+          threadOpt,
         );
         return;
       }
@@ -1335,33 +1502,38 @@ export class TelegramGateway {
           : `**Antigravity Mobile Web Companion**\n${publicUrl}`,
         isHttps
           ? {
+              ...threadOpt,
               reply_markup: {
                 inline_keyboard: [[{ text: "🌐 Open Antigravity Mobile Cockpit", url: publicUrl }]],
               },
             }
-          : undefined,
+          : threadOpt,
       );
       return;
     }
 
     if (cmd === "/approve" || cmd === "/always" || cmd === "/deny") {
-      await this.sendTextSafe(chatId, "No pending tool permission right now.", { disableHtml: true });
+      await this.sendTextSafe(chatId, "No pending tool permission right now.", {
+        ...threadOpt,
+        disableHtml: true,
+      });
       return;
     }
 
     if (cmd === "/status") {
       const snap = this.opts.bridge.getSnapshot();
       const webUrl = this.opts.getPublicWebUrl?.();
+      const boundSid = this.routeSessions.get(route.key) ?? snap.sessionId;
       const lines = [
         "**Antigravity Status**",
-        `> Session: \`${snap.sessionId?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
+        `> Route: \`${route.key}\` · Session: \`${boundSid?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
         `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\``,
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
         `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
         `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
         `> Workspace: \`${snap.cwd}\``,
       ];
-      await this.sendTextSafe(chatId, lines.join("\n"));
+      await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
       return;
     }
 
@@ -1371,7 +1543,7 @@ export class TelegramGateway {
         await this.sendTextSafe(
           chatId,
           `Quota unavailable: ${quota?.error ?? "run agy acp --login"}`,
-          { disableHtml: true },
+          { ...threadOpt, disableHtml: true },
         );
         return;
       }
@@ -1380,7 +1552,7 @@ export class TelegramGateway {
         `> Gemini — 5h: \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.gemini?.weekly)}\``,
         `> Claude/GPT — 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
       ];
-      await this.sendTextSafe(chatId, lines.join("\n"));
+      await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
       return;
     }
 
@@ -1388,6 +1560,7 @@ export class TelegramGateway {
       if (arg) {
         const res = await this.opts.bridge.setModel(arg);
         await this.sendTextSafe(chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          ...threadOpt,
           disableHtml: true,
         });
         return;
@@ -1402,7 +1575,7 @@ export class TelegramGateway {
       await this.sendTextSafe(
         chatId,
         `Active model: \`${snap.currentModelId}\`\nTap a model to switch:`,
-        buttons.length > 0 ? { reply_markup: { inline_keyboard: buttons } } : undefined,
+        buttons.length > 0 ? { ...threadOpt, reply_markup: { inline_keyboard: buttons } } : threadOpt,
       );
       return;
     }
@@ -1410,6 +1583,7 @@ export class TelegramGateway {
     if (cmd === "/pivot") {
       const res = await this.opts.bridge.pivotModel(arg || undefined);
       await this.sendTextSafe(chatId, res.ok ? `⇄ ${res.message}` : `⚠ ${res.message}`, {
+        ...threadOpt,
         disableHtml: true,
       });
       return;
@@ -1418,7 +1592,7 @@ export class TelegramGateway {
     if (cmd === "/sessions") {
       const sessions = await this.opts.bridge.refreshSessions();
       if (sessions.length === 0) {
-        await this.sendTextSafe(chatId, "No saved sessions found.", { disableHtml: true });
+        await this.sendTextSafe(chatId, "No saved sessions found.", { ...threadOpt, disableHtml: true });
         return;
       }
       const buttons = sessions.slice(0, 8).map((s) => [
@@ -1428,6 +1602,7 @@ export class TelegramGateway {
         },
       ]);
       await this.sendTextSafe(chatId, "Tap a session to resume:", {
+        ...threadOpt,
         reply_markup: { inline_keyboard: buttons },
       });
       return;
@@ -1435,20 +1610,32 @@ export class TelegramGateway {
 
     if (cmd === "/resume") {
       if (!arg) {
-        await this.sendTextSafe(chatId, "Usage: /resume <session-id-prefix>", { disableHtml: true });
+        await this.sendTextSafe(chatId, "Usage: /resume <session-id-prefix>", {
+          ...threadOpt,
+          disableHtml: true,
+        });
         return;
       }
       const res = await this.opts.bridge.resumeSession(arg);
+      if (res.ok) {
+        const sid = this.opts.bridge.getSnapshot().sessionId;
+        if (sid) this.routeSessions.set(route.key, sid);
+      }
       await this.sendTextSafe(chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+        ...threadOpt,
         disableHtml: true,
       });
       return;
     }
 
     if (cmd === "/new" || cmd === "/reset") {
-      this.promptQueue = [];
+      this.promptQueue = this.promptQueue.filter((q) => q.route.key !== route.key);
       const res = await this.opts.bridge.newSession();
-      await this.sendTextSafe(chatId, `✦ ${res.message}`, { disableHtml: true });
+      if (res.ok) {
+        const sid = this.opts.bridge.getSnapshot().sessionId;
+        if (sid) this.routeSessions.set(route.key, sid);
+      }
+      await this.sendTextSafe(chatId, `✦ ${res.message}`, { ...threadOpt, disableHtml: true });
       return;
     }
 
@@ -1462,7 +1649,7 @@ export class TelegramGateway {
         dropped > 0
           ? `⏹ Cancelled active turn and cleared ${dropped} queued prompt(s).`
           : "⏹ Cancelled active turn.",
-        { disableHtml: true },
+        { ...threadOpt, disableHtml: true },
       );
       return;
     }
@@ -1473,18 +1660,19 @@ export class TelegramGateway {
       await this.sendTextSafe(
         chatId,
         "🛑 **ESTOP ACTIVE** — automated tool approvals & prompts blocked. Send `/unpause` to resume.",
+        threadOpt,
       );
       return;
     }
 
     if (cmd === "/unpause") {
       this.opts.bridge.setPaused(false, "Resumed from Telegram /unpause");
-      await this.sendTextSafe(chatId, "▶ **ESTOP cleared** — Antigravity resumed.");
+      await this.sendTextSafe(chatId, "▶ **ESTOP cleared** — Antigravity resumed.", threadOpt);
       return;
     }
 
     // Forward unrecognized slash commands (like /compact, /plan) detached!
-    this.enqueuePrompt(chatId, raw);
+    this.enqueuePrompt(route, raw);
   }
 
   private async handleCallbackQuery(cb: TelegramCallbackQuery): Promise<void> {
@@ -1494,7 +1682,8 @@ export class TelegramGateway {
     }
 
     const data = cb.data ?? "";
-    const chatId = cb.message?.chat.id ?? this.activeChatId;
+    const chatId = cb.message?.chat.id ?? this.activeRoute?.chatId ?? null;
+    const threadId = cb.message?.message_thread_id ?? this.activeRoute?.threadId;
 
     // Tool permission callback: `ap:<approvalId>:<optionIdx|deny>`
     if (data.startsWith("ap:")) {
@@ -1538,6 +1727,12 @@ export class TelegramGateway {
     if (data.startsWith("rs:")) {
       const sid = data.slice(3);
       const res = await this.opts.bridge.resumeSession(sid);
+      if (res.ok && chatId !== null) {
+        const resolvedSid = this.opts.bridge.getSnapshot().sessionId;
+        if (resolvedSid) {
+          this.routeSessions.set(makeTelegramRoute(chatId, threadId).key, resolvedSid);
+        }
+      }
       await this.answerCallbackSafe(cb.id, res.message);
       if (chatId && cb.message?.message_id) {
         await this.editMessageSafe(chatId, cb.message.message_id, `✓ ${res.message}`, {
@@ -1571,8 +1766,10 @@ export class TelegramGateway {
   }
 
   private async handleBridgeEvent(event: BridgeEvent): Promise<void> {
-    const chatId = this.activeChatId;
-    if (!chatId) return;
+    const route = this.activeRoute;
+    if (!route) return;
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
 
     if (event.type === "tool_call") {
       if (this.streamHasProse || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
@@ -1598,7 +1795,10 @@ export class TelegramGateway {
       const preview = this.renderToolProgressPreview();
       if (this.streamMessageId === null) {
         this.streamBuried = false;
-        this.streamMessageId = await this.sendTextSafe(chatId, preview, { isStreamBubble: true });
+        this.streamMessageId = await this.sendTextSafe(chatId, preview, {
+          ...threadOpt,
+          isStreamBubble: true,
+        });
       } else if (!this.streamBuried) {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
       }
@@ -1632,7 +1832,10 @@ export class TelegramGateway {
       }
 
       if (this.streamMessageId === null) {
-        this.streamMessageId = await this.sendTextSafe(chatId, preview, { isStreamBubble: true });
+        this.streamMessageId = await this.sendTextSafe(chatId, preview, {
+          ...threadOpt,
+          isStreamBubble: true,
+        });
       } else {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
       }
@@ -1663,7 +1866,7 @@ export class TelegramGateway {
       if (this.streamMessageId !== null && chunks.length === 1) {
         const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
         if (!edited) {
-          await this.sendTextSafe(chatId, chunks[0]!, { isStreamBubble: true });
+          await this.sendTextSafe(chatId, chunks[0]!, { ...threadOpt, isStreamBubble: true });
         }
       } else if (this.streamMessageId !== null && chunks.length > 1) {
         // Hermes overflow edit-in-place: update chunk 1 in the streaming bubble, chain chunks 2..N as replies (zero chat jump)
@@ -1672,13 +1875,14 @@ export class TelegramGateway {
         const startIdx = editedFirst ? 1 : 0;
         for (let idx = startIdx; idx < chunks.length; idx++) {
           const sentId = await this.sendTextSafe(chatId, chunks[idx]!, {
+            ...threadOpt,
             replyToMessageId: prevId,
             isStreamBubble: true,
           });
           if (sentId) prevId = sentId;
         }
       } else {
-        await this.sendTextSafe(chatId, finalText, { isStreamBubble: true });
+        await this.sendTextSafe(chatId, finalText, { ...threadOpt, isStreamBubble: true });
       }
       this.resetStreamState();
       return;
@@ -1686,7 +1890,7 @@ export class TelegramGateway {
 
     if (event.type === "permission_request") {
       await this.detachBuriedStream(chatId);
-      await this.sendApprovalCard(chatId, event.approval);
+      await this.sendApprovalCard(route, event.approval);
       return;
     }
 
@@ -1706,7 +1910,9 @@ export class TelegramGateway {
     }
   }
 
-  private async sendApprovalCard(chatId: number, approval: PendingApproval): Promise<void> {
+  private async sendApprovalCard(route: TelegramRoute, approval: PendingApproval): Promise<void> {
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
     let fenceLang = "json";
     let rawPayload: string;
     if (typeof approval.rawInput === "string") {
@@ -1731,6 +1937,7 @@ export class TelegramGateway {
       await this.sendTextSafe(
         chatId,
         `**Full payload — \`${approval.title}\`**\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\``,
+        threadOpt,
       );
       cardText = `**Permission Required** · \`${approval.title}\`\n> Full payload shown above — tap a button or reply \`y\` / \`always\` / \`n\`.`;
     } else {
@@ -1751,11 +1958,13 @@ export class TelegramGateway {
     }
 
     const msgId = await this.sendTextSafe(chatId, cardText, {
+      ...threadOpt,
       reply_markup: { inline_keyboard: keyboard },
     });
     if (msgId !== null) {
       this.approvalMessages.set(approval.approvalId, {
         chatId,
+        threadId,
         messageId: msgId,
         title: approval.title,
         cardText,
