@@ -93,6 +93,7 @@ export interface AcpClientLike {
   newSession(cwd: string, systemPromptAppend?: string): Promise<AcpNewSessionResult>;
   listSessions(): Promise<AcpSessionSummary[]>;
   resumeSession(sessionId: string, cwd: string): Promise<AcpNewSessionResult>;
+  forkSession?(sessionId: string, cwd: string): Promise<AcpNewSessionResult>;
   setMode(sessionId: string, modeId: string): Promise<void>;
   setModel(sessionId: string, modelId: string): Promise<void>;
   prompt(sessionId: string, text: string): Promise<AcpPromptResult>;
@@ -1071,6 +1072,43 @@ export class RemoteAcpBridge {
     this.applySessionResult(sess);
     this.broadcastSnapshot();
     return { ok: true, message: `Resumed session ${targetId.slice(0, 8)}` };
+  }
+
+  async forkSession(): Promise<{ ok: boolean; message: string; sessionId?: string }> {
+    if (!this.client || !this.state.sessionId) {
+      return { ok: false, message: "No active session to branch" };
+    }
+    if (typeof this.client.forkSession !== "function") {
+      return { ok: false, message: "ACP server does not support session/fork" };
+    }
+    try {
+      const parentTitle = this.state.sessionTitle;
+      const forked = await this.client.forkSession(this.state.sessionId, this.opts.cwd);
+      this.alwaysAllowedKeys.clear();
+      this.state.sessionTitle = `Branch: ${parentTitle}`.slice(0, 64);
+      this.applySessionResult(forked);
+      await this.refreshSessions();
+      this.broadcastSnapshot();
+      return {
+        ok: true,
+        sessionId: forked.sessionId,
+        message: `Branched into session ${forked.sessionId.slice(0, 8)}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: `Branch failed: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+  }
+
+  setSessionTitle(title: string): string {
+    const clean = title.trim().slice(0, 80);
+    if (clean) {
+      this.state.sessionTitle = clean;
+      this.broadcastSnapshot();
+    }
+    return this.state.sessionTitle;
   }
 
   async refreshSessions(): Promise<AcpSessionSummary[]> {

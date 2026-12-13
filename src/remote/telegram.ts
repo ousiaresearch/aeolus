@@ -1,10 +1,25 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { AEOLUS_BUNDLE_HASH, AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
+import {
+  advanceLoopAfterTurn,
+  buildGoalPrompt,
+  buildLoopTickPrompt,
+  createGoalContract,
+  createLoopState,
+  loadGoalContract,
+  parseGoalArgs,
+  parseLoopArgs,
+  saveGoalContract,
+  type LoopState,
+} from "../store/autonomy.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
+import { buildPlanWorkflowPrompt, runColdBtwQuestion } from "../store/workflows.js";
 import { fmtTokens } from "../utils/format.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
 import { CallbackStore } from "./callbackStore.js";
@@ -17,6 +32,22 @@ import {
   type ToolVerbosityMode,
   type UnauthorizedDmBehavior,
 } from "./remoteConfig.js";
+import {
+  consumeRestartNotifyMarker,
+  formatContextSummary,
+  formatDiffSummary,
+  formatInsightsSummary,
+  formatVerifySummary,
+  handleKanbanSubcommand,
+  handleMemorySubcommand,
+  handleRollbackSubcommand,
+  handleSkillsSubcommand,
+  isDuplicateRestartUpdate,
+  runSafeSelfUpdate,
+  scheduleDetachedDaemonRestart,
+  writeRestartMarkers,
+  type SelfUpdateResult,
+} from "./telegramCommands.js";
 
 export interface TelegramUser {
   id: number;
@@ -122,6 +153,14 @@ export interface TelegramGatewayOptions {
   downloadFile?: (url: string) => Promise<Uint8Array | null>;
   /** Returns the current cellular-reachable HTTPS Mobile Web Companion URL (with token). */
   getPublicWebUrl?: () => string | null;
+  /** Optional restart hook override (defaults to detached launchd/systemd restart). */
+  onRestartRequested?: () => { ok: boolean; message: string } | Promise<{ ok: boolean; message: string }>;
+  /** Optional self-update hook override (defaults to safe git ff-only pull + atomic binary rebuild). */
+  onUpdateRequested?: () => Promise<SelfUpdateResult>;
+  /** Optional `/btw` runner override for hermetic testing. */
+  runBtw?: (question: string, contextSummary: string) => Promise<{ ok: boolean; answer: string }>;
+  /** Optional isolated path for `/goal` state (defaults to `~/.gemini/aeolus/goals.json`). */
+  goalsPath?: string;
   apiCall?: TelegramApiCaller;
   onLog?: (line: string) => void;
 }
@@ -136,23 +175,50 @@ const POLL_STALL_WATCHDOG_MS = 90_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const TELEGRAM_BOT_COMMANDS = [
-  { command: "web", description: "Open Mobile Web Companion PWA (single-use ticket)" },
-  { command: "status", description: "Session, context, cache warmth & quick actions" },
+  { command: "help", description: "Show grouped command reference" },
+  { command: "status", description: "Session, context, cache, quotas & quick actions" },
   { command: "quota", description: "Live Gemini & Claude/GPT dual-pool headroom" },
+  { command: "usage", description: "Dual-pool quota + session context/cache stats" },
+  { command: "context", description: "Context window, pin thresholds & cache warmth" },
+  { command: "compress", description: "Compact session context (alias: /compact)" },
+  { command: "compact", description: "Compact session context with optional focus" },
   { command: "model", description: "Switch active model (paginated inline picker)" },
   { command: "mode", description: "Switch execution mode (default/plan/auto)" },
   { command: "yolo", description: "Toggle private-DM auto-approval (keeps hard-deny)" },
   { command: "verbose", description: "Set tool verbosity (off/compact/normal/verbose/log)" },
   { command: "pivot", description: "Smart dual-pool quota pivot" },
   { command: "sessions", description: "Browse and resume recent sessions" },
-  { command: "new", description: "Start a fresh Antigravity ACP session" },
+  { command: "resume", description: "Resume a saved session by ID prefix" },
+  { command: "new", description: "Start a fresh session (alias: /reset)" },
+  { command: "branch", description: "Fork the active session into a new branch" },
+  { command: "retry", description: "Re-run the last prompt in this chat" },
+  { command: "title", description: "View or rename the active session title" },
+  { command: "btw", description: "Ephemeral side-question (zero main-context cost)" },
+  { command: "goal", description: "Standing goal contract (set/status/clear)" },
+  { command: "loop", description: "Self-paced recurring prompt loop (start/status/stop)" },
+  { command: "plan", description: "Enter plan mode and draft an implementation plan" },
+  { command: "diff", description: "Show workspace git diff summary" },
+  { command: "verify", description: "Run zero-token repo verification suite" },
+  { command: "review", description: "Run structured code review of current changes" },
+  { command: "rollback", description: "List or restore shadow-git checkpoints" },
+  { command: "memory", description: "View/save MEMORY.md or review pending writes" },
+  { command: "remember", description: "Append a durable fact to MEMORY.md" },
+  { command: "skills", description: "List, audit, or lint local skills & rules" },
+  { command: "kanban", description: "View or update local SQLite Kanban tasks" },
+  { command: "doctor", description: "Run first-party harness health check" },
+  { command: "insights", description: "SQLite FTS5 cross-tool session analytics" },
+  { command: "approvals", description: "View/clear session-always command approvals" },
   { command: "approve", description: "Approve pending tool permission (once)" },
-  { command: "always", description: "Approve pending tool permission (always)" },
+  { command: "always", description: "Approve & allowlist command for this session" },
   { command: "deny", description: "Deny pending tool permission" },
-  { command: "stop", description: "Cancel active turn & pending approval" },
-  { command: "pause", description: "Engage global ESTOP (block approvals & prompts)" },
+  { command: "stop", description: "Cancel active turn, queue & active loop" },
+  { command: "pause", description: "Engage global ESTOP (blocks approvals & prompts)" },
   { command: "unpause", description: "Clear global ESTOP" },
-  { command: "help", description: "Show command reference" },
+  { command: "web", description: "Open Mobile Web Companion PWA (60s HTTPS ticket)" },
+  { command: "restart", description: "Gracefully restart the Aeolus daemon (DM only)" },
+  { command: "update", description: "Pull latest Aeolus, rebuild binary & reload (DM only)" },
+  { command: "version", description: "Show Aeolus, ACP & runtime version info" },
+  { command: "whoami", description: "Show Telegram identity, chat route & workspace" },
 ];
 
 export interface StructuredChoiceSpec {
@@ -1055,7 +1121,14 @@ export class TelegramGateway {
   >();
   private processedReceipts = new Map<number, number>();
   private receiptsPath: string | null;
+  private stateDir: string;
   private inboundDir: string;
+  private lastPromptByRoute = new Map<string, string>();
+  private activeLoop: {
+    state: LoopState;
+    route: TelegramRoute;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
   private lastPollActivityAt = Date.now();
   private stallWatchdogTimer: ReturnType<typeof setInterval> | null = null;
   private conflictRetries = 0;
@@ -1088,6 +1161,7 @@ export class TelegramGateway {
         : opts.apiCall
           ? null
           : join(AEOLUS_DIR, "telegram-receipts.json");
+    this.stateDir = this.receiptsPath ? dirname(this.receiptsPath) : AEOLUS_DIR;
     this.inboundDir = opts.inboundDir ?? join(AEOLUS_DIR, "inbound");
     this.loadReceipts();
   }
@@ -1179,6 +1253,9 @@ export class TelegramGateway {
     void this.api("deleteWebhook", { drop_pending_updates: false }).catch(() => {});
     void this.api("setMyCommands", { commands: TELEGRAM_BOT_COMMANDS }).catch(() => {});
 
+    // Notify requester if this boot was triggered by `/restart`
+    void this.flushRestartNotification().catch(() => {});
+
     // Sleep/wake CLOSE-WAIT stall watchdog (modeled on Hermes `_check_polling_stall`)
     this.lastPollActivityAt = Date.now();
     this.stallWatchdogTimer = setInterval(() => {
@@ -1200,6 +1277,7 @@ export class TelegramGateway {
       clearInterval(this.stallWatchdogTimer);
       this.stallWatchdogTimer = null;
     }
+    this.cancelActiveLoop();
     for (const album of this.pendingAlbums.values()) {
       clearTimeout(album.timer);
     }
@@ -1504,11 +1582,66 @@ export class TelegramGateway {
     return false;
   }
 
+  private cancelActiveLoop(): boolean {
+    if (!this.activeLoop) return false;
+    if (this.activeLoop.timer) {
+      clearTimeout(this.activeLoop.timer);
+      this.activeLoop.timer = null;
+    }
+    this.activeLoop = null;
+    return true;
+  }
+
+  private async flushRestartNotification(): Promise<void> {
+    const marker = consumeRestartNotifyMarker(this.stateDir);
+    if (!marker) return;
+    await this.sendTextSafe(
+      marker.chatId,
+      `✓ **Aeolus restarted and back online** (v\`${AEOLUS_VERSION}\` · PID \`${process.pid}\`).`,
+      marker.threadId !== undefined ? { threadId: marker.threadId } : undefined,
+    );
+  }
+
+  private scheduleNextLoopTick(delayMsOverride?: number | null): void {
+    const entry = this.activeLoop;
+    if (!entry || !this.running) return;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = null;
+    }
+    if (entry.state.status !== "running" && entry.state.status !== "waiting") {
+      this.activeLoop = null;
+      return;
+    }
+    const delayMs = Math.max(1_000, delayMsOverride ?? entry.state.baseDelayMs);
+    entry.timer = setTimeout(() => {
+      if (!this.activeLoop || this.activeLoop !== entry || !this.running) return;
+      entry.timer = null;
+      if (this.opts.bridge.getSnapshot().paused) {
+        this.cancelActiveLoop();
+        void this.sendTextSafe(
+          entry.route.chatId,
+          "🛑 Active `/loop` stopped because ESTOP `/pause` is engaged.",
+          entry.route.threadId !== undefined ? { threadId: entry.route.threadId } : undefined,
+        );
+        return;
+      }
+      this.enqueuePrompt(entry.route, buildLoopTickPrompt(entry.state), { isLoopTick: true });
+    }, delayMs);
+  }
+
   /**
    * Dispatches a prompt on a detached async worker so `pollLoop()` NEVER blocks waiting for
    * agent tool calls or permissions! Queues up to 5 follow-up prompts cleanly if busy.
    */
-  private enqueuePrompt(route: TelegramRoute, text: string): void {
+  private enqueuePrompt(
+    route: TelegramRoute,
+    text: string,
+    meta?: { isLoopTick?: boolean; recordForRetry?: boolean },
+  ): void {
+    if (meta?.recordForRetry !== false && !meta?.isLoopTick && !text.startsWith("/")) {
+      this.lastPromptByRoute.set(route.key, text);
+    }
     if (this.activeTurnPromise) {
       if (this.promptQueue.length >= MAX_QUEUED_PROMPTS) {
         void this.sendTextSafe(
@@ -1602,6 +1735,25 @@ export class TelegramGateway {
             threadId: route.threadId,
             disableHtml: true,
           });
+        } else if (this.activeLoop && this.activeLoop.route.key === route.key) {
+          const advanced = advanceLoopAfterTurn(this.activeLoop.state, res.assistantText);
+          this.activeLoop.state = advanced.nextState;
+          if (
+            advanced.nextState.status === "completed" ||
+            advanced.nextState.status === "stopped" ||
+            advanced.nextState.status === "paused_estop" ||
+            advanced.delayMs === null
+          ) {
+            const reason = advanced.reason || `Loop finished (${advanced.nextState.status})`;
+            this.cancelActiveLoop();
+            await this.sendTextSafe(
+              route.chatId,
+              `🔁 **Loop ended** (${advanced.nextState.tick}/${advanced.nextState.maxTicks}): ${reason}`,
+              { threadId: route.threadId },
+            );
+          } else {
+            this.scheduleNextLoopTick(advanced.delayMs);
+          }
         }
       } catch (err) {
         await this.bridgeEventQueue;
@@ -1844,7 +1996,7 @@ export class TelegramGateway {
     }
 
     if (text.startsWith("/")) {
-      await this.handleSlashCommand(route, text, senderUserId);
+      await this.handleSlashCommand(route, text, senderUserId, update.update_id);
       return;
     }
 
@@ -2190,6 +2342,7 @@ export class TelegramGateway {
     route: TelegramRoute,
     raw: string,
     senderUserId?: string,
+    updateId?: number,
   ): Promise<void> {
     const { chatId, threadId } = route;
     const threadOpt = threadId !== undefined ? { threadId } : {};
@@ -2201,24 +2354,32 @@ export class TelegramGateway {
       await this.sendTextSafe(
         chatId,
         [
-          "🚀 **Antigravity First-Party Telegram Gateway**",
+          "🚀 **Aeolus First-Party Telegram Gateway**",
           "",
-          "- `/web` — open Mobile Web Companion PWA (60s single-use HTTPS ticket)",
-          "- `/status` — session, context, cache warmth, verbosity & quick actions",
-          "- `/quota` — live Gemini & Claude/GPT dual-pool headroom",
-          "- `/model [name]` — paginated pool/model picker or direct switch",
-          "- `/mode [name]` — switch execution mode (`default` / `plan` / `auto`)",
-          "- `/yolo [on|off|status]` — toggle private-DM auto-approval (keeps hard-deny & ESTOP)",
-          "- `/verbose [off|compact|normal|verbose|log]` — tool progress verbosity",
-          "- `/pivot [model]` — smart quota pool pivot",
-          "- `/sessions` — paginated inline session resumer",
-          "- `/resume <id>` — resume session by ID prefix",
-          "- `/new` — start a fresh ACP session",
-          "- `/approve` · `/always` · `/deny` — resolve pending tool permissions",
-          "- `/stop` — cancel active turn & clear queue",
-          "- `/pause` / `/unpause` — toggle global ESTOP",
+          "**Session & Context**",
+          "- `/status` · `/quota` · `/usage` · `/context`",
+          "- `/compress [focus]` (`/compact`) — compact context",
+          "- `/sessions` · `/resume <id>` · `/new` (`/reset`) · `/branch` (`/fork`)",
+          "- `/retry` — re-run last prompt · `/title [name]` · `/btw <q>`",
           "",
-          "_Send any message to prompt Antigravity directly._",
+          "**Models, Safety & Approvals**",
+          "- `/model [name]` · `/mode [name]` · `/pivot [model]`",
+          "- `/yolo [on|off|status]` — private-DM auto-approval (hard-deny stays ON)",
+          "- `/verbose [off|compact|normal|verbose|log]`",
+          "- `/approvals [status|clear]` · `/approve` · `/always` · `/deny`",
+          "- `/stop` (`/cancel`) · `/pause` / `/unpause` (ESTOP)",
+          "",
+          "**Autonomy, Code & Knowledge**",
+          "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
+          "- `/plan [task]` · `/diff` · `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
+          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>`",
+          "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
+          "",
+          "**Cockpit & Daemon Ops**",
+          "- `/web` — Mobile Web PWA (60s HTTPS ticket) · `/doctor`",
+          "- `/restart` · `/update` (DM only) · `/version` · `/whoami`",
+          "",
+          "_Send any plain message to prompt Antigravity directly._",
         ].join("\n"),
         threadOpt,
       );
@@ -2366,8 +2527,9 @@ export class TelegramGateway {
       return;
     }
 
-    if (cmd === "/quota") {
+    if (cmd === "/quota" || cmd === "/usage") {
       const quota = await this.opts.bridge.refreshQuota();
+      const snap = this.opts.bridge.getSnapshot();
       if (!quota || quota.error) {
         await this.sendTextSafe(
           chatId,
@@ -2377,11 +2539,40 @@ export class TelegramGateway {
         return;
       }
       const lines = [
-        "**First-Party Quota Headroom**",
+        "**First-Party Quota & Usage**",
         `> Gemini — 5h: \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.gemini?.weekly)}\``,
         `> Claude/GPT — 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
       ];
+      if (cmd === "/usage") {
+        const ctxPct =
+          snap.contextUsage.size > 0
+            ? `${Math.min(100, Math.round((snap.contextUsage.used / snap.contextUsage.size) * 100))}%`
+            : "n/a";
+        const hitStr =
+          typeof snap.cacheWarmth.hitRatePct === "number"
+            ? ` ◎${Math.round(snap.cacheWarmth.hitRatePct)}%`
+            : "";
+        lines.push(
+          `> Context: \`${snap.contextUsage.size > 0 ? `${fmtTokens(snap.contextUsage.used)} / ${fmtTokens(snap.contextUsage.size)} (${ctxPct})` : "n/a"}\` · Cache: \`${snap.cacheWarmth.label}${hitStr}\``,
+        );
+      }
       await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+      return;
+    }
+
+    if (cmd === "/context") {
+      await this.sendTextSafe(chatId, formatContextSummary(this.opts.bridge.getSnapshot()), threadOpt);
+      return;
+    }
+
+    if (cmd === "/compress" || cmd === "/compact") {
+      const compactCmd = arg ? `/compact ${arg}` : "/compact";
+      await this.sendTextSafe(
+        chatId,
+        arg ? `🗜 Compacting context (focus: \`${arg}\`)…` : "🗜 Compacting session context…",
+        threadOpt,
+      );
+      this.enqueuePrompt(route, compactCmd, { recordForRetry: false });
       return;
     }
 
@@ -2589,13 +2780,17 @@ export class TelegramGateway {
 
     if (cmd === "/stop" || cmd === "/cancel") {
       const dropped = this.promptQueue.length;
+      const stoppedLoop = this.cancelActiveLoop();
       this.promptQueue = [];
       this.opts.bridge.cancelTurn();
       this.stopTyping();
+      const extras: string[] = [];
+      if (dropped > 0) extras.push(`cleared ${dropped} queued prompt(s)`);
+      if (stoppedLoop) extras.push("stopped active /loop");
       await this.sendTextSafe(
         chatId,
-        dropped > 0
-          ? `⏹ Cancelled active turn and cleared ${dropped} queued prompt(s).`
+        extras.length > 0
+          ? `⏹ Cancelled active turn (${extras.join(", ")}).`
           : "⏹ Cancelled active turn.",
         { ...threadOpt, disableHtml: true },
       );
@@ -2604,10 +2799,11 @@ export class TelegramGateway {
 
     if (cmd === "/pause") {
       this.promptQueue = [];
+      this.cancelActiveLoop();
       this.opts.bridge.setPaused(true, "Paused from Telegram /pause");
       await this.sendTextSafe(
         chatId,
-        "🛑 **ESTOP ACTIVE** — automated tool approvals & prompts blocked. Send `/unpause` to resume.",
+        "🛑 **ESTOP ACTIVE** — automated tool approvals, YOLO & prompts blocked. Send `/unpause` to resume.",
         threadOpt,
       );
       return;
@@ -2619,7 +2815,368 @@ export class TelegramGateway {
       return;
     }
 
-    // Forward unrecognized slash commands (like /compact, /plan) detached!
+    if (cmd === "/branch" || cmd === "/fork") {
+      const res = await this.opts.bridge.forkSession();
+      if (res.ok && res.sessionId) {
+        this.routeSessions.set(route.key, res.sessionId);
+      }
+      await this.sendTextSafe(chatId, res.ok ? `🌿 ${res.message}` : `⚠ ${res.message}`, {
+        ...threadOpt,
+        disableHtml: true,
+      });
+      return;
+    }
+
+    if (cmd === "/retry") {
+      const lastPrompt = this.lastPromptByRoute.get(route.key);
+      if (!lastPrompt) {
+        await this.sendTextSafe(chatId, "No previous prompt recorded for this chat yet.", {
+          ...threadOpt,
+          disableHtml: true,
+        });
+        return;
+      }
+      await this.sendTextSafe(chatId, `↻ Retrying: \`${lastPrompt.slice(0, 120)}${lastPrompt.length > 120 ? "…" : ""}\``, threadOpt);
+      this.enqueuePrompt(route, lastPrompt, { recordForRetry: false });
+      return;
+    }
+
+    if (cmd === "/title") {
+      if (!arg) {
+        const snap = this.opts.bridge.getSnapshot();
+        await this.sendTextSafe(chatId, `Session title: **${snap.sessionTitle}**\nRename with \`/title <new name>\`.`, threadOpt);
+        return;
+      }
+      const nextTitle = this.opts.bridge.setSessionTitle(arg);
+      await this.sendTextSafe(chatId, `✓ Session title set to **${nextTitle}**.`, threadOpt);
+      return;
+    }
+
+    if (cmd === "/btw") {
+      if (!arg) {
+        await this.sendTextSafe(chatId, "Usage: `/btw <ephemeral side question>` (never pollutes main chat history).", threadOpt);
+        return;
+      }
+      const snap = this.opts.bridge.getSnapshot();
+      const recentContext = snap.messages
+        .slice(-4)
+        .map((m) => `${m.role}: ${m.content.slice(0, 260)}`)
+        .join("\n");
+      const runner = this.opts.runBtw ?? runColdBtwQuestion;
+      const res = await runner(arg, recentContext);
+      await this.sendTextSafe(
+        chatId,
+        res.ok ? `💭 **BTW**\n${this.scrub(res.answer)}` : `⚠ ${this.scrub(res.answer)}`,
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/goal") {
+      const parsed = parseGoalArgs(arg);
+      if (parsed.subcommand === "status" || (!arg && parsed.subcommand === "start")) {
+        const current = loadGoalContract(this.opts.goalsPath);
+        if (!current) {
+          await this.sendTextSafe(
+            chatId,
+            "No active `/goal` contract.\nSet one with `/goal <objective> [--verify \"cmd\"] [--freeze file1,file2] [--max 8]`.",
+            threadOpt,
+          );
+          return;
+        }
+        await this.sendTextSafe(
+          chatId,
+          [
+            `🎯 **Active Goal** (\`${current.status}\` · iter \`${current.iterations}/${current.maxIterations}\`)`,
+            `> Objective: ${current.objective}`,
+            current.verifyCmd ? `> Verify gate: \`${current.verifyCmd}\`` : "",
+            current.frozenFiles.length > 0 ? `> Frozen files: \`${current.frozenFiles.length}\`` : "",
+            "",
+            "_Use `/goal clear` to remove it._",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          threadOpt,
+        );
+        return;
+      }
+      if (parsed.subcommand === "stop" || parsed.subcommand === "clear") {
+        saveGoalContract(null, this.opts.goalsPath);
+        await this.sendTextSafe(chatId, "🎯 Cleared active `/goal` contract.", threadOpt);
+        return;
+      }
+      const snap = this.opts.bridge.getSnapshot();
+      const contract = createGoalContract(snap.cwd, parsed);
+      saveGoalContract(contract, this.opts.goalsPath);
+      await this.sendTextSafe(
+        chatId,
+        `🎯 **Goal started** (max \`${contract.maxIterations}\` iters${contract.verifyCmd ? ` · verify \`${contract.verifyCmd}\`` : ""}):\n${contract.objective}`,
+        threadOpt,
+      );
+      this.enqueuePrompt(route, buildGoalPrompt(contract), { recordForRetry: true });
+      return;
+    }
+
+    if (cmd === "/loop") {
+      const sub = arg.toLowerCase();
+      if (!arg || sub === "status") {
+        if (!this.activeLoop) {
+          await this.sendTextSafe(
+            chatId,
+            "No active `/loop`.\nStart one with `/loop 5m check build status` (or `/loop stop`).",
+            threadOpt,
+          );
+          return;
+        }
+        const st = this.activeLoop.state;
+        await this.sendTextSafe(
+          chatId,
+          [
+            `🔁 **Active Loop** (\`${st.status}\` · tick \`${st.tick}/${st.maxTicks}\`)`,
+            `> Base interval: \`${Math.round(st.baseDelayMs / 1000)}s\` (max \`${Math.round(st.maxDelayMs / 1000)}s\`)`,
+            `> Prompt: ${st.prompt}`,
+            "",
+            "_Send `/loop stop` to cancel._",
+          ].join("\n"),
+          threadOpt,
+        );
+        return;
+      }
+      if (sub === "stop" || sub === "cancel" || sub === "off") {
+        const stopped = this.cancelActiveLoop();
+        await this.sendTextSafe(
+          chatId,
+          stopped ? "⏹ Stopped active `/loop`." : "No active `/loop` is running.",
+          threadOpt,
+        );
+        return;
+      }
+      if (this.opts.bridge.getSnapshot().paused) {
+        await this.sendTextSafe(chatId, "⚠ Cannot start `/loop` while ESTOP `/pause` is active.", threadOpt);
+        return;
+      }
+      const parsed = parseLoopArgs(arg);
+      if (parsed.subcommand !== "start" || !parsed.prompt) {
+        await this.sendTextSafe(
+          chatId,
+          "Usage: `/loop [5m] <prompt> [--max 20]` · `/loop status` · `/loop stop`",
+          threadOpt,
+        );
+        return;
+      }
+      this.cancelActiveLoop();
+      const state = createLoopState(parsed);
+      this.activeLoop = { state, route, timer: null };
+      await this.sendTextSafe(
+        chatId,
+        `🔁 **Loop started** (interval \`${Math.round(state.baseDelayMs / 1000)}s\` · max \`${state.maxTicks}\` ticks · sentinel \`${state.sentinel}\`):\n${state.prompt}`,
+        threadOpt,
+      );
+      this.enqueuePrompt(route, buildLoopTickPrompt(state), { isLoopTick: true });
+      return;
+    }
+
+    if (cmd === "/plan") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.opts.bridge.setMode("plan");
+      if (!arg) {
+        await this.sendTextSafe(chatId, "📐 Switched to `plan` mode. Send your task or `/plan <task>`.", threadOpt);
+        return;
+      }
+      const built = buildPlanWorkflowPrompt(arg, snap.cwd);
+      await this.sendTextSafe(chatId, `📐 Planning in \`plan\` mode (\`${built.planPath}\`)…`, threadOpt);
+      this.enqueuePrompt(route, built.prompt, { recordForRetry: true });
+      return;
+    }
+
+    if (cmd === "/diff") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(chatId, this.scrub(formatDiffSummary(snap.cwd)), threadOpt);
+      return;
+    }
+
+    if (cmd === "/verify") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(chatId, `🧪 Running verification in \`${snap.cwd}\`…`, threadOpt);
+      const summary = await formatVerifySummary(snap.cwd, arg || undefined);
+      await this.sendTextSafe(chatId, this.scrub(summary), threadOpt);
+      return;
+    }
+
+    if (cmd === "/review") {
+      const focus = arg || "current workspace changes (`git diff`)";
+      await this.sendTextSafe(chatId, `🔍 Starting structured review of ${focus}…`, threadOpt);
+      this.enqueuePrompt(
+        route,
+        `Perform a concise, high-signal code review of ${focus}. Focus on bugs, security/auth regressions, edge cases, and missing tests with file paths and line numbers.`,
+        { recordForRetry: true },
+      );
+      return;
+    }
+
+    if (cmd === "/rollback" || cmd === "/undo") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(chatId, handleRollbackSubcommand(arg, snap.cwd), threadOpt);
+      return;
+    }
+
+    if (cmd === "/memory" || cmd === "/remember") {
+      await this.sendTextSafe(chatId, this.scrub(handleMemorySubcommand(arg, cmd === "/remember")), threadOpt);
+      return;
+    }
+
+    if (cmd === "/skills") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(chatId, this.scrub(handleSkillsSubcommand(arg, snap.cwd)), threadOpt);
+      return;
+    }
+
+    if (cmd === "/kanban") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(chatId, this.scrub(handleKanbanSubcommand(arg, snap.cwd)), threadOpt);
+      return;
+    }
+
+    if (cmd === "/doctor") {
+      const snap = this.opts.bridge.getSnapshot();
+      const report = await runCockpitDoctor({ cwd: snap.cwd });
+      await this.sendTextSafe(chatId, this.scrub(formatDoctorReportText(report)), threadOpt);
+      return;
+    }
+
+    if (cmd === "/insights") {
+      await this.sendTextSafe(chatId, formatInsightsSummary(), threadOpt);
+      return;
+    }
+
+    if (cmd === "/approvals") {
+      const sub = arg.toLowerCase();
+      if (sub === "clear" || sub === "reset") {
+        this.opts.bridge.clearAlwaysAllowed();
+        await this.sendTextSafe(chatId, "✓ Cleared all session-always command approvals.", threadOpt);
+        return;
+      }
+      const snap = this.opts.bridge.getSnapshot();
+      const allowed = this.opts.bridge.getAlwaysAllowedKeys();
+      await this.sendTextSafe(
+        chatId,
+        [
+          "**Approval & Safety State**",
+          `> YOLO: ${snap.yolo ? "**ON**" : "off"} · ESTOP: ${snap.paused ? "**PAUSED**" : "normal"}`,
+          `> Pending: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
+          `> Session-Always (${allowed.length}): ${allowed.length > 0 ? allowed.map((k) => `\`${k}\``).join(", ") : "none"}`,
+          "",
+          "_Use `/approvals clear` to wipe session-always rules, or `/yolo` to toggle private-DM auto-approval._",
+        ].join("\n"),
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/version") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(
+        chatId,
+        [
+          "**Aeolus Version**",
+          `> Aeolus: \`v${AEOLUS_VERSION}\` (bundle \`${AEOLUS_BUNDLE_HASH}\`)`,
+          `> ACP Server: \`${snap.agentInfo}\``,
+          `> Runtime: \`Bun ${Bun.version}\` · \`${process.platform}/${process.arch}\` · PID \`${process.pid}\``,
+        ].join("\n"),
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/whoami") {
+      const snap = this.opts.bridge.getSnapshot();
+      await this.sendTextSafe(
+        chatId,
+        [
+          "**Operator & Route Identity**",
+          `> User ID: \`${senderUserId ?? "unknown"}\` · Chat ID: \`${chatId}\`${threadId !== undefined ? ` · Topic: \`${threadId}\`` : ""}`,
+          `> Route: \`${route.isPrivate ? "private DM" : "group/shared"}\` · Bot: \`${this.botUsername ? `@${this.botUsername}` : "unknown"}\``,
+          `> Workspace: \`${snap.cwd}\``,
+          `> Model: \`${snap.currentModelId || "default"}\` · Session: \`${(this.routeSessions.get(route.key) ?? snap.sessionId ?? "none").slice(0, 12)}\``,
+        ].join("\n"),
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/restart") {
+      if (!route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 `/restart` is restricted to private DM chats.",
+          threadOpt,
+        );
+        return;
+      }
+      if (isDuplicateRestartUpdate(updateId, this.stateDir)) {
+        this.log(`[restart] Ignoring redelivered /restart update_id=${updateId}`);
+        return;
+      }
+      writeRestartMarkers(
+        { chatId, threadId, updateId, reason: "telegram /restart" },
+        this.stateDir,
+      );
+      await this.sendTextSafe(
+        chatId,
+        "🔄 **Restarting Aeolus daemon…** I'll message you here once back online (~5s).",
+        threadOpt,
+      );
+      const res = this.opts.onRestartRequested
+        ? await this.opts.onRestartRequested()
+        : scheduleDetachedDaemonRestart();
+      if (!res.ok) {
+        await this.sendTextSafe(chatId, `⚠ ${res.message}`, { ...threadOpt, disableHtml: true });
+      }
+      return;
+    }
+
+    if (cmd === "/update") {
+      if (!route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 `/update` is restricted to private DM chats.",
+          threadOpt,
+        );
+        return;
+      }
+      await this.sendTextSafe(chatId, "📦 Checking for Aeolus updates & rebuilding binary…", threadOpt);
+      const snap = this.opts.bridge.getSnapshot();
+      const res = this.opts.onUpdateRequested
+        ? await this.opts.onUpdateRequested()
+        : await runSafeSelfUpdate(snap.cwd);
+      const replyMarkup =
+        res.ok && res.needsRestart
+          ? {
+              inline_keyboard: [
+                [
+                  {
+                    text: "🔄 Restart Now",
+                    callback_data: this.callbackStore.register({
+                      action: "daemon_restart",
+                      payload: {},
+                      ownerUserId: senderUserId,
+                      chatId,
+                      threadId,
+                      ttlMs: 10 * 60_000,
+                    }),
+                  },
+                ],
+              ],
+            }
+          : undefined;
+      await this.sendTextSafe(chatId, this.scrub(res.summary), {
+        ...threadOpt,
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      });
+      return;
+    }
+
+    // Forward unrecognized slash commands (like custom skills) detached!
     this.enqueuePrompt(route, raw);
   }
 
@@ -2809,6 +3366,39 @@ export class TelegramGateway {
               pause ? "🛑 **ESTOP ACTIVE**" : "▶ **ESTOP cleared** — Antigravity resumed.",
               { threadId: rec.threadId },
             );
+          }
+          return;
+        }
+        case "daemon_restart": {
+          if (!route.isPrivate) {
+            await this.answerCallbackSafe(cb.id, "Restart is restricted to private DM", true);
+            return;
+          }
+          writeRestartMarkers(
+            { chatId: rec.chatId, threadId: rec.threadId, reason: "telegram /update restart button" },
+            this.stateDir,
+          );
+          await this.answerCallbackSafe(cb.id, "Restarting Aeolus daemon…");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          await this.sendTextSafe(
+            rec.chatId,
+            "🔄 **Restarting Aeolus daemon…** I'll message you here once back online (~5s).",
+            { threadId: rec.threadId },
+          );
+          const res = this.opts.onRestartRequested
+            ? await this.opts.onRestartRequested()
+            : scheduleDetachedDaemonRestart();
+          if (!res.ok) {
+            await this.sendTextSafe(rec.chatId, `⚠ ${res.message}`, {
+              threadId: rec.threadId,
+              disableHtml: true,
+            });
           }
           return;
         }

@@ -19,6 +19,7 @@ export type CallbackActionKind =
   | "mode_select"
   | "verbose_select"
   | "status_action"
+  | "daemon_restart"
   | "approval_always"
   | "deny_steer"
   | "choice_select"

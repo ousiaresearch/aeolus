@@ -122,6 +122,20 @@ function makeRichMockBridge(opts?: {
             },
           };
         },
+        async forkSession(sid) {
+          return {
+            sessionId: `${sid}-branch`,
+            models: { availableModels: models, currentModelId: models[0]!.modelId },
+            modes: {
+              availableModes: [
+                { id: "default", name: "Default" },
+                { id: "plan", name: "Plan" },
+                { id: "auto", name: "Auto" },
+              ],
+              currentModeId: "default",
+            },
+          };
+        },
         async setMode(_sid, modeId) {
           switchedMode = modeId;
         },
@@ -901,6 +915,175 @@ describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow,
         message: { message_id: 5, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo off" },
       });
       expect(mock.bridge.getSnapshot().yolo).toBe(false);
+    } finally {
+      gw.stop();
+      mock.bridge.close();
+    }
+  });
+
+  test("Telegram Hermes innate slash commands (/compress, /context, /usage, /branch, /retry, /title, /btw, /goal, /loop, /plan, /approvals, /version, /whoami, /restart, /update) work end-to-end", async () => {
+    const mock = makeRichMockBridge({
+      onPrompt: async (text, emitUpdate) => {
+        const reply = text.includes("check status") ? "All green LOOP_COMPLETE" : `Ack: ${text.slice(0, 40)}`;
+        emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+      },
+    });
+    await mock.bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 500;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    let restartCount = 0;
+    const receiptsPath = join(tempDir, "receipts.json");
+    const goalsPath = join(tempDir, "goals.json");
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      groupAllowedChats: ["-100999"],
+      requireMention: false,
+      bridge: mock.bridge,
+      receiptsPath,
+      goalsPath,
+      streamingTransport: "edit",
+      streamDebounceMs: 10,
+      runBtw: async (q) => ({ ok: true, answer: `Side answer for: ${q}` }),
+      onRestartRequested: () => {
+        restartCount += 1;
+        return { ok: true, message: "Restart scheduled (test)" };
+      },
+      onUpdateRequested: async () => ({
+        ok: true,
+        updated: true,
+        needsRestart: true,
+        summary: "✓ Updated abc123 → def456 and rebuilt binary.",
+      }),
+      apiCall,
+    });
+    gw.start();
+
+    const lastSentText = () => String(apiCalls.filter((c) => c.method === "sendMessage").pop()!.body.text);
+
+    try {
+      let uid = 1;
+      const dm = (text: string) =>
+        gw.handleUpdate({
+          update_id: uid++,
+          message: { message_id: uid, from: { id: 42 }, chat: { id: 42, type: "private" }, text },
+        });
+
+      // /help, /context, /usage, /version, /whoami, /approvals
+      await dm("/help");
+      expect(lastSentText()).toContain("/restart");
+      expect(lastSentText()).toContain("/compress");
+      expect(lastSentText()).toContain("/goal");
+
+      await dm("/context");
+      expect(lastSentText()).toContain("Context &amp; Prompt Cache");
+
+      await dm("/usage");
+      expect(lastSentText()).toContain("80%");
+      expect(lastSentText()).toContain("Context:");
+
+      await dm("/version");
+      expect(lastSentText()).toContain("Aeolus Version");
+
+      await dm("/whoami");
+      expect(lastSentText()).toContain("42");
+      expect(lastSentText()).toContain("private DM");
+
+      await dm("/approvals");
+      expect(lastSentText()).toContain("Approval &amp; Safety State");
+
+      // /title & /branch
+      await dm("/title Ship P2");
+      expect(mock.bridge.getSnapshot().sessionTitle).toBe("Ship P2");
+      await dm("/branch");
+      expect(mock.bridge.getSnapshot().sessionId).toBe("sess-01-branch");
+
+      // /btw (ephemeral — must NOT enqueue a main prompt!)
+      const promptsBeforeBtw = mock.prompts.length;
+      await dm("/btw what port is PWA on?");
+      expect(lastSentText()).toContain("Side answer for: what port is PWA on?");
+      expect(mock.prompts.length).toBe(promptsBeforeBtw);
+
+      // /compress forwards `/compact <focus>`
+      await dm("/compress focus on auth");
+      await gw.waitForIdle();
+      expect(mock.prompts).toContain("/compact focus on auth");
+
+      // Plain prompt + /retry
+      await dm("inspect build pipeline");
+      await gw.waitForIdle();
+      const countBeforeRetry = mock.prompts.filter((p) => p === "inspect build pipeline").length;
+      await dm("/retry");
+      await gw.waitForIdle();
+      expect(mock.prompts.filter((p) => p === "inspect build pipeline").length).toBe(countBeforeRetry + 1);
+
+      // /goal create -> status -> clear
+      await dm("/goal pass all unit tests --max 4");
+      await gw.waitForIdle();
+      expect(existsSync(goalsPath)).toBe(true);
+      await dm("/goal status");
+      expect(lastSentText()).toContain("pass all unit tests");
+      await dm("/goal clear");
+      expect(lastSentText()).toContain("Cleared active");
+
+      // /loop completes cleanly on LOOP_COMPLETE sentinel
+      await dm("/loop 1m check status");
+      await gw.waitForIdle();
+      expect(apiCalls.some((c) => c.method === "sendMessage" && String(c.body.text).includes("Loop ended"))).toBe(true);
+
+      // /plan switches mode to plan
+      await dm("/plan");
+      expect(mock.switchedMode).toBe("plan");
+
+      // Group /restart & /update are refused
+      await gw.handleUpdate({
+        update_id: uid++,
+        message: { message_id: uid, from: { id: 42 }, chat: { id: -100999, type: "supergroup" }, text: "/restart" },
+      });
+      expect(restartCount).toBe(0);
+      expect(lastSentText()).toContain("restricted to private DM");
+
+      // Private /update returns one-tap Restart Now button, tapping it triggers restart & writes notify marker
+      await dm("/update");
+      const updateMsg = apiCalls.filter((c) => c.method === "sendMessage").pop()!;
+      expect(String(updateMsg.body.text)).toContain("Updated abc123");
+      const updateKb = (updateMsg.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const restartBtn = updateKb.flat().find((b) => b.text.includes("Restart Now"))!;
+      await gw.handleUpdate({
+        update_id: uid++,
+        callback_query: {
+          id: "q-restart-now",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: restartBtn.callback_data,
+        },
+      });
+      expect(restartCount).toBe(1);
+      expect(existsSync(join(tempDir, ".restart_notify.json"))).toBe(true);
+
+      // Simulated fresh daemon boot consumes `.restart_notify.json` and pings chat 42 "back online"
+      gw.stop();
+      const gw2 = new TelegramGateway({
+        token: "123:test",
+        allowedUsers: ["42"],
+        bridge: mock.bridge,
+        receiptsPath,
+        apiCall,
+      });
+      gw2.start();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(
+        apiCalls.some((c) => c.method === "sendMessage" && String(c.body.text).includes("restarted and back online")),
+      ).toBe(true);
+      expect(existsSync(join(tempDir, ".restart_notify.json"))).toBe(false);
+      gw2.stop();
     } finally {
       gw.stop();
       mock.bridge.close();
