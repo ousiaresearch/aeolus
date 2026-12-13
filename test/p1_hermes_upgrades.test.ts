@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpClientOptions } from "../src/acp/client.js";
 import type { AcpPermissionRequest } from "../src/acp/types.js";
-import { RemoteAcpBridge, type AcpClientLike } from "../src/remote/acpBridge.js";
+import {
+  deriveAlwaysAllowKeys,
+  RemoteAcpBridge,
+  type AcpClientLike,
+} from "../src/remote/acpBridge.js";
 import { CallbackStore } from "../src/remote/callbackStore.js";
 import {
   parseStructuredChoices,
@@ -51,11 +55,34 @@ function makeRichMockBridge(opts?: {
     redactOutputs: true,
     approvalTimeoutMs: 5_000,
     estopPath: join(tmpdir(), `aeolus-p1-no-estop-${Date.now()}-${Math.random()}`),
-    fetchQuota: async () => ({
-      available: true,
-      fetchedAt: Date.now(),
-      groups: [],
-    }),
+    fetchQuota: async () => {
+      const gemini = {
+        name: "Gemini Models",
+        pool: "gemini" as const,
+        buckets: [
+          { id: "gemini-5h", name: "5h", window: "5h", remainingFraction: 0.8, remainingPct: 80 },
+          { id: "gemini-weekly", name: "weekly", window: "weekly", remainingFraction: 0.9, remainingPct: 90 },
+        ],
+        fiveHour: { id: "gemini-5h", name: "5h", window: "5h", remainingFraction: 0.8, remainingPct: 80 },
+        weekly: { id: "gemini-weekly", name: "weekly", window: "weekly", remainingFraction: 0.9, remainingPct: 90 },
+      };
+      const thirdParty = {
+        name: "Claude and GPT models",
+        pool: "third_party" as const,
+        buckets: [
+          { id: "3p-5h", name: "5h", window: "5h", remainingFraction: 0.95, remainingPct: 95 },
+          { id: "3p-weekly", name: "weekly", window: "weekly", remainingFraction: 1, remainingPct: 100 },
+        ],
+        fiveHour: { id: "3p-5h", name: "5h", window: "5h", remainingFraction: 0.95, remainingPct: 95 },
+        weekly: { id: "3p-weekly", name: "weekly", window: "weekly", remainingFraction: 1, remainingPct: 100 },
+      };
+      return {
+        fetchedAt: Date.now(),
+        groups: [gemini, thirdParty],
+        gemini,
+        thirdParty,
+      };
+    },
     createClient: (clientOpts: AcpClientOptions): AcpClientLike => {
       onUpdate = (u) => clientOpts.onSessionUpdate?.("sess-01", u);
       onPermission = clientOpts.onPermissionRequest;
@@ -552,7 +579,7 @@ describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow,
       expect(logContent).not.toContain("secretbearertoken987654321");
       expect(logContent).toContain("[REDACTED:BEARER]");
 
-      // 2. /status displays live Context + Cache warmth + inline quick-action bar
+      // 2. /status displays live Context + Cache warmth + Dual-Pool Quotas + inline quick-action bar
       await gw.handleUpdate({
         update_id: 2,
         message: { message_id: 2, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/status" },
@@ -561,6 +588,10 @@ describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow,
       expect(String(statusSend.body.text)).toContain("Context:");
       expect(String(statusSend.body.text)).toContain("24%");
       expect(String(statusSend.body.text)).toContain("◎88%");
+      expect(String(statusSend.body.text)).toContain("Quota (Gemini):");
+      expect(String(statusSend.body.text)).toContain("80%");
+      expect(String(statusSend.body.text)).toContain("Quota (Claude/GPT):");
+      expect(String(statusSend.body.text)).toContain("95%");
       expect(statusSend.body.reply_markup).toBeDefined();
 
       // 3. >6-chunk response uploads cleanly as `.md` via `sendDocument`
@@ -585,6 +616,162 @@ describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow,
 
       expect(COCKPIT_SLASH_COMMANDS.filter((c) => c.cmd === "/skills").length).toBe(1);
       expect(COCKPIT_SLASH_COMMANDS.some((c) => c.cmd === "/verbose")).toBe(true);
+    } finally {
+      gw.stop();
+      mock.bridge.close();
+    }
+  });
+
+  test("Telegram command approvals render a ✓ Always button, remember safe session patterns, and never bypass hard-deny or subshells", async () => {
+    expect(deriveAlwaysAllowKeys({ rawInput: { CommandLine: "cd /repo && git -C /repo status --short" } })).toEqual({
+      keys: ["cmd:git status"],
+      label: "git status",
+      autoAllowable: true,
+    });
+    expect(deriveAlwaysAllowKeys({ rawInput: { CommandLine: "git status $(whoami)" } }).autoAllowable).toBe(false);
+
+    const mock = makeRichMockBridge();
+    await mock.bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 300;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      bridge: mock.bridge,
+      receiptsPath: join(tempDir, "receipts.json"),
+      streamingTransport: "edit",
+      streamDebounceMs: 10,
+      apiCall,
+    });
+    gw.start();
+
+    try {
+      // Establish active Telegram route for chat 42 before triggering permissions
+      await gw.handleUpdate({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/status" },
+      });
+
+      // 1. Shell command approval with only Allow once + Deny -> Telegram injects ✓ Always (2x2 grid)
+      mock.triggerPermission({
+        rpcId: 101,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-101",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "bun test test/p1_hermes_upgrades.test.ts" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const card1 = apiCalls.filter((c) => c.method === "sendMessage" && String(c.body.text).includes("bun test")).pop()!;
+      const kb1 = (card1.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      expect(kb1.length).toBe(2);
+      expect(kb1[0].map((b) => b.text)).toEqual(["Allow once", "✓ Always"]);
+      expect(kb1[1].map((b) => b.text)).toEqual(["Deny", "💬 Deny & Steer…"]);
+
+      // Tap ✓ Always
+      const alwaysBtn = kb1[0][1];
+      await gw.handleUpdate({
+        update_id: 2,
+        callback_query: {
+          id: "q-always-1",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: alwaysBtn.callback_data,
+        },
+      });
+      expect(mock.permissionResponses).toEqual([{ rpcId: 101, optionId: "allow_once" }]);
+      expect(mock.bridge.getAlwaysAllowedKeys()).toEqual(["cmd:bun test"]);
+
+      // 2. Subsequent matching command (even with leading `cd`) auto-approves without sending a new card
+      const sendsBefore = apiCalls.filter((c) => c.method === "sendMessage").length;
+      mock.triggerPermission({
+        rpcId: 102,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-102",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "cd /repo && bun test test/acp.test.ts" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mock.permissionResponses).toContainEqual({ rpcId: 102, optionId: "allow_once" });
+      expect(apiCalls.filter((c) => c.method === "sendMessage").length).toBe(sendsBefore);
+
+      // 3. Different subcommand (`bun run build`) or subshell (`bun test $(id)`) still prompts!
+      mock.triggerPermission({
+        rpcId: 103,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-103",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "bun test $(whoami)" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mock.bridge.getSnapshot().pendingApproval?.rpcId).toBe(103);
+      mock.bridge.respondPermission(mock.bridge.getSnapshot().pendingApproval!.approvalId, null);
+
+      // 4. Hard-deny floor STILL blocks even if `cmd:bun test` is allowed
+      mock.triggerPermission({
+        rpcId: 104,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-104",
+          title: "run_command",
+          kind: "execute",
+          rawInput: { CommandLine: "bun test && rm -rf /" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(mock.permissionResponses).toContainEqual({ rpcId: 104, optionId: null });
+
+      // 5. Native `allow_always` option from ACP is NOT duplicated
+      mock.triggerPermission({
+        rpcId: 105,
+        sessionId: "sess-01",
+        toolCall: {
+          toolCallId: "tc-105",
+          title: "write_file",
+          kind: "edit",
+          rawInput: { Path: "/repo/a.ts" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const card5 = apiCalls.filter((c) => c.method === "sendMessage" && String(c.body.text).includes("write_file")).pop()!;
+      const kb5 = (card5.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      expect(kb5.flat().filter((b) => b.text.toLowerCase().includes("always")).length).toBe(1);
     } finally {
       gw.stop();
       mock.bridge.close();

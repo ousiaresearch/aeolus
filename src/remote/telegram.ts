@@ -1825,11 +1825,7 @@ export class TelegramGateway {
         return;
       }
       if (lower === "always" || lower === "/always") {
-        const alwaysOpt =
-          pending.options.find((o) => o.kind.includes("always")) ??
-          pending.options.find((o) => o.kind.includes("allow")) ??
-          pending.options[0];
-        const res = this.opts.bridge.respondPermission(pending.approvalId, alwaysOpt?.optionId ?? null);
+        const res = this.opts.bridge.approveAlways(pending.approvalId);
         await this.sendTextSafe(route.chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
           threadId: route.threadId,
           disableHtml: true,
@@ -2267,7 +2263,15 @@ export class TelegramGateway {
     }
 
     if (cmd === "/status") {
-      const snap = this.opts.bridge.getSnapshot();
+      let snap = this.opts.bridge.getSnapshot();
+      const quotaStale =
+        !snap.quota ||
+        Boolean(snap.quota.error) ||
+        Date.now() - snap.quota.fetchedAt > 60_000;
+      const quota = quotaStale ? await this.opts.bridge.refreshQuota() : snap.quota;
+      if (quotaStale) {
+        snap = this.opts.bridge.getSnapshot();
+      }
       const webUrl = this.opts.getPublicWebUrl?.();
       const boundSid = this.routeSessions.get(route.key) ?? snap.sessionId;
       const ctxPct =
@@ -2282,11 +2286,21 @@ export class TelegramGateway {
         typeof snap.cacheWarmth.hitRatePct === "number"
           ? ` ◎${Math.round(snap.cacheWarmth.hitRatePct)}%`
           : "";
+      const quotaLines =
+        quota && !quota.error && (quota.gemini || quota.thirdParty)
+          ? [
+              `> Quota (Gemini): 5h \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · wk \`${formatBucketSummary(quota.gemini?.weekly)}\``,
+              `> Quota (Claude/GPT): 5h \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · wk \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
+            ]
+          : [
+              `> Quota: \`${quota?.error ? `unavailable (${quota.error})` : "unavailable"}\``,
+            ];
       const lines = [
         "**Antigravity Status**",
         `> Route: \`${route.key}\` · Session: \`${boundSid?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
         `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\` · Verbose: \`${this.toolVerbosity}\``,
         `> Context: \`${ctxText}\` · Cache: \`${snap.cacheWarmth.label}${hitStr}\``,
+        ...quotaLines,
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
         `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
         `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
@@ -2749,6 +2763,17 @@ export class TelegramGateway {
               { threadId: rec.threadId },
             );
           }
+          return;
+        }
+        case "approval_always": {
+          const approvalId = String(rec.payload.approvalId ?? "");
+          const pending = this.opts.bridge.getSnapshot().pendingApproval;
+          if (!pending || pending.approvalId !== approvalId) {
+            await this.answerCallbackSafe(cb.id, "Already resolved or expired");
+            return;
+          }
+          const res = this.opts.bridge.approveAlways(approvalId);
+          await this.answerCallbackSafe(cb.id, res.message);
           return;
         }
         case "deny_steer": {
@@ -3250,7 +3275,7 @@ export class TelegramGateway {
       if (card) {
         this.approvalMessages.delete(event.approvalId);
         const statusLine = event.optionId
-          ? `— ✓ Approved (${event.optionId})`
+          ? `— ✓ ${event.reason ?? `Approved (${event.optionId})`}`
           : `— ✖ ${event.reason ?? "Denied"}`;
         // Preserve full audited command text in chat (Hermes `edit_keeping_prompt` invariant!)
         const updatedText = `${card.cardText}\n\n${statusLine}`;
@@ -3299,26 +3324,47 @@ export class TelegramGateway {
       text: opt.name.slice(0, 24),
       callback_data: `ap:${approval.approvalId}:${idx}`.slice(0, 64),
     }));
+    const hasAlwaysOption = approval.options.some(
+      (opt) =>
+        opt.kind === "allow_always" ||
+        opt.optionId.toLowerCase().includes("always") ||
+        opt.name.toLowerCase().includes("always"),
+    );
+    if (!hasAlwaysOption && approval.options.length > 0) {
+      const alwaysBtn = {
+        text: "✓ Always",
+        callback_data: this.callbackStore.register({
+          action: "approval_always",
+          payload: { approvalId: approval.approvalId },
+          chatId,
+          threadId,
+          ttlMs: 10 * 60_000,
+        }),
+      };
+      const allowIdx = approval.options.findIndex(
+        (opt) => opt.kind === "allow_once" || opt.kind.includes("allow") || opt.optionId.toLowerCase().includes("allow"),
+      );
+      const insertAt = allowIdx >= 0 ? allowIdx + 1 : 1;
+      row.splice(insertAt, 0, alwaysBtn);
+    }
     if (row.length === 0) {
       row.push({ text: "Deny", callback_data: `ap:${approval.approvalId}:deny` });
     }
+    row.push({
+      text: "💬 Deny & Steer…",
+      callback_data: this.callbackStore.register({
+        action: "deny_steer",
+        payload: { approvalId: approval.approvalId, title: approval.title },
+        chatId,
+        threadId,
+        ttlMs: 10 * 60_000,
+      }),
+    });
 
     const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
     for (let i = 0; i < row.length; i += 2) {
       keyboard.push(row.slice(i, i + 2));
     }
-    keyboard.push([
-      {
-        text: "💬 Deny & Steer…",
-        callback_data: this.callbackStore.register({
-          action: "deny_steer",
-          payload: { approvalId: approval.approvalId, title: approval.title },
-          chatId,
-          threadId,
-          ttlMs: 10 * 60_000,
-        }),
-      },
-    ]);
 
     const msgId = await this.sendTextSafe(chatId, cardText, {
       ...threadOpt,

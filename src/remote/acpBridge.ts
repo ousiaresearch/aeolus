@@ -22,7 +22,9 @@ import {
 } from "../store/cacheClock.js";
 import {
   evaluatePermissionGuardian,
+  normalizeCommandForMatching,
   staticScreenPermission,
+  stripShellComments,
   type ApprovalGuardianMode,
   type GuardianVerdict,
 } from "../store/guardian.js";
@@ -154,6 +156,156 @@ function extractDiff(content: unknown): string | undefined {
   return parts.length > 0 ? parts.join("\n") : undefined;
 }
 
+const MULTI_SUBCOMMAND_CLIS = new Set([
+  "git",
+  "bun",
+  "bunx",
+  "npm",
+  "npx",
+  "pnpm",
+  "yarn",
+  "cargo",
+  "go",
+  "docker",
+  "kubectl",
+  "gh",
+  "agy",
+  "aeolus",
+  "brew",
+  "launchctl",
+  "systemctl",
+  "uv",
+  "pip",
+  "pip3",
+  "python",
+  "python3",
+  "hermes",
+]);
+
+const SUBSHELL_SUBSTITUTION_RE = /\$\(|`|<\(|>\(/;
+const BENIGN_LAUNCHERS = new Set(["env", "nohup", "time", "command", "exec"]);
+
+function extractShellCommandString(rawInput: unknown): string | null {
+  if (typeof rawInput === "string") {
+    const t = rawInput.trim();
+    return t ? t : null;
+  }
+  if (rawInput && typeof rawInput === "object") {
+    const obj = rawInput as Record<string, unknown>;
+    const cmd = obj.CommandLine ?? obj.command ?? obj.cmd;
+    if (typeof cmd === "string" && cmd.trim()) {
+      return cmd.trim();
+    }
+  }
+  return null;
+}
+
+function deriveSegmentSignature(segment: string): { key: string; label: string } | null {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  // Skip leading VAR=value env assignments and benign launchers (never strip `sudo`)
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+      i += 1;
+      continue;
+    }
+    if (BENIGN_LAUNCHERS.has(tok.toLowerCase())) {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  if (i >= tokens.length) return null;
+
+  const rawExe = tokens[i];
+  const exe = (rawExe.split("/").pop() ?? rawExe).toLowerCase();
+  if (!exe) return null;
+
+  if (MULTI_SUBCOMMAND_CLIS.has(exe)) {
+    let j = i + 1;
+    // Handle `python3 -m <module>`
+    if ((exe === "python" || exe === "python3") && tokens[j] === "-m" && tokens[j + 1]) {
+      const mod = tokens[j + 1].toLowerCase();
+      return { key: `cmd:${exe} -m ${mod}`, label: `${exe} -m ${mod}` };
+    }
+    // Skip common leading flags (e.g. `git -C /path status`)
+    while (j < tokens.length) {
+      const t = tokens[j];
+      if ((exe === "git" && (t === "-C" || t === "--git-dir" || t === "--work-tree")) || t === "--cwd") {
+        j += 2;
+        continue;
+      }
+      if (t.startsWith("-")) {
+        j += 1;
+        continue;
+      }
+      const sub = t.toLowerCase();
+      return { key: `cmd:${exe} ${sub}`, label: `${exe} ${sub}` };
+    }
+  }
+
+  return { key: `cmd:${exe}`, label: exe };
+}
+
+/**
+ * Derives deterministic session-scoped "Always Allow" keys for a permission request.
+ *
+ * Security invariants:
+ * - Compound shell commands (`a && b`) require EVERY non-`cd` segment to be allowlisted.
+ * - Commands containing command/process substitution (`$(...)`, backticks, `<(...)`, `>(...)`)
+ *   are marked `autoAllowable: false` so nested payloads can never piggyback on an allow rule.
+ * - `sudo` is never stripped, so allowing `git status` never allows `sudo git status`.
+ */
+export function deriveAlwaysAllowKeys(input: {
+  title?: string;
+  kind?: string;
+  rawInput?: unknown;
+}): { keys: string[]; label: string; autoAllowable: boolean } {
+  const rawCmd = extractShellCommandString(input.rawInput);
+  if (rawCmd !== null) {
+    const cleaned = stripShellComments(rawCmd);
+    const normalized = normalizeCommandForMatching(cleaned);
+    const hasSubshell = SUBSHELL_SUBSTITUTION_RE.test(cleaned);
+    const rawSegments = normalized
+      .split(/\s*(?:&&|\|\||;|\|)\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const parsed: Array<{ key: string; label: string }> = [];
+    for (const seg of rawSegments) {
+      const sig = deriveSegmentSignature(seg);
+      if (sig) parsed.push(sig);
+    }
+
+    const nonCd = parsed.filter((p) => p.key !== "cmd:cd");
+    const effective = nonCd.length > 0 ? nonCd : parsed;
+    const seen = new Set<string>();
+    const keys: string[] = [];
+    const labels: string[] = [];
+    for (const item of effective) {
+      if (!seen.has(item.key)) {
+        seen.add(item.key);
+        keys.push(item.key);
+        labels.push(item.label);
+      }
+    }
+    return {
+      keys,
+      label: labels.join(", "),
+      autoAllowable: !hasSubshell && keys.length > 0,
+    };
+  }
+
+  const base = (input.kind || input.title || "tool").toLowerCase().trim();
+  const label = (input.title || input.kind || "tool").trim();
+  return {
+    keys: [`tool:${base}`],
+    label,
+    autoAllowable: true,
+  };
+}
+
 /**
  * Shared first-party `agy acp` session hub used by BOTH the Mobile Web Companion PWA
  * and the Telegram Bot Gateway. Supports multi-client broadcast, ESTOP pausing,
@@ -162,6 +314,7 @@ function extractDiff(content: unknown): string | undefined {
 export class RemoteAcpBridge {
   private client: AcpClientLike | null = null;
   private listeners = new Set<(event: BridgeEvent) => void>();
+  private alwaysAllowedKeys = new Set<string>();
   private approvalSeq = 0;
   private approvalEpoch = randomBytes(3).toString("hex");
   private approvalTimer: ReturnType<typeof setTimeout> | null = null;
@@ -571,7 +724,7 @@ export class RemoteAcpBridge {
     const supervisedDaemon = this.opts.supervisedDaemon;
 
     // 2. Always-on 0ms static hard-deny floor + user denyRules + supervised-daemon self-kill guard
-    //    (cannot be bypassed even if guardianMode is "off").
+    //    (cannot be bypassed even if guardianMode is "off" or session "always" is set).
     const staticHit = staticScreenPermission(req, { denyRules, supervisedDaemon });
     if (staticHit?.decision === "deny") {
       this.client?.respondPermission(req.rpcId, null);
@@ -581,6 +734,34 @@ export class RemoteAcpBridge {
         message: `🛡 Guardian blocked '${this.scrub(req.toolCall.title ?? "tool")}': ${staticHit.reason}`,
       });
       return;
+    }
+
+    // 2.5 Session-scoped "Always" allowlist (never overrides hard-deny, ESTOP, promptvars `ask`, or subshells)
+    if (staticHit?.decision !== "ask" && this.alwaysAllowedKeys.size > 0) {
+      const derived = deriveAlwaysAllowKeys({
+        title: req.toolCall.title,
+        kind: req.toolCall.kind,
+        rawInput: req.toolCall.rawInput,
+      });
+      if (
+        derived.autoAllowable &&
+        derived.keys.length > 0 &&
+        derived.keys.every((k) => this.alwaysAllowedKeys.has(k))
+      ) {
+        const allowOpt =
+          req.options.find((o) => o.kind === "allow_always" || o.optionId.toLowerCase().includes("always")) ??
+          req.options.find((o) => o.kind === "allow_once" || Boolean(o.kind?.includes("allow"))) ??
+          req.options[0];
+        if (allowOpt) {
+          this.client?.respondPermission(req.rpcId, allowOpt.optionId);
+          this.emit({
+            type: "notice",
+            level: "info",
+            message: `✓ Auto-allowed (always): ${derived.label || this.scrub(req.toolCall.title ?? "tool")}`,
+          });
+          return;
+        }
+      }
     }
 
     // 3. Smart guardian mode: auto-allow verified low-risk calls or escalate/deny via LLM classifier
@@ -662,6 +843,55 @@ export class RemoteAcpBridge {
       ok: true,
       message: reason ?? (optionId ? `Approved (${optionId})` : "Denied"),
     };
+  }
+
+  /**
+   * Approves the pending permission AND records its safe command/tool signature in the
+   * session-scoped allowlist so matching future calls auto-approve (while still enforcing
+   * ESTOP, hard-deny rules, supervised-daemon guard, user denyRules, and subshell checks).
+   */
+  approveAlways(approvalId: string): { ok: boolean; message: string; label?: string } {
+    const pending = this.state.pendingApproval;
+    if (!pending) {
+      return { ok: false, message: "No pending permission request (already resolved)" };
+    }
+    if (pending.approvalId !== approvalId) {
+      return { ok: false, message: `Stale approval '${approvalId}' (active is '${pending.approvalId}')` };
+    }
+
+    const alwaysOpt =
+      pending.options.find(
+        (o) => o.kind === "allow_always" || o.optionId.toLowerCase().includes("always"),
+      ) ??
+      pending.options.find(
+        (o) => o.kind === "allow_once" || o.kind.includes("allow") || o.optionId.toLowerCase().includes("allow"),
+      ) ??
+      pending.options[0];
+
+    const derived = deriveAlwaysAllowKeys(pending);
+    if (derived.autoAllowable) {
+      for (const key of derived.keys) {
+        this.alwaysAllowedKeys.add(key);
+      }
+    }
+
+    const reason =
+      derived.autoAllowable && derived.label
+        ? `Always allowed for session (${derived.label})`
+        : alwaysOpt?.kind === "allow_always" || alwaysOpt?.optionId.toLowerCase().includes("always")
+          ? `Approved always (${alwaysOpt.optionId})`
+          : "Approved once (subshell/complex command not auto-allowlisted)";
+
+    const res = this.respondPermission(approvalId, alwaysOpt?.optionId ?? null, reason);
+    return { ...res, label: derived.label || undefined };
+  }
+
+  getAlwaysAllowedKeys(): string[] {
+    return Array.from(this.alwaysAllowedKeys);
+  }
+
+  clearAlwaysAllowed(): void {
+    this.alwaysAllowedKeys.clear();
   }
 
   async sendPrompt(rawText: string): Promise<{ ok: boolean; assistantText: string; error?: string }> {
@@ -796,6 +1026,7 @@ export class RemoteAcpBridge {
     if (!this.client) return { ok: false, message: "Client not connected" };
     const append = this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
     const sess = await this.client.newSession(this.opts.cwd, append);
+    this.alwaysAllowedKeys.clear();
     this.state.messages = [];
     this.state.sessionTitle = "Remote Session";
     this.state.contextUsage = { used: 0, size: 0 };
@@ -813,6 +1044,7 @@ export class RemoteAcpBridge {
       this.state.sessions.find((s) => s.sessionId.startsWith(sessionId));
     const targetId = match?.sessionId ?? sessionId;
     const sess = await this.client.resumeSession(targetId, match?.cwd ?? this.opts.cwd);
+    this.alwaysAllowedKeys.clear();
     this.state.messages = [];
     this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;
     this.state.contextUsage = { used: 0, size: 0 };
@@ -864,6 +1096,7 @@ export class RemoteAcpBridge {
   close(): void {
     this.closed = true;
     this.reconnecting = false;
+    this.alwaysAllowedKeys.clear();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
