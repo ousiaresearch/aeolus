@@ -27,6 +27,7 @@ Options:
   --sandbox             Launch agy acp with terminal sandbox enabled
   --yolo                Pass --dangerously-skip-permissions to agy acp
   --agent <name>        Start agy acp with a specific custom agent
+  --add-dir <path>      Add extra workspace directory (repeatable)
   -h, --help            Show this help
 `);
       process.exit(0);
@@ -45,6 +46,8 @@ Options:
       extraAcpArgs.push("--dangerously-skip-permissions");
     } else if (a === "--agent" && argv[i + 1]) {
       extraAcpArgs.push("--agent", argv[++i]);
+    } else if (a === "--add-dir" && argv[i + 1]) {
+      extraAcpArgs.push("--add-dir", resolve(argv[++i]));
     }
   }
 
@@ -55,7 +58,18 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
+    enableMouseMovement: true,
   });
+
+  const cleanup = () => {
+    try {
+      renderer.destroy();
+    } catch {
+      // ignore
+    }
+    process.exit(0);
+  };
+  process.once("SIGTERM", cleanup);
 
   createRoot(renderer).render(
     <App

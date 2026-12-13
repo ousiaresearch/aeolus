@@ -11,7 +11,20 @@ import type {
   AgentActivityState,
 } from "../acp/types.js";
 import { resolveThemeForModel } from "../themes/builtins.js";
+import type { ToastLevel, ToastNotice } from "../ui/ToastHost.js";
+import { buildUnifiedDiff } from "../utils/format.js";
+import {
+  createInitialCacheClock,
+  recordTurnInCacheClock,
+  resetCacheClock,
+  type PromptCacheClockState,
+} from "./cacheClock.js";
 import type { LocalCustomizations } from "./discovery.js";
+import type { FirstPartyQuotaSnapshot } from "./quota.js";
+import {
+  DEFAULT_TOKEN_GUARD_CONFIG,
+  type TokenGuardConfig,
+} from "./tokenGuardConfig.js";
 
 export type CockpitTab = "chat" | "context" | "sessions" | "customizations" | "config" | "eikons";
 
@@ -41,6 +54,9 @@ export interface TurnUsageSnapshot {
   usage: AcpTurnUsage;
 }
 
+export type ActiveOverlay = "model_picker" | "session_switcher" | "diagnostics" | null;
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface AppState {
   activeTab: CockpitTab;
   themeId: string;
@@ -50,7 +66,10 @@ export interface AppState {
   showSidebar: boolean;
   showThoughtCloud: boolean;
   showCommandPalette: boolean;
+  activeOverlay: ActiveOverlay;
+  toast: ToastNotice | null;
   soundEnabled: boolean;
+  effort: ReasoningEffort;
 
   // Connection & Session
   cwd: string;
@@ -58,6 +77,7 @@ export interface AppState {
   agentInfo: string;
   activity: AgentActivityState;
   statusNote: string;
+  turnStartedAt: number | null;
   sessionId: string | null;
   sessionTitle: string;
   models: AcpModelInfo[];
@@ -66,6 +86,7 @@ export interface AppState {
   currentModeId: string;
   availableCommands: AcpAvailableCommand[];
   sessions: AcpSessionSummary[];
+  isRefreshingSessions: boolean;
 
   // Live Conversation
   messages: ChatMessage[];
@@ -74,6 +95,11 @@ export interface AppState {
   pendingPermission: AcpPermissionRequest | null;
   contextUsage: AcpContextUsage;
   turnHistory: TurnUsageSnapshot[];
+
+  // First-Party Telemetry & Guardrails
+  quota: FirstPartyQuotaSnapshot | null;
+  cacheClock: PromptCacheClockState;
+  tokenGuard: TokenGuardConfig;
 
   // Local Discovery & Diagnostics
   customizations: LocalCustomizations;
@@ -90,7 +116,14 @@ export type AppAction =
   | { type: "TOGGLE_SIDEBAR" }
   | { type: "TOGGLE_THOUGHT_CLOUD" }
   | { type: "TOGGLE_PALETTE"; open?: boolean }
+  | { type: "SET_OVERLAY"; overlay: ActiveOverlay }
+  | { type: "SHOW_TOAST"; message: string; level?: ToastLevel }
+  | { type: "DISMISS_TOAST"; id?: string }
   | { type: "TOGGLE_SOUND" }
+  | { type: "SET_EFFORT"; effort: ReasoningEffort }
+  | { type: "SET_QUOTA"; quota: FirstPartyQuotaSnapshot }
+  | { type: "SET_TOKEN_GUARD"; config: TokenGuardConfig }
+  | { type: "SET_REFRESHING_SESSIONS"; refreshing: boolean }
   | { type: "SET_AGENT_INFO"; info: string }
   | { type: "SET_ACTIVITY"; activity: AgentActivityState; note?: string }
   | {
@@ -126,7 +159,10 @@ export function createInitialAppState(init: {
   showThoughtCloud: boolean;
   soundEnabled: boolean;
   customizations: LocalCustomizations;
+  effort?: ReasoningEffort;
+  tokenGuard?: TokenGuardConfig;
 }): AppState {
+  const tokenGuard = init.tokenGuard ?? { ...DEFAULT_TOKEN_GUARD_CONFIG };
   return {
     activeTab: "chat",
     themeId: init.themeId,
@@ -136,12 +172,16 @@ export function createInitialAppState(init: {
     showSidebar: init.showSidebar,
     showThoughtCloud: init.showThoughtCloud,
     showCommandPalette: false,
+    activeOverlay: null,
+    toast: null,
     soundEnabled: init.soundEnabled,
+    effort: init.effort ?? "high",
     cwd: init.cwd,
     gitBranch: init.gitBranch,
     agentInfo: "Antigravity ACP",
     activity: "connecting",
     statusNote: "Launching agy acp...",
+    turnStartedAt: null,
     sessionId: null,
     sessionTitle: "",
     models: [],
@@ -150,12 +190,16 @@ export function createInitialAppState(init: {
     currentModeId: "default",
     availableCommands: [],
     sessions: [],
+    isRefreshingSessions: false,
     messages: [],
     activeThought: "",
     plan: [],
     pendingPermission: null,
     contextUsage: { used: 0, size: 1_048_576 },
     turnHistory: [],
+    quota: null,
+    cacheClock: createInitialCacheClock(tokenGuard.coldCacheIdleSeconds),
+    tokenGuard,
     customizations: init.customizations,
     stderrLogs: [],
     inputHistory: [],
@@ -176,23 +220,43 @@ function extractTextFromContent(content: unknown): string {
   return "";
 }
 
-function extractDiffFromToolContent(content: unknown): string | undefined {
-  if (!Array.isArray(content)) return undefined;
+function extractDiffFromToolContent(
+  content: unknown,
+): { diffText?: string; diffPath?: string } {
+  if (!Array.isArray(content)) return {};
   const parts: string[] = [];
+  let firstPath: string | undefined;
   for (const item of content) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
     if (obj.type === "diff" && typeof obj.path === "string") {
+      if (!firstPath) firstPath = obj.path;
       const oldText = typeof obj.oldText === "string" ? obj.oldText : "";
       const newText = typeof obj.newText === "string" ? obj.newText : "";
-      const oldLines = oldText ? oldText.split("\n").map((l) => `-${l}`).join("\n") : "";
-      const newLines = newText ? newText.split("\n").map((l) => `+${l}`).join("\n") : "";
-      parts.push(
-        `--- a/${obj.path}\n+++ b/${obj.path}\n@@ -1 +1 @@\n${oldLines}${oldLines && newLines ? "\n" : ""}${newLines}`,
-      );
+      const unified = buildUnifiedDiff(oldText, newText, obj.path);
+      if (unified) parts.push(unified);
     }
   }
-  return parts.length > 0 ? parts.join("\n") : undefined;
+  return {
+    diffText: parts.length > 0 ? parts.join("\n") : undefined,
+    diffPath: firstPath,
+  };
+}
+
+function extractLocations(raw: unknown): Array<{ path: string; line?: number }> | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: Array<{ path: string; line?: number }> = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.path === "string" && obj.path) {
+      out.push({
+        path: obj.path,
+        line: typeof obj.line === "number" ? obj.line : undefined,
+      });
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function ensureStreamingAssistant(messages: ChatMessage[], modelBadge: string): ChatMessage[] {
@@ -218,7 +282,7 @@ function ensureStreamingAssistant(messages: ChatMessage[], modelBadge: string): 
 export function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
     case "SET_TAB":
-      return { ...state, activeTab: action.tab, showCommandPalette: false };
+      return { ...state, activeTab: action.tab, showCommandPalette: false, activeOverlay: null };
     case "SET_THEME":
       return {
         ...state,
@@ -239,13 +303,50 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, showSidebar: !state.showSidebar };
     case "TOGGLE_THOUGHT_CLOUD":
       return { ...state, showThoughtCloud: !state.showThoughtCloud };
-    case "TOGGLE_PALETTE":
+    case "TOGGLE_PALETTE": {
+      const next = action.open !== undefined ? action.open : !state.showCommandPalette;
       return {
         ...state,
-        showCommandPalette: action.open !== undefined ? action.open : !state.showCommandPalette,
+        showCommandPalette: next,
+        activeOverlay: next ? null : state.activeOverlay,
       };
+    }
+    case "SET_OVERLAY":
+      return {
+        ...state,
+        activeOverlay: action.overlay,
+        showCommandPalette: action.overlay ? false : state.showCommandPalette,
+      };
+    case "SHOW_TOAST":
+      return {
+        ...state,
+        toast: {
+          id: `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          message: action.message,
+          level: action.level ?? "info",
+          createdAt: Date.now(),
+        },
+      };
+    case "DISMISS_TOAST":
+      if (action.id && state.toast && state.toast.id !== action.id) return state;
+      return { ...state, toast: null };
     case "TOGGLE_SOUND":
       return { ...state, soundEnabled: !state.soundEnabled };
+    case "SET_EFFORT":
+      return { ...state, effort: action.effort };
+    case "SET_QUOTA":
+      return { ...state, quota: action.quota };
+    case "SET_TOKEN_GUARD":
+      return {
+        ...state,
+        tokenGuard: action.config,
+        cacheClock: {
+          ...state.cacheClock,
+          warmTtlSeconds: action.config.coldCacheIdleSeconds,
+        },
+      };
+    case "SET_REFRESHING_SESSIONS":
+      return { ...state, isRefreshingSessions: action.refreshing };
     case "SET_AGENT_INFO":
       return { ...state, agentInfo: action.info };
     case "SET_ACTIVITY":
@@ -270,17 +371,29 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         messages: action.clearMessages ? [] : state.messages,
         plan: action.clearMessages ? [] : state.plan,
         activeThought: action.clearMessages ? "" : state.activeThought,
+        turnStartedAt: null,
+        cacheClock: action.clearMessages
+          ? resetCacheClock(state.cacheClock, modelId)
+          : { ...state.cacheClock, modelId: modelId || state.cacheClock.modelId },
         activity: "idle",
         statusNote: "Ready",
       };
     }
     case "SET_SESSIONS":
-      return { ...state, sessions: action.sessions };
+      return { ...state, sessions: action.sessions, isRefreshingSessions: false };
     case "SET_MODEL": {
       const morphedTheme = state.autoThemeByModel
         ? resolveThemeForModel(action.modelId).id
         : state.themeId;
-      return { ...state, currentModelId: action.modelId, themeId: morphedTheme };
+      const modelChanged = state.currentModelId !== "" && state.currentModelId !== action.modelId;
+      return {
+        ...state,
+        currentModelId: action.modelId,
+        themeId: morphedTheme,
+        cacheClock: modelChanged
+          ? resetCacheClock(state.cacheClock, action.modelId)
+          : { ...state.cacheClock, modelId: action.modelId },
+      };
     }
     case "SET_MODE":
       return { ...state, currentModeId: action.modeId };
@@ -296,6 +409,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         activeThought: "",
         activity: "thinking",
         statusNote: "Thinking...",
+        turnStartedAt: Date.now(),
         inputHistory: nextHistory,
         messages: [
           ...state.messages,
@@ -360,13 +474,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           { turn: state.turnHistory.length + 1, timestamp: Date.now(), usage: u },
         ];
       }
+      const nextCacheClock = recordTurnInCacheClock(
+        state.cacheClock,
+        nextContext.turnUsage,
+        state.currentModelId,
+        Date.now(),
+      );
       return {
         ...state,
         messages: msgs,
         activity: "idle",
+        turnStartedAt: null,
         statusNote: action.stopReason === "cancelled" ? "Cancelled" : "Ready",
         contextUsage: nextContext,
         turnHistory: nextTurnHistory,
+        cacheClock: nextCacheClock,
       };
     }
     case "ACP_SESSION_UPDATE": {
@@ -459,7 +581,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         const existingCalls = [...(last.toolCalls ?? [])];
         const idx = existingCalls.findIndex((c) => c.toolCallId === toolCallId);
         const outputText = extractTextFromContent(u.content);
-        const diffText = extractDiffFromToolContent(u.content);
+        const { diffText, diffPath } = extractDiffFromToolContent(u.content);
+        const locations = extractLocations(u.locations);
         const status =
           typeof u.status === "string"
             ? u.status
@@ -479,6 +602,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             rawOutput: u.rawOutput !== undefined ? u.rawOutput : prev.rawOutput,
             outputText: outputText || prev.outputText,
             diffText: diffText || prev.diffText,
+            diffPath: diffPath || prev.diffPath,
+            locations: locations ?? prev.locations,
             completedAt: isDone ? Date.now() : prev.completedAt,
           };
         } else {
@@ -491,6 +616,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             rawOutput: u.rawOutput,
             outputText: outputText || undefined,
             diffText,
+            diffPath,
+            locations,
             startedAt: Date.now(),
             completedAt: isDone ? Date.now() : undefined,
           });

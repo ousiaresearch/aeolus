@@ -1,99 +1,230 @@
-import type { SelectOption } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
+import { useMemo, useState } from "react";
+import type { AppState } from "../store/appStore.js";
 import { getAllThemes } from "../themes/builtins.js";
 import type { AgyTheme } from "../themes/types.js";
+import { ModalFrame } from "../ui/ModalFrame.js";
+import { truncate } from "../utils/format.js";
 
 export interface PaletteAction {
   id: string;
+  category: string;
   label: string;
   description: string;
 }
 
 interface CommandPaletteProps {
+  state: AppState;
   theme: AgyTheme;
+  terminalWidth: number;
   onExecute: (actionId: string) => void;
   onClose: () => void;
 }
 
-export function CommandPalette({ theme, onExecute, onClose }: CommandPaletteProps) {
+function fuzzyScore(text: string, query: string): number {
+  if (!query) return 1;
+  const hay = text.toLowerCase();
+  const q = query.toLowerCase();
+  if (hay.startsWith(q)) return 100;
+  const idx = hay.indexOf(q);
+  if (idx >= 0) return 70 - Math.min(30, idx);
+  // Ordered subsequence match
+  let qi = 0;
+  for (let i = 0; i < hay.length && qi < q.length; i++) {
+    if (hay[i] === q[qi]) qi++;
+  }
+  return qi === q.length ? 30 : 0;
+}
+
+export function CommandPalette({
+  state,
+  theme,
+  terminalWidth,
+  onExecute,
+  onClose,
+}: CommandPaletteProps) {
   const p = theme.palette;
-  const themes = getAllThemes();
+  const [query, setQuery] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const allActions = useMemo<PaletteAction[]>(() => {
+    const themes = getAllThemes();
+    return [
+      { id: "overlay:models", category: "Quick", label: "◈ Quick Model Picker", description: "Switch model across Gemini & Claude/GPT pools (Ctrl+O)" },
+      { id: "overlay:sessions", category: "Quick", label: "☰ Quick Session Switcher", description: "Jump, fork, or start a new session (Ctrl+X)" },
+      { id: "cmd:pivot", category: "Quota", label: "⇄ Smart Quota /pivot", description: "Pivot across Gemini & Claude/GPT first-party pools" },
+      { id: "cmd:compact", category: "Quota", label: "◔ Compact Context (/compact)", description: "Summarize conversation history to reclaim tokens" },
+      { id: "overlay:diagnostics", category: "Debug", label: "⎙ ACP & Stderr Diagnostics", description: `View ACP status and ${state.stderrLogs.length} stderr log lines (Alt+L)` },
+      { id: "tab:chat", category: "Tabs", label: "◈ Switch to Chat", description: "Editorial conversation stream (Alt+1)" },
+      { id: "tab:context", category: "Tabs", label: "◔ Open Context Visualizer", description: "Token breakdown, quota pools & cache clock (Alt+2)" },
+      { id: "tab:sessions", category: "Tabs", label: "☰ Browse Saved Sessions", description: "Resume or fork any agy session (Alt+3)" },
+      { id: "tab:customizations", category: "Tabs", label: "❖ Inspect Skills, Agents, Rules, Hooks & MCP", description: "Interactive customization inspector & MCP toggles (Alt+4)" },
+      { id: "tab:config", category: "Tabs", label: "⚙ Open Themes, Models & Settings", description: "Live theme preview, models, modes & effort (Alt+5)" },
+      { id: "tab:eikons", category: "Tabs", label: "⣿ Open Eikon Studio", description: "Browse .eikon files, scrubber & Risomorphism gate (Alt+6)" },
+      { id: "toggle:preset", category: "Toggle", label: `⣿ Flip Eikon Preset [${state.eikonPreset}]`, description: "Switch active Risomorphism-1911 preset (braille ↔ d30)" },
+      { id: "toggle:morph", category: "Toggle", label: `✦ Model Auto-Morph [${state.autoThemeByModel ? "ON" : "off"}]`, description: "Auto-match element theme & Eikon to active model" },
+      { id: "toggle:sidebar", category: "Toggle", label: `◫ Right Eikon Stage Rail [${state.showSidebar ? "ON" : "off"}]`, description: "Show/hide 48×24 Eikon stage & plan (Ctrl+B)" },
+      { id: "toggle:thought", category: "Toggle", label: `☁ Thought Cloud [${state.showThoughtCloud ? "ON" : "off"}]`, description: "Show/hide streaming reasoning blocks (Ctrl+T)" },
+      { id: "toggle:sound", category: "Toggle", label: `♪ macOS Sound Chimes [${state.soundEnabled ? "ON" : "off"}]`, description: "Play Glass/Ping/Basso on events" },
+      { id: "cmd:new", category: "Session", label: "✦ Start New Session", description: "Open a clean agy acp session" },
+      { id: "cmd:fork", category: "Session", label: "⎇ Fork Current Session", description: "Branch conversation into a new session" },
+      ...state.models.map((m) => ({
+        id: `model:${m.modelId}`,
+        category: "Model",
+        label: `${m.modelId === state.currentModelId ? "● " : ""}Model: ${m.name}`,
+        description: m.modelId,
+      })),
+      ...themes.map((t) => ({
+        id: `theme:${t.id}`,
+        category: "Theme",
+        label: `[${t.elementBadge}] ${t.name}${t.id === theme.id ? " ●" : ""}`,
+        description: t.description,
+      })),
+      { id: "cmd:quit", category: "Exit", label: "✖ Quit agy-tui", description: "Cleanly close agy acp and exit" },
+    ];
+  }, [state, theme.id]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim();
+    if (!q) return allActions;
+    return allActions
+      .map((a) => ({
+        action: a,
+        score: Math.max(
+          fuzzyScore(a.label, q) * 2,
+          fuzzyScore(a.category, q),
+          fuzzyScore(a.description, q),
+        ),
+      }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.action);
+  }, [allActions, query]);
+
+  const safeIdx = Math.min(selectedIdx, Math.max(0, filtered.length - 1));
+  const VISIBLE = 12;
+  const winStart = Math.max(
+    0,
+    Math.min(Math.max(0, filtered.length - VISIBLE), safeIdx - Math.floor(VISIBLE / 2)),
+  );
+  const visibleItems = filtered.slice(winStart, winStart + VISIBLE);
 
   useKeyboard((key) => {
     if (key.name === "escape") {
-      onClose();
+      if (query) {
+        setQuery("");
+        setSelectedIdx(0);
+      } else {
+        onClose();
+      }
+      return;
+    }
+    if (key.name === "down" || (key.ctrl && key.name === "n")) {
+      if (filtered.length > 0) setSelectedIdx((i) => (i + 1) % filtered.length);
+      return;
+    }
+    if (key.name === "up" || (key.ctrl && key.name === "p")) {
+      if (filtered.length > 0) setSelectedIdx((i) => (i - 1 + filtered.length) % filtered.length);
+      return;
+    }
+    if (key.name === "return" || key.name === "enter") {
+      const picked = filtered[safeIdx];
+      if (picked) onExecute(picked.id);
     }
   });
 
-  const actions: PaletteAction[] = [
-    { id: "tab:chat", label: "◈ Switch to Chat", description: "Editorial conversation stream (Alt+1)" },
-    { id: "tab:context", label: "◔ Open Context Visualizer", description: "Token breakdown & cache hit rate (Alt+2)" },
-    { id: "tab:sessions", label: "☰ Browse Saved Sessions", description: "Resume or fork any agy session (Alt+3)" },
-    { id: "tab:customizations", label: "❖ Inspect Skills, Agents, Hooks & MCP", description: "Local customization dashboard (Alt+4)" },
-    { id: "tab:config", label: "⚙ Open Elemental Themes & Model Picker", description: "Live themes, 20+ models, modes (Alt+5)" },
-    { id: "tab:eikons", label: "⣿ Open Eikon Studio", description: "Browse .eikon files, braille/d30, Risomorphism quality gate (Alt+6)" },
-    { id: "toggle:preset", label: "⣿ Flip Eikon Preset (braille ↔ d30)", description: "Switch active Risomorphism-1911 preset" },
-    { id: "toggle:morph", label: "✦ Toggle Model Auto-Morph", description: "Auto-match element theme & Eikon to active Gemini model" },
-    { id: "cmd:new", label: "✦ Start New Session", description: "Open a clean agy acp session" },
-    { id: "cmd:fork", label: "⎇ Fork Current Session", description: "Branch conversation into a new session" },
-    { id: "toggle:sidebar", label: "◫ Toggle Right Eikon Stage Rail", description: "Show/hide 48×24 Eikon stage & plan (Ctrl+B)" },
-    { id: "toggle:thought", label: "☁ Toggle Thought Cloud", description: "Show/hide streaming reasoning blocks (Ctrl+T)" },
-    { id: "toggle:sound", label: "♪ Toggle macOS Sound Chimes", description: "Play Glass/Ping/Basso on events" },
-    ...themes.map((t) => ({
-      id: `theme:${t.id}`,
-      label: `[${t.elementBadge}] ${t.name}`,
-      description: t.description,
-    })),
-    { id: "cmd:quit", label: "✖ Quit agy-tui", description: "Cleanly close agy acp and exit" },
-  ];
-
-  const options: SelectOption[] = actions.map((a) => ({
-    name: a.label,
-    description: a.description,
-    value: a.id,
-  }));
+  const modalW = Math.min(76, Math.max(48, terminalWidth - 8));
 
   return (
-    <box
-      position="absolute"
-      top={0}
-      left={0}
-      width="100%"
-      height="100%"
-      alignItems="center"
-      justifyContent="center"
+    <ModalFrame
+      theme={theme}
+      width={modalW}
+      title={` ${theme.elementBadge} · Command Palette (${filtered.length}/${allActions.length}) `}
+      bottomTitle=" ↑↓ select · Enter run · Esc close "
+      borderColor={p.primary}
+      onClose={onClose}
     >
+      {/* Live Fuzzy Search Input */}
       <box
-        flexDirection="column"
-        width={72}
-        maxWidth="92%"
-        height={22}
-        backgroundColor={p.bgElevated}
-        border
-        borderStyle="single"
-        borderColor={p.primary}
-        padding={1}
+        flexDirection="row"
+        alignItems="center"
+        height={1}
+        flexShrink={0}
+        backgroundColor={p.bgPanel}
+        paddingLeft={1}
+        paddingRight={1}
         gap={1}
-        title={` ${theme.elementBadge} · Command Palette (Esc to close) `}
-        titleColor={p.primary}
       >
-        <select
+        <text wrapMode="none">
+          <span fg={p.primary}>
+            <strong>⌕</strong>
+          </span>
+        </text>
+        <input
           flexGrow={1}
           focused
-          options={options}
-          showDescription
-          showScrollIndicator
+          value={query}
+          placeholder="Type to filter tabs, models, themes, toggles..."
           backgroundColor={p.bgPanel}
-          textColor={p.text}
-          selectedBackgroundColor={p.bgElement}
-          selectedTextColor={p.primary}
-          descriptionColor={p.textMuted}
-          selectedDescriptionColor={p.accent}
-          onSelect={(_, opt) => {
-            if (opt?.value) onExecute(String(opt.value));
+          textColor={p.textBright}
+          placeholderColor={p.textMuted}
+          onInput={(v) => {
+            setQuery(v);
+            setSelectedIdx(0);
+          }}
+          onSubmit={() => {
+            const picked = filtered[safeIdx];
+            if (picked) onExecute(picked.id);
           }}
         />
       </box>
-    </box>
+
+      {/* Filtered Results Window */}
+      <box
+        flexDirection="column"
+        height={VISIBLE}
+        flexShrink={0}
+        backgroundColor={p.bgPanel}
+        paddingLeft={1}
+        paddingRight={1}
+      >
+        {visibleItems.length === 0 ? (
+          <text>
+            <span fg={p.warning}>{`No actions match "${query}"`}</span>
+          </text>
+        ) : (
+          visibleItems.map((item, idx) => {
+            const absIdx = winStart + idx;
+            const active = absIdx === safeIdx;
+            const tag = `[${item.category}]`.padEnd(9);
+            const labelW = Math.max(22, Math.floor(modalW * 0.44));
+            const descW = Math.max(12, modalW - labelW - 18);
+            return (
+              <box
+                key={item.id}
+                flexDirection="row"
+                height={1}
+                width="100%"
+                backgroundColor={active ? p.bgElement : p.bgPanel}
+                onMouseDown={() => onExecute(item.id)}
+              >
+                <text wrapMode="none">
+                  <span fg={active ? p.primary : p.textMuted}>{active ? "▸ " : "  "}</span>
+                  <span fg={active ? p.accent : p.textMuted}>{tag}</span>
+                  <span fg={active ? p.textBright : p.primary}>
+                    {active ? (
+                      <strong>{truncate(item.label, labelW).padEnd(labelW)}</strong>
+                    ) : (
+                      truncate(item.label, labelW).padEnd(labelW)
+                    )}
+                  </span>
+                  <span fg={active ? p.text : p.textMuted}>{` ${truncate(item.description, descW)}`}</span>
+                </text>
+              </box>
+            );
+          })
+        )}
+      </box>
+    </ModalFrame>
   );
 }

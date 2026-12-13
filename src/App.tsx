@@ -1,5 +1,11 @@
-import type { SyntaxStyle } from "@opentui/core";
-import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
+import type { ScrollBoxRenderable, SyntaxStyle } from "@opentui/core";
+import {
+  useKeyboard,
+  useRenderer,
+  useSelectionHandler,
+  useTerminalDimensions,
+} from "@opentui/react";
+import { basename } from "node:path";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgyAcpClient } from "./acp/client.js";
 import type { AcpSessionSummary } from "./acp/types.js";
@@ -8,29 +14,42 @@ import { CommandPalette } from "./components/CommandPalette.js";
 import { ConfigView } from "./components/ConfigView.js";
 import { ContextView } from "./components/ContextView.js";
 import { CustomizationsView } from "./components/CustomizationsView.js";
+import { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
 import { EikonStudioView } from "./components/EikonStudioView.js";
+import { ModelPickerModal } from "./components/ModelPickerModal.js";
 import { PermissionModal } from "./components/PermissionModal.js";
+import { SessionSwitcherModal } from "./components/SessionSwitcherModal.js";
 import { SessionsView } from "./components/SessionsView.js";
 import { Sidebar } from "./components/Sidebar.js";
 import { StatusFooter } from "./components/StatusFooter.js";
 import { TopBar } from "./components/TopBar.js";
 import { loadEikonAsset } from "./eikon/parser.js";
+import { isModalLayer, resolveActiveFocusLayer } from "./keys/focusLayers.js";
 import {
   appReducer,
   createInitialAppState,
   type AppState,
   type CockpitTab,
+  type ReasoningEffort,
 } from "./store/appStore.js";
+import { willBustWarmCache } from "./store/cacheClock.js";
 import {
   discoverLocalCustomizations,
   loadTuiConfig,
   readGitBranchFast,
   saveTuiConfig,
 } from "./store/discovery.js";
-import { buildSlashCommandCatalog, filterSlashCommands } from "./store/slashCommands.js";
-import { getAllThemes, resolveTheme } from "./themes/builtins.js";
+import { fetchFirstPartyQuota, suggestPivotModel } from "./store/quota.js";
+import {
+  buildSlashCommandCatalog,
+  filterSlashCommands,
+  type SlashCommandEntry,
+} from "./store/slashCommands.js";
+import { loadTokenGuardConfig, updateContextPin } from "./store/tokenGuardConfig.js";
+import { getAllThemes, invalidateThemeCache, resolveTheme } from "./themes/builtins.js";
 import { buildSyntaxStyle } from "./themes/types.js";
-import { playChime } from "./utils/format.js";
+import { ToastHost, type ToastLevel } from "./ui/ToastHost.js";
+import { fmtTokens, playChime } from "./utils/format.js";
 
 export interface AppProps {
   cwd: string;
@@ -43,6 +62,9 @@ export interface AppProps {
   offlineTestState?: Partial<AppState>;
   onQuit?: () => void;
 }
+
+const VALID_EFFORTS: ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
+const MODE_CYCLE = ["default", "accept-edits", "auto", "plan"];
 
 export function App({
   cwd,
@@ -58,6 +80,7 @@ export function App({
   const { width, height } = useTerminalDimensions();
 
   const savedCfg = useMemo(() => loadTuiConfig(), []);
+  const savedTokenGuard = useMemo(() => loadTokenGuardConfig(), []);
   const [state, dispatch] = useReducer(
     appReducer,
     undefined,
@@ -72,6 +95,8 @@ export function App({
         showSidebar: savedCfg.showSidebar,
         showThoughtCloud: savedCfg.showThoughtCloud,
         soundEnabled: savedCfg.soundEnabled,
+        effort: savedCfg.effort ?? "high",
+        tokenGuard: savedTokenGuard,
         customizations: discoverLocalCustomizations(cwd),
       }),
       ...(offlineTestState ?? {}),
@@ -82,17 +107,22 @@ export function App({
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
-  const [tick, setTick] = useState(0);
   const clientRef = useRef<AgyAcpClient | null>(null);
+  const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const soundRef = useRef(state.soundEnabled);
   soundRef.current = state.soundEnabled;
 
-  const modalOpen = Boolean(state.pendingPermission) || state.showCommandPalette;
+  const isOffline = Boolean(offlineTestState);
 
   const slashCatalog = useMemo(
     () => buildSlashCommandCatalog(state.availableCommands, state.customizations.skills),
     [state.availableCommands, state.customizations.skills],
   );
+
+  const modalOpen =
+    Boolean(state.pendingPermission) ||
+    state.activeOverlay !== null ||
+    state.showCommandPalette;
 
   const slashMenuOpen =
     state.activeTab === "chat" &&
@@ -100,6 +130,14 @@ export function App({
     draft.startsWith("/") &&
     !draft.includes(" ") &&
     !slashDismissed;
+
+  const focusLayer = resolveActiveFocusLayer({
+    hasPendingPermission: Boolean(state.pendingPermission),
+    activeOverlay: state.activeOverlay,
+    commandPaletteOpen: state.showCommandPalette,
+    activeTab: state.activeTab,
+    slashMenuOpen,
+  });
 
   const slashMatches = useMemo(
     () => (slashMenuOpen ? filterSlashCommands(draft, slashCatalog) : []),
@@ -109,6 +147,20 @@ export function App({
   const safeSlashIdx =
     slashMatches.length > 0 ? Math.min(slashSelectedIdx, slashMatches.length - 1) : 0;
 
+  const showToast = useCallback((message: string, level: ToastLevel = "info") => {
+    dispatch({ type: "SHOW_TOAST", message, level });
+  }, []);
+
+  // Auto-dismiss ephemeral toast after 3.2s
+  useEffect(() => {
+    if (!state.toast || isOffline) return;
+    const id = state.toast.id;
+    const timer = setTimeout(() => {
+      dispatch({ type: "DISMISS_TOAST", id });
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, [state.toast?.id, isOffline]);
+
   const handleDraftChange = useCallback((val: string) => {
     setDraft(val);
     setSlashSelectedIdx(0);
@@ -116,6 +168,37 @@ export function App({
   }, []);
 
   const theme = useMemo(() => resolveTheme(state.themeId), [state.themeId]);
+
+  // Dynamic terminal window/tab title
+  useEffect(() => {
+    if (isOffline) return;
+    const titleLabel = state.sessionTitle || basename(cwd) || cwd;
+    const tag =
+      state.activity === "approving"
+        ? " [APPROVE]"
+        : state.activity === "thinking" || state.activity === "working" || state.activity === "tool_use"
+          ? ` [${state.activity}]`
+          : "";
+    try {
+      renderer.setTerminalTitle(`${theme.elementBadge} ANTIGRAVITY · ${titleLabel}${tag}`);
+    } catch {
+      // ignore if unsupported
+    }
+  }, [theme.elementBadge, state.sessionTitle, state.activity, cwd, renderer, isOffline]);
+
+  // Mouse drag text selection -> OSC 52 clipboard auto-copy
+  useSelectionHandler((selection) => {
+    if (isOffline) return;
+    const selected = selection.getSelectedText().trim();
+    if (!selected) return;
+    try {
+      if (renderer.copyToClipboardOSC52(selected)) {
+        showToast(`Copied ${selected.length} chars to clipboard`, "success");
+      }
+    } catch {
+      // ignore
+    }
+  });
 
   // Load active Risomorphism-1911 .eikon asset (pinned override or auto-matched to active element & preset)
   const activeEikonAsset = useMemo(() => {
@@ -147,12 +230,36 @@ export function App({
     };
   }, [theme, renderer]);
 
-  // Smooth ~7.5 fps animation tick for Risomorphism .eikon v1 frames & elemental spinner
+  // Non-blocking first-party dual-pool quota poll (`agy usage --json`)
+  const refreshQuota = useCallback(
+    async (notify = false) => {
+      if (isOffline) return;
+      const snap = await fetchFirstPartyQuota();
+      dispatch({ type: "SET_QUOTA", quota: snap });
+      if (notify) {
+        if (snap.error) {
+          showToast(`Quota poll failed: ${snap.error}`, "warning");
+        } else {
+          const g = snap.gemini?.fiveHour?.remainingPct;
+          const c = snap.thirdParty?.fiveHour?.remainingPct;
+          showToast(
+            `Pools refreshed — Gemini 5h: ${g ?? "?"}% · Claude/GPT 5h: ${c ?? "?"}%`,
+            "success",
+          );
+        }
+      }
+    },
+    [isOffline, showToast],
+  );
+
   useEffect(() => {
-    if (offlineTestState) return;
-    const t = setInterval(() => setTick((n) => n + 1), 135);
-    return () => clearInterval(t);
-  }, [offlineTestState]);
+    if (isOffline) return;
+    void refreshQuota(false);
+    const interval = setInterval(() => {
+      void refreshQuota(false);
+    }, 90_000);
+    return () => clearInterval(interval);
+  }, [isOffline, refreshQuota]);
 
   const handleExit = useCallback(() => {
     clientRef.current?.close();
@@ -250,51 +357,76 @@ export function App({
     };
   }, [cwd, resumeSessionId, extraAcpArgs, offlineTestState]);
 
-  const selectThemeManual = useCallback((themeId: string) => {
-    const resolved = resolveTheme(themeId);
-    dispatch({ type: "SET_THEME", themeId: resolved.id, manual: true });
-    saveTuiConfig({ theme: resolved.id, autoThemeByModel: false });
-  }, []);
+  const selectThemeManual = useCallback(
+    (themeId: string) => {
+      const resolved = resolveTheme(themeId);
+      dispatch({ type: "SET_THEME", themeId: resolved.id, manual: true });
+      saveTuiConfig({ theme: resolved.id, autoThemeByModel: false });
+      showToast(`Theme pinned: [${resolved.elementBadge}] ${resolved.name}`, "success");
+    },
+    [showToast],
+  );
 
   const toggleAutoMorph = useCallback(() => {
     const next = !state.autoThemeByModel;
     dispatch({ type: "TOGGLE_AUTO_MORPH" });
     saveTuiConfig({ autoThemeByModel: next });
-  }, [state.autoThemeByModel]);
+    showToast(`Model auto-morph ${next ? "ON" : "off"}`, "info");
+  }, [state.autoThemeByModel, showToast]);
 
-  const setEikonPreset = useCallback((preset: "braille" | "d30") => {
-    dispatch({ type: "SET_EIKON_PRESET", preset });
-    saveTuiConfig({ eikonPreset: preset });
-  }, []);
+  const setEikonPreset = useCallback(
+    (preset: "braille" | "d30") => {
+      dispatch({ type: "SET_EIKON_PRESET", preset });
+      saveTuiConfig({ eikonPreset: preset });
+      showToast(`Eikon preset: ${preset}`, "info");
+    },
+    [showToast],
+  );
 
   const toggleEikonPreset = useCallback(() => {
     const next = state.eikonPreset === "braille" ? "d30" : "braille";
     setEikonPreset(next);
   }, [state.eikonPreset, setEikonPreset]);
 
-  const pinEikon = useCallback((eikonId: string | null) => {
-    dispatch({ type: "SET_PINNED_EIKON", eikonId });
-    saveTuiConfig({ pinnedEikonId: eikonId });
-  }, []);
+  const pinEikon = useCallback(
+    (eikonId: string | null) => {
+      dispatch({ type: "SET_PINNED_EIKON", eikonId });
+      saveTuiConfig({ pinnedEikonId: eikonId });
+      showToast(eikonId ? `Pinned Eikon: ${eikonId}` : "Eikon auto-follow enabled", "success");
+    },
+    [showToast],
+  );
+
+  const setEffort = useCallback(
+    (effort: ReasoningEffort) => {
+      dispatch({ type: "SET_EFFORT", effort });
+      saveTuiConfig({ effort });
+      showToast(`Reasoning effort: ${effort}`, "info");
+    },
+    [showToast],
+  );
 
   const refreshSessions = useCallback(async () => {
     const client = clientRef.current;
     if (!client) return;
+    dispatch({ type: "SET_REFRESHING_SESSIONS", refreshing: true });
     try {
       const list = await client.listSessions();
       dispatch({ type: "SET_SESSIONS", sessions: list });
     } catch (err) {
-      dispatch({
-        type: "PUSH_SYSTEM_NOTICE",
-        text: `Could not refresh sessions: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      dispatch({ type: "SET_REFRESHING_SESSIONS", refreshing: false });
+      showToast(
+        `Could not refresh sessions: ${err instanceof Error ? err.message : String(err)}`,
+        "warning",
+      );
     }
-  }, []);
+  }, [showToast]);
 
   const startNewSession = useCallback(async () => {
     const client = clientRef.current;
     if (!client) {
       dispatch({ type: "CLEAR_CHAT" });
+      showToast("Cleared local chat", "info");
       return;
     }
     try {
@@ -310,15 +442,16 @@ export function App({
         clearMessages: true,
       });
       dispatch({ type: "SET_TAB", tab: "chat" });
+      showToast(`Started new session ${sess.sessionId.slice(0, 8)}`, "success");
       void refreshSessions();
     } catch (err) {
       dispatch({ type: "SET_ACTIVITY", activity: "error", note: "New session failed" });
-      dispatch({
-        type: "PUSH_SYSTEM_NOTICE",
-        text: `Failed to create session: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      showToast(
+        `Failed to create session: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
     }
-  }, [cwd, refreshSessions]);
+  }, [cwd, refreshSessions, showToast]);
 
   const resumeSession = useCallback(
     async (session: AcpSessionSummary) => {
@@ -338,19 +471,16 @@ export function App({
           title: session.title,
         });
         dispatch({ type: "SET_TAB", tab: "chat" });
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Resumed session: ${session.title || session.sessionId.slice(0, 8)}`,
-        });
+        showToast(`Resumed: ${session.title || session.sessionId.slice(0, 8)}`, "success");
       } catch (err) {
         dispatch({ type: "SET_ACTIVITY", activity: "error", note: "Resume failed" });
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Failed to resume session: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        showToast(
+          `Failed to resume session: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
       }
     },
-    [cwd],
+    [cwd, showToast],
   );
 
   const forkSession = useCallback(
@@ -370,57 +500,122 @@ export function App({
           currentModeId: sess.modes?.currentModeId,
         });
         dispatch({ type: "SET_TAB", tab: "chat" });
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Forked into new session ${sess.sessionId.slice(0, 8)}`,
-        });
+        showToast(`Forked session ${sess.sessionId.slice(0, 8)}`, "success");
         void refreshSessions();
       } catch (err) {
         dispatch({ type: "SET_ACTIVITY", activity: "idle", note: "Fork failed" });
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Failed to fork: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        showToast(`Failed to fork: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [cwd, state.sessionId, refreshSessions],
+    [cwd, state.sessionId, refreshSessions, showToast],
   );
 
   const selectModel = useCallback(
     async (modelId: string) => {
+      const busted = willBustWarmCache(state.cacheClock, modelId, state.contextUsage.used);
       const client = clientRef.current;
       dispatch({ type: "SET_MODEL", modelId });
-      if (!client || !state.sessionId) return;
+      const label = state.models.find((m) => m.modelId === modelId)?.name ?? modelId;
+      if (!client || !state.sessionId) {
+        showToast(
+          busted ? `Model: ${label} (warm cache reset)` : `Model: ${label}`,
+          busted ? "warning" : "success",
+        );
+        return;
+      }
       try {
         await client.setModel(state.sessionId, modelId);
-        const label = state.models.find((m) => m.modelId === modelId)?.name ?? modelId;
-        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Model switched to ${label}` });
+        showToast(
+          busted ? `Switched to ${label} (warm cache reset)` : `Model switched to ${label}`,
+          busted ? "warning" : "success",
+        );
       } catch (err) {
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Model switch failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        showToast(
+          `Model switch failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
       }
     },
-    [state.sessionId, state.models],
+    [state.sessionId, state.models, state.cacheClock, state.contextUsage.used, showToast],
   );
 
   const selectMode = useCallback(
     async (modeId: string) => {
       const client = clientRef.current;
       dispatch({ type: "SET_MODE", modeId });
-      if (!client || !state.sessionId) return;
+      if (!client || !state.sessionId) {
+        showToast(`Execution mode: ${modeId}`, "info");
+        return;
+      }
       try {
         await client.setMode(state.sessionId, modeId);
-        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Execution mode set to '${modeId}'` });
+        showToast(`Execution mode set to '${modeId}'`, "success");
       } catch (err) {
-        dispatch({
-          type: "PUSH_SYSTEM_NOTICE",
-          text: `Mode switch failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
+        showToast(
+          `Mode switch failed: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
       }
     },
-    [state.sessionId],
+    [state.sessionId, showToast],
+  );
+
+  const cycleMode = useCallback(() => {
+    const modeIds = state.modes.length > 0 ? state.modes.map((m) => m.id) : MODE_CYCLE;
+    const idx = modeIds.indexOf(state.currentModeId);
+    const next = modeIds[(idx + 1) % modeIds.length];
+    if (next) void selectMode(next);
+  }, [state.modes, state.currentModeId, selectMode]);
+
+  const handleSmartPivot = useCallback(
+    async (hint?: string) => {
+      const suggestion = suggestPivotModel(
+        state.quota,
+        state.currentModelId,
+        state.models,
+        hint,
+      );
+      if (!suggestion) {
+        showToast("No alternative model available to pivot to yet.", "warning");
+        return;
+      }
+      await selectModel(suggestion.targetModel.modelId);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: `⇄ Pivot → ${suggestion.targetModel.name}: ${suggestion.reason}`,
+      });
+    },
+    [state.quota, state.currentModelId, state.models, selectModel, showToast],
+  );
+
+  const toggleMcpServer = useCallback(
+    async (serverName: string, currentlyDisabled: boolean) => {
+      const verb = currentlyDisabled ? "enable" : "disable";
+      try {
+        const proc = Bun.spawn(["agy", "mcp", verb, serverName], {
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const exitCode = await proc.exited;
+        if (exitCode === 0) {
+          dispatch({
+            type: "SET_CUSTOMIZATIONS",
+            customizations: discoverLocalCustomizations(cwd),
+          });
+          showToast(`MCP '${serverName}' ${verb}d (applies on next session)`, "success");
+        } else {
+          const errText = await new Response(proc.stderr).text();
+          showToast(`agy mcp ${verb} failed: ${errText.trim() || exitCode}`, "error");
+        }
+      } catch (err) {
+        showToast(
+          `agy mcp ${verb} error: ${err instanceof Error ? err.message : String(err)}`,
+          "error",
+        );
+      }
+    },
+    [cwd, showToast],
   );
 
   const handleSubmitPrompt = useCallback(
@@ -429,6 +624,11 @@ export function App({
       if (slashMenuOpen && slashMatches.length > 0) {
         const picked = slashMatches[safeSlashIdx];
         if (picked) {
+          if (picked.requiresArg) {
+            setDraft(`${picked.cmd} `);
+            setSlashSelectedIdx(0);
+            return;
+          }
           text = picked.cmd;
         }
       }
@@ -451,28 +651,57 @@ export function App({
           dispatch({ type: "TOGGLE_PALETTE", open: true });
           return;
         }
+        if (lower === "/logs") {
+          dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
+          return;
+        }
+        if (lower === "/pivot") {
+          await handleSmartPivot(arg || undefined);
+          return;
+        }
+        if (lower === "/pin") {
+          const nums = arg
+            .split(/\s+/)
+            .map((s) => Number.parseFloat(s.replace(/k$/i, "")))
+            .filter((n) => Number.isFinite(n) && n > 0);
+          if (nums.length === 0) {
+            showToast(
+              `Current Context Pin: soft ${fmtTokens(state.tokenGuard.softContextPinTokens)} / hard ${fmtTokens(state.tokenGuard.hardContextPinTokens)} — use /pin <softK> [hardK]`,
+              "info",
+            );
+          } else {
+            const updated = updateContextPin(nums[0], nums[1]);
+            dispatch({ type: "SET_TOKEN_GUARD", config: updated });
+            showToast(
+              `Context Pin synced: soft ${fmtTokens(updated.softContextPinTokens)} / hard ${fmtTokens(updated.hardContextPinTokens)}`,
+              "success",
+            );
+          }
+          return;
+        }
+        if (lower === "/effort") {
+          const candidate = arg.toLowerCase() as ReasoningEffort;
+          if (VALID_EFFORTS.includes(candidate)) {
+            setEffort(candidate);
+          } else {
+            showToast(
+              `Effort: ${state.effort} (options: ${VALID_EFFORTS.join(" | ")})`,
+              "info",
+            );
+          }
+          return;
+        }
         if (lower === "/eikon" || lower === "/eikons") {
           if (!arg) {
             dispatch({ type: "SET_TAB", tab: "eikons" });
           } else if (arg === "auto" || arg === "unpin") {
             pinEikon(null);
-            dispatch({
-              type: "PUSH_SYSTEM_NOTICE",
-              text: "Eikon unpinned — now auto-matching active Gemini model.",
-            });
           } else {
             const found = loadEikonAsset(arg, state.eikonPreset);
             if (found) {
               pinEikon(found.id);
-              dispatch({
-                type: "PUSH_SYSTEM_NOTICE",
-                text: `Pinned Eikon: ${found.id} (${found.grid.w}×${found.grid.h}, ${found.frames.length}f)`,
-              });
             } else {
-              dispatch({
-                type: "PUSH_SYSTEM_NOTICE",
-                text: `No .eikon matching '${arg}'. Press Alt+6 to browse Eikon Studio.`,
-              });
+              showToast(`No .eikon matching '${arg}'. Press Alt+6 for Eikon Studio.`, "warning");
             }
           }
           return;
@@ -480,28 +709,16 @@ export function App({
         if (lower === "/preset") {
           if (arg === "braille" || arg === "d30") {
             setEikonPreset(arg);
-            dispatch({
-              type: "PUSH_SYSTEM_NOTICE",
-              text: `Risomorphism Eikon preset set to '${arg}'.`,
-            });
           } else {
             toggleEikonPreset();
-            dispatch({
-              type: "PUSH_SYSTEM_NOTICE",
-              text: `Risomorphism Eikon preset flipped to '${state.eikonPreset === "braille" ? "d30" : "braille"}'.`,
-            });
           }
           return;
         }
         if (lower === "/morph") {
           toggleAutoMorph();
-          dispatch({
-            type: "PUSH_SYSTEM_NOTICE",
-            text: `Model auto-morph ${!state.autoThemeByModel ? "ENABLED" : "disabled (theme pinned)"}.`,
-          });
           return;
         }
-        if (lower === "/theme" || lower === "/skin") {
+        if (lower === "/theme") {
           if (!arg || arg === "list") {
             const list = getAllThemes()
               .map((t) => `${t.id === theme.id ? "●" : "○"} ${t.id}`)
@@ -513,16 +730,12 @@ export function App({
           } else {
             const resolved = resolveTheme(arg);
             selectThemeManual(resolved.id);
-            dispatch({
-              type: "PUSH_SYSTEM_NOTICE",
-              text: `Theme pinned to [${resolved.elementBadge}] ${resolved.name}`,
-            });
           }
           return;
         }
         if (lower === "/model") {
           if (!arg) {
-            dispatch({ type: "SET_TAB", tab: "config" });
+            dispatch({ type: "SET_OVERLAY", overlay: "model_picker" });
           } else {
             const match = state.models.find(
               (m) =>
@@ -532,10 +745,10 @@ export function App({
             if (match) {
               await selectModel(match.modelId);
             } else {
-              dispatch({
-                type: "PUSH_SYSTEM_NOTICE",
-                text: `No model matching '${arg}'. Open Alt+5 to pick from ${state.models.length} models.`,
-              });
+              showToast(
+                `No model matching '${arg}'. Press Ctrl+O for Model Picker.`,
+                "warning",
+              );
             }
           }
           return;
@@ -573,22 +786,31 @@ export function App({
         if (lower === "/thought") {
           dispatch({ type: "TOGGLE_THOUGHT_CLOUD" });
           saveTuiConfig({ showThoughtCloud: !state.showThoughtCloud });
+          showToast(`Thought Cloud ${!state.showThoughtCloud ? "ON" : "hidden"}`, "info");
           return;
         }
         if (lower === "/sidebar") {
           dispatch({ type: "TOGGLE_SIDEBAR" });
           saveTuiConfig({ showSidebar: !state.showSidebar });
+          showToast(`Right Rail ${!state.showSidebar ? "ON" : "hidden"}`, "info");
           return;
         }
         if (lower === "/sound") {
           dispatch({ type: "TOGGLE_SOUND" });
           saveTuiConfig({ soundEnabled: !state.soundEnabled });
-          dispatch({
-            type: "PUSH_SYSTEM_NOTICE",
-            text: `macOS sound chimes ${!state.soundEnabled ? "ENABLED ♪" : "muted"}`,
-          });
+          showToast(`macOS sound chimes ${!state.soundEnabled ? "ENABLED ♪" : "muted"}`, "info");
           return;
         }
+      }
+
+      if (
+        state.activity === "thinking" ||
+        state.activity === "working" ||
+        state.activity === "tool_use"
+      ) {
+        showToast("Agent is busy — press Esc to cancel before sending another prompt.", "warning");
+        setDraft(text);
+        return;
       }
 
       const client = clientRef.current;
@@ -605,6 +827,7 @@ export function App({
         const res = await client.prompt(state.sessionId, text);
         dispatch({ type: "TURN_FINISHED", stopReason: res?.stopReason, usage: res?.usage });
         playChime("done", soundRef.current);
+        void refreshQuota(false);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         dispatch({ type: "TURN_FINISHED", stopReason: "error" });
@@ -617,27 +840,46 @@ export function App({
       cwd,
       forkSession,
       handleExit,
+      handleSmartPivot,
       pinEikon,
+      refreshQuota,
       refreshSessions,
       safeSlashIdx,
       selectMode,
       selectModel,
       selectThemeManual,
+      setEffort,
       setEikonPreset,
+      showToast,
       slashMatches,
       slashMenuOpen,
       startNewSession,
-      state.autoThemeByModel,
+      state.activity,
+      state.effort,
       state.eikonPreset,
       state.models,
       state.sessionId,
       state.showSidebar,
       state.showThoughtCloud,
       state.soundEnabled,
+      state.tokenGuard,
       theme.id,
       toggleAutoMorph,
       toggleEikonPreset,
     ],
+  );
+
+  const handlePickSlash = useCallback(
+    (entry: SlashCommandEntry) => {
+      if (entry.requiresArg) {
+        setDraft(`${entry.cmd} `);
+        setSlashSelectedIdx(0);
+        return;
+      }
+      setSlashDismissed(true);
+      void handleSubmitPrompt(entry.cmd);
+    },
+    [handleSubmitPrompt],
   );
 
   const handlePermissionRespond = useCallback(
@@ -653,12 +895,26 @@ export function App({
   const handlePaletteAction = useCallback(
     (actionId: string) => {
       dispatch({ type: "TOGGLE_PALETTE", open: false });
-      if (actionId.startsWith("tab:")) {
+      if (actionId === "overlay:models") {
+        dispatch({ type: "SET_OVERLAY", overlay: "model_picker" });
+      } else if (actionId === "overlay:sessions") {
+        void refreshSessions();
+        dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
+      } else if (actionId === "overlay:diagnostics") {
+        dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
+      } else if (actionId === "cmd:pivot") {
+        void handleSmartPivot();
+      } else if (actionId === "cmd:compact") {
+        dispatch({ type: "SET_TAB", tab: "chat" });
+        void handleSubmitPrompt("/compact");
+      } else if (actionId.startsWith("tab:")) {
         const tab = actionId.slice(4) as CockpitTab;
         if (tab === "sessions") void refreshSessions();
         dispatch({ type: "SET_TAB", tab });
       } else if (actionId.startsWith("theme:")) {
         selectThemeManual(actionId.slice(6));
+      } else if (actionId.startsWith("model:")) {
+        void selectModel(actionId.slice(6));
       } else if (actionId === "toggle:preset") {
         toggleEikonPreset();
       } else if (actionId === "toggle:morph") {
@@ -683,7 +939,10 @@ export function App({
     [
       forkSession,
       handleExit,
+      handleSmartPivot,
+      handleSubmitPrompt,
       refreshSessions,
+      selectModel,
       selectThemeManual,
       startNewSession,
       state.showSidebar,
@@ -694,6 +953,7 @@ export function App({
     ],
   );
 
+  // Centralized Focus-Layer Keyboard Router (eliminates modal shortcut leakage!)
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
       if (
@@ -708,15 +968,36 @@ export function App({
       return;
     }
 
-    if (state.pendingPermission) return;
+    // Toggle palette closed even while palette layer is active
+    if (focusLayer === "palette" && key.ctrl && key.name === "k") {
+      dispatch({ type: "TOGGLE_PALETTE", open: false });
+      return;
+    }
+
+    // Modals & overlays completely absorb all other keys (their own handlers own Escape/navigation)
+    if (isModalLayer(focusLayer)) return;
 
     if (key.ctrl && key.name === "k") {
-      dispatch({ type: "TOGGLE_PALETTE" });
+      dispatch({ type: "TOGGLE_PALETTE", open: true });
+      return;
+    }
+    if (key.ctrl && key.name === "o") {
+      dispatch({ type: "SET_OVERLAY", overlay: "model_picker" });
+      return;
+    }
+    if (key.ctrl && key.name === "x") {
+      void refreshSessions();
+      dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
+      return;
+    }
+    if ((key.meta || key.option) && key.name === "l") {
+      dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
       return;
     }
     if (key.ctrl && key.name === "t") {
       dispatch({ type: "TOGGLE_THOUGHT_CLOUD" });
       saveTuiConfig({ showThoughtCloud: !state.showThoughtCloud });
+      showToast(`Thought Cloud ${!state.showThoughtCloud ? "ON" : "hidden"}`, "info");
       return;
     }
     if (key.ctrl && key.name === "b") {
@@ -746,36 +1027,47 @@ export function App({
       return;
     }
 
-    if (slashMenuOpen) {
+    // Slash menu owns Esc, Up, Down, Tab (even when matches is empty — prevents history wipe!)
+    if (focusLayer === "slash") {
       if (key.name === "escape") {
         setSlashDismissed(true);
         return;
       }
-      if (slashMatches.length > 0) {
-        if (key.name === "down") {
+      if (key.name === "down") {
+        if (slashMatches.length > 0) {
           setSlashSelectedIdx((idx) => (idx + 1) % slashMatches.length);
-          return;
         }
-        if (key.name === "up") {
+        return;
+      }
+      if (key.name === "up") {
+        if (slashMatches.length > 0) {
           setSlashSelectedIdx((idx) => (idx - 1 + slashMatches.length) % slashMatches.length);
-          return;
         }
-        if (key.name === "tab") {
-          const picked = slashMatches[safeSlashIdx];
-          if (picked) {
-            setDraft(picked.insertSpace ? `${picked.cmd} ` : picked.cmd);
-            setSlashSelectedIdx(0);
-          }
-          return;
+        return;
+      }
+      if (key.name === "tab") {
+        const picked = slashMatches[safeSlashIdx];
+        if (picked) {
+          setDraft(picked.insertSpace ? `${picked.cmd} ` : picked.cmd);
+          setSlashSelectedIdx(0);
         }
+        return;
+      }
+    }
+
+    // Keyboard scroll for Chat stream (PgUp/PgDn / Ctrl+U / Ctrl+D)
+    if (focusLayer === "composer") {
+      if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
+        chatScrollRef.current?.scrollBy(-Math.max(4, Math.floor(height * 0.4)));
+        return;
+      }
+      if (key.name === "pagedown" || (key.ctrl && key.name === "d")) {
+        chatScrollRef.current?.scrollBy(Math.max(4, Math.floor(height * 0.4)));
+        return;
       }
     }
 
     if (key.name === "escape") {
-      if (state.showCommandPalette) {
-        dispatch({ type: "TOGGLE_PALETTE", open: false });
-        return;
-      }
       if (
         state.sessionId &&
         (state.activity === "thinking" ||
@@ -791,7 +1083,7 @@ export function App({
       return;
     }
 
-    if (state.activeTab === "chat" && !state.showCommandPalette && state.inputHistory.length > 0) {
+    if (focusLayer === "composer" && state.inputHistory.length > 0) {
       if (key.name === "up") {
         const nextIdx =
           historyIdx === null
@@ -814,6 +1106,8 @@ export function App({
 
   // Hide right Eikon rail inside Eikon Studio (Tab 6 already has its own full-size Eikon stage!)
   const showRightSidebar = state.showSidebar && width >= 108 && state.activeTab !== "eikons";
+  const sidebarWidth = showRightSidebar ? (width >= 134 ? 52 : 38) : 0;
+  const mainPaneWidth = Math.max(40, width - sidebarWidth);
   const p = theme.palette;
 
   return (
@@ -826,6 +1120,8 @@ export function App({
           if (tab === "sessions") void refreshSessions();
           dispatch({ type: "SET_TAB", tab });
         }}
+        onOpenModelPicker={() => dispatch({ type: "SET_OVERLAY", overlay: "model_picker" })}
+        onCycleMode={cycleMode}
       />
 
       <box flexDirection="row" flexGrow={1} width="100%" gap={0}>
@@ -835,8 +1131,10 @@ export function App({
               state={state}
               theme={theme}
               eikonAsset={activeEikonAsset}
-              tick={tick}
-              showInlineWelcomeEikon={!showRightSidebar || width >= 148}
+              paneWidth={mainPaneWidth}
+              showInlineWelcomeEikon={!showRightSidebar}
+              occluded={modalOpen}
+              disableAnimation={isOffline}
               syntaxStyle={syntaxStyle}
               draft={draft}
               inputFocused={!modalOpen}
@@ -844,15 +1142,35 @@ export function App({
               slashMatches={slashMatches}
               slashSelectedIdx={safeSlashIdx}
               slashTotalCount={slashCatalog.length}
+              scrollRef={chatScrollRef}
               onDraftChange={handleDraftChange}
               onSubmit={handleSubmitPrompt}
+              onPickSlash={handlePickSlash}
+              onSelectTab={(tab) => dispatch({ type: "SET_TAB", tab })}
+              onOpenModelPicker={() => dispatch({ type: "SET_OVERLAY", overlay: "model_picker" })}
+              onOpenSessionSwitcher={() => {
+                void refreshSessions();
+                dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
+              }}
             />
           ) : state.activeTab === "context" ? (
-            <ContextView state={state} theme={theme} width={width} />
+            <ContextView
+              state={state}
+              theme={theme}
+              width={mainPaneWidth}
+              focused={!modalOpen}
+              onQuickCompact={() => {
+                dispatch({ type: "SET_TAB", tab: "chat" });
+                void handleSubmitPrompt("/compact");
+              }}
+              onRefreshQuota={() => void refreshQuota(true)}
+              onPivot={() => void handleSmartPivot()}
+            />
           ) : state.activeTab === "sessions" ? (
             <SessionsView
               state={state}
               theme={theme}
+              width={mainPaneWidth}
               focused={!modalOpen}
               onResume={resumeSession}
               onFork={(s) => void forkSession(s.sessionId, s.cwd)}
@@ -863,27 +1181,39 @@ export function App({
             <CustomizationsView
               state={state}
               theme={theme}
+              width={mainPaneWidth}
               focused={!modalOpen}
-              onRescan={() =>
-                dispatch({
-                  type: "SET_CUSTOMIZATIONS",
-                  customizations: discoverLocalCustomizations(cwd),
-                })
-              }
+              onRescan={() => {
+                invalidateThemeCache();
+                const next = discoverLocalCustomizations(cwd);
+                dispatch({ type: "SET_CUSTOMIZATIONS", customizations: next });
+                showToast(
+                  `Rescanned: ${next.skills.length} skills · ${next.mcpServers.length} MCP`,
+                  "success",
+                );
+              }}
+              onInvokeSkill={(name) => {
+                dispatch({ type: "SET_TAB", tab: "chat" });
+                setDraft(`/${name} `);
+              }}
+              onToggleMcp={(name, disabled) => void toggleMcpServer(name, disabled)}
             />
           ) : state.activeTab === "config" ? (
             <ConfigView
               state={state}
               theme={theme}
+              width={mainPaneWidth}
               focused={!modalOpen}
               onSelectTheme={selectThemeManual}
               onSelectModel={(m) => void selectModel(m)}
               onSelectMode={(m) => void selectMode(m)}
+              onSetEffort={setEffort}
               onToggleAutoMorph={toggleAutoMorph}
               onToggleEikonPreset={toggleEikonPreset}
               onToggleSound={() => {
                 dispatch({ type: "TOGGLE_SOUND" });
                 saveTuiConfig({ soundEnabled: !state.soundEnabled });
+                showToast(`Sound ${!state.soundEnabled ? "ON ♪" : "off"}`, "info");
               }}
               onToggleSidebar={() => {
                 dispatch({ type: "TOGGLE_SIDEBAR" });
@@ -898,12 +1228,14 @@ export function App({
             <EikonStudioView
               state={state}
               theme={theme}
-              tick={tick}
               width={width}
               height={height}
               focused={!modalOpen}
+              occluded={modalOpen}
+              disableAnimation={isOffline}
               onPinEikon={pinEikon}
               onTogglePreset={toggleEikonPreset}
+              onRescanToast={(count) => showToast(`Rescanned ${count} .eikon files`, "success")}
             />
           )}
         </box>
@@ -913,9 +1245,18 @@ export function App({
             state={state}
             theme={theme}
             eikonAsset={activeEikonAsset}
-            tick={tick}
             terminalWidth={width}
             terminalHeight={height}
+            occluded={modalOpen}
+            disableAnimation={isOffline}
+            onSelectTab={(tab) => {
+              if (tab === "sessions") void refreshSessions();
+              dispatch({ type: "SET_TAB", tab });
+            }}
+            onToggleThoughtCloud={() => {
+              dispatch({ type: "TOGGLE_THOUGHT_CLOUD" });
+              saveTuiConfig({ showThoughtCloud: !state.showThoughtCloud });
+            }}
           />
         ) : null}
       </box>
@@ -924,23 +1265,91 @@ export function App({
         state={state}
         theme={theme}
         eikonAsset={activeEikonAsset}
-        tick={tick}
         width={width}
+        occluded={modalOpen}
+        disableAnimation={isOffline}
+        onSelectTab={(tab) => {
+          if (tab === "sessions") void refreshSessions();
+          dispatch({ type: "SET_TAB", tab });
+        }}
+        onToggleAutoMorph={toggleAutoMorph}
+        onToggleSound={() => {
+          dispatch({ type: "TOGGLE_SOUND" });
+          saveTuiConfig({ soundEnabled: !state.soundEnabled });
+        }}
+      />
+
+      <ToastHost
+        toast={state.toast}
+        theme={theme}
+        terminalWidth={width}
+        onDismiss={() => dispatch({ type: "DISMISS_TOAST" })}
       />
 
       {state.pendingPermission ? (
         <PermissionModal
           request={state.pendingPermission}
           theme={theme}
+          syntaxStyle={syntaxStyle}
+          terminalWidth={width}
           onRespond={handlePermissionRespond}
         />
       ) : null}
 
       {state.showCommandPalette && !state.pendingPermission ? (
         <CommandPalette
+          state={state}
           theme={theme}
+          terminalWidth={width}
           onExecute={handlePaletteAction}
           onClose={() => dispatch({ type: "TOGGLE_PALETTE", open: false })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "model_picker" && !state.pendingPermission ? (
+        <ModelPickerModal
+          state={state}
+          theme={theme}
+          terminalWidth={width}
+          onSelectModel={(m) => void selectModel(m)}
+          onSetEffort={setEffort}
+          onPivot={() => void handleSmartPivot()}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "session_switcher" && !state.pendingPermission ? (
+        <SessionSwitcherModal
+          state={state}
+          theme={theme}
+          terminalWidth={width}
+          onNewSession={() => void startNewSession()}
+          onResume={(s) => void resumeSession(s)}
+          onFork={(s) => void forkSession(s.sessionId, s.cwd)}
+          onRefresh={() => void refreshSessions()}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "diagnostics" && !state.pendingPermission ? (
+        <DiagnosticsDrawer
+          state={state}
+          theme={theme}
+          terminalWidth={width}
+          onCopyLogs={() => {
+            const payload = state.stderrLogs.join("\n");
+            if (!payload) {
+              showToast("No stderr logs to copy", "info");
+              return;
+            }
+            try {
+              renderer.copyToClipboardOSC52(payload);
+              showToast(`Copied ${state.stderrLogs.length} log lines`, "success");
+            } catch {
+              showToast("Clipboard copy unsupported in this terminal", "warning");
+            }
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
       ) : null}
     </box>

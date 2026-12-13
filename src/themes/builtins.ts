@@ -105,7 +105,7 @@ export const BUILTIN_THEMES: AgyTheme[] = [
     elementBadge: "01 H",
     eikonBaseId: "hydrogen-1",
     modelMatchers: ["gemini-4-hydrogen", "hydrogen"],
-    borderStyle: "single",
+    borderStyle: "rounded",
     symbol: "◎",
     promptSymbol: "›",
     responseLabel: "01 H · Hydrogen",
@@ -249,7 +249,7 @@ export const BUILTIN_THEMES: AgyTheme[] = [
     elementBadge: "◈ At",
     eikonBaseId: "atelier",
     modelMatchers: ["claude"],
-    borderStyle: "single",
+    borderStyle: "rounded",
     symbol: "△",
     promptSymbol: "›",
     responseLabel: "◈ At · Atelier",
@@ -310,10 +310,10 @@ export const BUILTIN_THEMES: AgyTheme[] = [
       bgElevated: "#124e5e",
       border: "#2e5c66",
       borderActive: "#2aa198",
-      borderMuted: "#1a4650",
+      borderMuted: "#265563",
       text: "#93a1a1",
       textBright: "#eee8d5",
-      textMuted: "#657b83",
+      textMuted: "#839496",
       primary: "#2aa198",
       secondary: "#268bd2",
       accent: "#b58900",
@@ -381,7 +381,7 @@ export const BUILTIN_THEMES: AgyTheme[] = [
     elementBadge: "CRT",
     eikonBaseId: "carbon-6",
     modelMatchers: [],
-    borderStyle: "single",
+    borderStyle: "heavy",
     symbol: ">",
     promptSymbol: "$",
     responseLabel: "AGY-OS",
@@ -415,14 +415,65 @@ export const BUILTIN_THEMES: AgyTheme[] = [
       syntaxType: "#00ff88",
     },
   },
+  {
+    id: "vellum-light",
+    name: "Vellum Light",
+    description: "Ousia archival rag-paper light theme — vermilion & sumi ink",
+    source: "studio",
+    isLight: true,
+    elementBadge: "◈ Vl",
+    eikonBaseId: "atelier",
+    modelMatchers: [],
+    borderStyle: "rounded",
+    symbol: "◈",
+    promptSymbol: "›",
+    responseLabel: "◈ Vellum",
+    spinnerFrames: ["·", "•", "●", "•"],
+    thinkingVerbs: ["drafting folio", "tracing proof", "composing margin", "refining lines"],
+    palette: {
+      bg: "#f5f1e6",
+      bgPanel: "#ece6d6",
+      bgElement: "#e2dac6",
+      bgElevated: "#faf7ef",
+      border: "#b8ad96",
+      borderActive: "#c43e1d",
+      borderMuted: "#d4cbb8",
+      text: "#26231e",
+      textBright: "#12100d",
+      textMuted: "#6b6355",
+      primary: "#c43e1d",
+      secondary: "#1d5f7a",
+      accent: "#9c6311",
+      success: "#266b43",
+      warning: "#a65e0b",
+      error: "#b82424",
+      info: "#1d5f7a",
+      diffAdd: "#266b43",
+      diffDel: "#b82424",
+      syntaxKeyword: "#c43e1d",
+      syntaxString: "#266b43",
+      syntaxNumber: "#9c6311",
+      syntaxComment: "#7a7264",
+      syntaxFunction: "#1d5f7a",
+      syntaxType: "#6b3d8f",
+    },
+  },
 ];
 
+let cachedAllThemes: AgyTheme[] | null = null;
+
+export function invalidateThemeCache(): void {
+  cachedAllThemes = null;
+}
+
 export function getAllThemes(): AgyTheme[] {
+  if (cachedAllThemes) return cachedAllThemes;
   const custom = loadCustomThemes(BUILTIN_THEMES[0].palette);
   const byId = new Map<string, AgyTheme>();
   for (const t of BUILTIN_THEMES) byId.set(t.id, t);
   for (const t of custom) byId.set(t.id, t);
-  return Array.from(byId.values());
+  cachedAllThemes = Array.from(byId.values());
+  return cachedAllThemes;
 }
 
 export function resolveTheme(id: string): AgyTheme {

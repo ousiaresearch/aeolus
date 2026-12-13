@@ -47,6 +47,7 @@ export interface AcpToolCall {
   rawOutput?: unknown;
   outputText?: string;
   diffText?: string;
+  diffPath?: string;
   locations?: Array<{ path: string; line?: number }>;
   startedAt: number;
   completedAt?: number;

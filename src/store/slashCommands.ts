@@ -10,6 +10,8 @@ export interface SlashCommandEntry {
   source: SlashCommandSource;
   /** When true, pressing Tab inserts a trailing space ready for an argument. */
   insertSpace?: boolean;
+  /** When true, pressing Enter on the bare command inserts a space instead of firing an error. */
+  requiresArg?: boolean;
 }
 
 export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
@@ -26,6 +28,33 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     desc: "Switch execution mode (default | accept-edits | auto | plan)",
     source: "cockpit",
     insertSpace: true,
+  },
+  {
+    cmd: "/effort",
+    usage: "[level]",
+    desc: "Set reasoning effort (none | low | medium | high | xhigh | max)",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/pivot",
+    usage: "[model]",
+    desc: "Pivot across Gemini & Claude/GPT first-party quota pools",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/pin",
+    usage: "<softK> [hardK]",
+    desc: "Update agy-token-guard soft/hard context pin thresholds (e.g. /pin 160 240)",
+    source: "cockpit",
+    insertSpace: true,
+    requiresArg: true,
+  },
+  {
+    cmd: "/logs",
+    desc: "Open ACP & stderr Diagnostics Drawer (Alt+L)",
+    source: "cockpit",
   },
   {
     cmd: "/theme",

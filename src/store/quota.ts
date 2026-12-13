@@ -1,0 +1,291 @@
+import type { AcpModelInfo } from "../acp/types.js";
+import { fmtCountdown } from "../utils/format.js";
+
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  window: "5h" | "weekly" | string;
+  remainingFraction: number;
+  remainingPct: number;
+  resetTime?: string;
+  description?: string;
+}
+
+export interface QuotaGroup {
+  name: string;
+  pool: "gemini" | "third_party" | "other";
+  description?: string;
+  buckets: QuotaBucket[];
+  fiveHour?: QuotaBucket;
+  weekly?: QuotaBucket;
+}
+
+export interface FirstPartyQuotaSnapshot {
+  fetchedAt: number;
+  groups: QuotaGroup[];
+  gemini?: QuotaGroup;
+  thirdParty?: QuotaGroup;
+  error?: string;
+}
+
+function classifyPool(name: string, bucketIds: string[]): QuotaGroup["pool"] {
+  const lower = name.toLowerCase();
+  if (lower.includes("gemini") || bucketIds.some((b) => b.startsWith("gemini"))) {
+    return "gemini";
+  }
+  if (
+    lower.includes("claude") ||
+    lower.includes("gpt") ||
+    bucketIds.some((b) => b.startsWith("3p"))
+  ) {
+    return "third_party";
+  }
+  return "other";
+}
+
+export function classifyModelPool(modelIdOrName: string): "gemini" | "third_party" {
+  const lower = modelIdOrName.toLowerCase();
+  if (lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt")) {
+    return "third_party";
+  }
+  return "gemini";
+}
+
+/**
+ * Parses the JSON stdout emitted by `agy usage --json`.
+ * Pure and resilient to leading shell noise lines (e.g. `.zshenv` warnings).
+ */
+export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstPartyQuotaSnapshot {
+  const jsonStart = rawStdout.indexOf("{");
+  if (jsonStart < 0) {
+    return {
+      fetchedAt: nowMs,
+      groups: [],
+      error: "No JSON object in agy usage output",
+    };
+  }
+  try {
+    const parsed = JSON.parse(rawStdout.slice(jsonStart)) as {
+      status?: string;
+      command?: {
+        data?: {
+          groups?: Array<{
+            name?: string;
+            description?: string;
+            buckets?: Array<{
+              id?: string;
+              name?: string;
+              window?: string;
+              remaining_fraction?: number;
+              reset_time?: string;
+              description?: string;
+            }>;
+          }>;
+        };
+      };
+    };
+
+    const rawGroups = parsed.command?.data?.groups ?? [];
+    const groups: QuotaGroup[] = rawGroups.map((g) => {
+      const buckets: QuotaBucket[] = (g.buckets ?? []).map((b) => {
+        const frac =
+          typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction)
+            ? Math.max(0, Math.min(1, b.remaining_fraction))
+            : 1;
+        return {
+          id: b.id ?? "",
+          name: b.name ?? b.window ?? "limit",
+          window: b.window ?? (b.id?.includes("5h") ? "5h" : "weekly"),
+          remainingFraction: frac,
+          remainingPct: Math.round(frac * 100),
+          resetTime: b.reset_time,
+          description: b.description,
+        };
+      });
+      const pool = classifyPool(
+        g.name ?? "",
+        buckets.map((b) => b.id),
+      );
+      return {
+        name: g.name ?? "Unknown Pool",
+        pool,
+        description: g.description,
+        buckets,
+        fiveHour: buckets.find((b) => b.window === "5h" || b.id.endsWith("-5h")),
+        weekly: buckets.find((b) => b.window === "weekly" || b.id.endsWith("-weekly")),
+      };
+    });
+
+    return {
+      fetchedAt: nowMs,
+      groups,
+      gemini: groups.find((g) => g.pool === "gemini"),
+      thirdParty: groups.find((g) => g.pool === "third_party"),
+    };
+  } catch (err) {
+    return {
+      fetchedAt: nowMs,
+      groups: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function fetchFirstPartyQuota(timeoutMs = 6000): Promise<FirstPartyQuotaSnapshot> {
+  try {
+    const proc = Bun.spawn(["agy", "usage", "--json"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    clearTimeout(timer);
+
+    if (exitCode !== 0 && !stdout.includes("{")) {
+      const cleanErr =
+        stderr
+          .split("\n")
+          .map((l) => l.trim())
+          .find((l) => l.startsWith("Failed") || l.startsWith("Error") || l.includes("error:")) ??
+        stderr.trim().split("\n")[0] ??
+        `agy usage exited with ${exitCode}`;
+      return {
+        fetchedAt: Date.now(),
+        groups: [],
+        error: cleanErr.slice(0, 120),
+      };
+    }
+    return parseAgyUsageJson(stdout);
+  } catch (err) {
+    return {
+      fetchedAt: Date.now(),
+      groups: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export interface PivotSuggestion {
+  targetModel: AcpModelInfo;
+  reason: string;
+  poolChanged: boolean;
+}
+
+/**
+ * Recommends the smartest first-party model pivot based on live Gemini vs Claude/GPT 5h headroom.
+ */
+export function suggestPivotModel(
+  quota: FirstPartyQuotaSnapshot | null,
+  currentModelId: string,
+  models: AcpModelInfo[],
+  preferredHint?: string,
+): PivotSuggestion | null {
+  if (models.length === 0) return null;
+
+  if (preferredHint) {
+    const q = preferredHint.trim().toLowerCase();
+    const direct =
+      models.find((m) => m.modelId.toLowerCase() === q || m.name.toLowerCase() === q) ??
+      models.find((m) => m.modelId.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
+    if (direct) {
+      return {
+        targetModel: direct,
+        reason: `Explicit pivot to ${direct.name}`,
+        poolChanged: classifyModelPool(direct.modelId) !== classifyModelPool(currentModelId),
+      };
+    }
+  }
+
+  const currentPool = classifyModelPool(currentModelId);
+  const g5 = quota?.gemini?.fiveHour?.remainingPct ?? 100;
+  const c5 = quota?.thirdParty?.fiveHour?.remainingPct ?? 100;
+
+  // If on Gemini and Gemini 5h is tighter than Claude/GPT, pivot to best Claude/GPT pool model
+  if (currentPool === "gemini" && (g5 <= 45 || g5 + 20 < c5)) {
+    const claudeCandidate =
+      models.find((m) => m.modelId !== currentModelId && /sonnet/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /opus|claude/i.test(m.name + m.modelId));
+    if (claudeCandidate && c5 > g5) {
+      return {
+        targetModel: claudeCandidate,
+        reason: `Gemini 5h at ${g5}% vs Claude/GPT 5h at ${c5}% — switching to untouched first-party pool`,
+        poolChanged: true,
+      };
+    }
+    // Otherwise downshift within Gemini to fast/cost-effective Hydrogen or Orchestrator
+    const saver =
+      models.find((m) => m.modelId !== currentModelId && /hydrogen/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /carbon/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /orchestrator/i.test(m.name + m.modelId));
+    if (saver) {
+      return {
+        targetModel: saver,
+        reason: `Gemini 5h at ${g5}% — downshifting to cost-effective ${saver.name}`,
+        poolChanged: false,
+      };
+    }
+  }
+
+  // If on Claude/GPT and it's tighter than Gemini, pivot back to Gemini
+  if (currentPool === "third_party" && g5 > c5) {
+    const geminiCandidate =
+      models.find((m) => m.modelId !== currentModelId && /neon/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /carbon|hydrogen/i.test(m.name + m.modelId));
+    if (geminiCandidate) {
+      return {
+        targetModel: geminiCandidate,
+        reason: `Claude/GPT 5h at ${c5}% vs Gemini 5h at ${g5}% — pivoting back to Gemini pool`,
+        poolChanged: true,
+      };
+    }
+  }
+
+  // General ergonomic toggle: switch to opposite pool if healthy, else next alternative
+  const opposite = models.find(
+    (m) => m.modelId !== currentModelId && classifyModelPool(m.modelId) !== currentPool,
+  );
+  if (opposite) {
+    return {
+      targetModel: opposite,
+      reason: `Balancing pools (Gemini 5h ${g5}% · Claude/GPT 5h ${c5}%)`,
+      poolChanged: true,
+    };
+  }
+  const fallback = models.find((m) => m.modelId !== currentModelId);
+  return fallback
+    ? {
+        targetModel: fallback,
+        reason: `Switching to ${fallback.name}`,
+        poolChanged: false,
+      }
+    : null;
+}
+
+export function formatQuotaCompact(quota: FirstPartyQuotaSnapshot | null): string {
+  if (!quota || quota.groups.length === 0) return "";
+  const g5 = quota.gemini?.fiveHour?.remainingPct;
+  const c5 = quota.thirdParty?.fiveHour?.remainingPct;
+  const parts: string[] = [];
+  if (g5 !== undefined) parts.push(`G:${g5}%`);
+  if (c5 !== undefined) parts.push(`C:${c5}%`);
+  return parts.join(" ");
+}
+
+export function formatBucketSummary(bucket?: QuotaBucket, nowMs = Date.now()): string {
+  if (!bucket) return "n/a";
+  const cd = bucket.resetTime ? ` (resets ${fmtCountdown(bucket.resetTime, nowMs)})` : "";
+  return `${bucket.remainingPct}%${cd}`;
+}

@@ -26,6 +26,9 @@ export interface AgyTuiConfig {
   showSidebar: boolean;
   showThoughtCloud: boolean;
   soundEnabled: boolean;
+  effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  setupCompletedAt?: string;
+  configVersion?: number;
 }
 
 export const AGY_TUI_DIR = join(homedir(), ".gemini", "agy-tui");

@@ -1,7 +1,9 @@
-import type { SyntaxStyle } from "@opentui/core";
+import { pathToFiletype, type ScrollBoxRenderable, type SyntaxStyle } from "@opentui/core";
+import { useState, type RefObject } from "react";
 import type { AcpToolCall } from "../acp/types.js";
 import type { EikonAsset } from "../eikon/types.js";
-import type { AppState, ChatMessage } from "../store/appStore.js";
+import type { AppState, ChatMessage, CockpitTab } from "../store/appStore.js";
+import { formatBucketSummary } from "../store/quota.js";
 import {
   COCKPIT_SLASH_COMMANDS,
   getVisibleSlashWindow,
@@ -9,7 +11,8 @@ import {
   type SlashCommandSource,
 } from "../store/slashCommands.js";
 import type { AgyTheme } from "../themes/types.js";
-import { truncate } from "../utils/format.js";
+import { Accordion } from "../ui/Accordion.js";
+import { fmtClockTime, fmtDuration, tintHex, truncate } from "../utils/format.js";
 import { EikonStage } from "./EikonStage.js";
 
 export const LOCAL_SLASH_COMMANDS = COCKPIT_SLASH_COMMANDS;
@@ -18,8 +21,10 @@ interface ChatViewProps {
   state: AppState;
   theme: AgyTheme;
   eikonAsset: EikonAsset | null;
-  tick: number;
+  paneWidth: number;
   showInlineWelcomeEikon: boolean;
+  occluded?: boolean;
+  disableAnimation?: boolean;
   syntaxStyle: SyntaxStyle | null;
   draft: string;
   inputFocused: boolean;
@@ -27,8 +32,13 @@ interface ChatViewProps {
   slashMatches: SlashCommandEntry[];
   slashSelectedIdx: number;
   slashTotalCount: number;
+  scrollRef?: RefObject<ScrollBoxRenderable | null>;
   onDraftChange: (val: string) => void;
   onSubmit: (val: string) => void;
+  onPickSlash?: (entry: SlashCommandEntry) => void;
+  onSelectTab?: (tab: CockpitTab) => void;
+  onOpenModelPicker?: () => void;
+  onOpenSessionSwitcher?: () => void;
 }
 
 function sourceBadge(source: SlashCommandSource): string {
@@ -37,19 +47,27 @@ function sourceBadge(source: SlashCommandSource): string {
   return "[skl]";
 }
 
-function ToolCallCard({
+function ToolCallRow({
   tc,
+  isLast,
   theme,
   syntaxStyle,
+  paneWidth,
 }: {
   tc: AcpToolCall;
+  isLast: boolean;
   theme: AgyTheme;
   syntaxStyle: SyntaxStyle | null;
+  paneWidth: number;
 }) {
+  const [expanded, setExpanded] = useState(
+    Boolean(tc.diffText) || tc.status === "failed",
+  );
   const p = theme.palette;
+  const branchGlyph = isLast ? "└─" : "├─";
   const icon =
     tc.status === "completed"
-      ? "✔"
+      ? "●"
       : tc.status === "failed"
         ? "✖"
         : tc.status === "pending"
@@ -62,49 +80,107 @@ function ToolCallCard({
         ? p.error
         : p.accent;
 
+  const durationMs =
+    tc.completedAt && tc.startedAt ? Math.max(0, tc.completedAt - tc.startedAt) : undefined;
+  const durationLabel = durationMs !== undefined ? ` (${fmtDuration(durationMs)})` : "";
+
   const inputSummary =
     tc.rawInput && typeof tc.rawInput === "object"
-      ? truncate(JSON.stringify(tc.rawInput), 96)
+      ? truncate(JSON.stringify(tc.rawInput), Math.max(48, paneWidth - 16))
       : tc.rawInput
-        ? truncate(String(tc.rawInput), 96)
+        ? truncate(String(tc.rawInput), Math.max(48, paneWidth - 16))
         : "";
 
-  const outputPreview = tc.outputText
-    ? tc.outputText.trim().split("\n").slice(0, 6).join("\n")
-    : "";
+  const locSummary =
+    tc.locations && tc.locations.length > 0
+      ? tc.locations
+          .slice(0, 3)
+          .map((l) => (l.line ? `${l.path}:${l.line}` : l.path))
+          .join(", ")
+      : "";
+
+  const outputLines = tc.outputText ? tc.outputText.trim().split("\n") : [];
+  const hasDetails = Boolean(inputSummary || tc.diffText || outputLines.length > 0 || locSummary);
+
+  const diffFiletype = tc.diffPath ? pathToFiletype(tc.diffPath) : undefined;
+  const diffAddedBg = tintHex(p.diffAdd, p.bgElement, theme.isLight ? 0.16 : 0.18);
+  const diffRemovedBg = tintHex(p.diffDel, p.bgElement, theme.isLight ? 0.16 : 0.18);
+  const diffView = paneWidth >= 132 ? "split" : "unified";
 
   return (
-    <box
-      flexDirection="column"
-      backgroundColor={p.bgElement}
-      border={["left"]}
-      borderStyle="single"
-      borderColor={tc.status === "failed" ? p.error : statusColor}
-      paddingLeft={1}
-      paddingRight={1}
-      marginTop={0}
-      marginBottom={0}
-    >
-      <text>
-        <span fg={statusColor}>
-          <strong>{`${icon} ${tc.title}`}</strong>
-        </span>
-        {tc.kind ? <span fg={p.textMuted}>{` [${tc.kind}]`}</span> : null}
-        <span fg={p.textMuted}>{` · ${tc.status}`}</span>
-      </text>
-      {inputSummary ? (
-        <text>
-          <span fg={p.textMuted}>{`  ${inputSummary}`}</span>
+    <box flexDirection="column" width="100%" marginBottom={0}>
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        width="100%"
+        backgroundColor={tc.status === "failed" ? tintHex(p.error, p.bgElement, 0.15) : p.bgElement}
+        paddingLeft={1}
+        paddingRight={1}
+        onMouseDown={() => {
+          if (hasDetails) setExpanded((v) => !v);
+        }}
+      >
+        <text wrapMode="none">
+          <span fg={p.borderMuted}>{`${branchGlyph} `}</span>
+          <span fg={statusColor}>
+            <strong>{`${icon} ${tc.title}`}</strong>
+          </span>
+          {tc.kind ? <span fg={p.textMuted}>{` [${tc.kind}]`}</span> : null}
+          {durationLabel ? <span fg={p.textMuted}>{durationLabel}</span> : null}
+          {!durationLabel ? <span fg={p.textMuted}>{` · ${tc.status}`}</span> : null}
         </text>
-      ) : null}
-      {tc.diffText && syntaxStyle ? (
-        <box marginTop={0} maxHeight={12}>
-          <diff diff={tc.diffText} syntaxStyle={syntaxStyle} />
+        {hasDetails ? (
+          <text wrapMode="none">
+            <span fg={p.textMuted}>{expanded ? "▾" : "▸"}</span>
+          </text>
+        ) : null}
+      </box>
+
+      {expanded && hasDetails ? (
+        <box
+          flexDirection="column"
+          backgroundColor={p.bg}
+          border={["left"]}
+          borderStyle="single"
+          borderColor={tc.status === "failed" ? p.error : p.borderMuted}
+          paddingLeft={1}
+          paddingRight={1}
+          marginLeft={2}
+        >
+          {locSummary ? (
+            <text wrapMode="none">
+              <span fg={p.info}>{`@ ${truncate(locSummary, Math.max(40, paneWidth - 14))}`}</span>
+            </text>
+          ) : null}
+          {inputSummary ? (
+            <text>
+              <span fg={p.textMuted}>{inputSummary}</span>
+            </text>
+          ) : null}
+          {tc.diffText && syntaxStyle ? (
+            <box marginTop={0} maxHeight={18} width="100%">
+              <diff
+                diff={tc.diffText}
+                syntaxStyle={syntaxStyle}
+                filetype={diffFiletype}
+                view={diffView}
+                showLineNumbers
+                addedBg={diffAddedBg}
+                removedBg={diffRemovedBg}
+                addedSignColor={p.diffAdd}
+                removedSignColor={p.diffDel}
+                lineNumberFg={p.textMuted}
+              />
+            </box>
+          ) : outputLines.length > 0 ? (
+            <text>
+              <span fg={tc.status === "failed" ? p.error : p.text}>
+                {outputLines.slice(0, 14).join("\n")}
+                {outputLines.length > 14 ? `\n… (+${outputLines.length - 14} more lines)` : ""}
+              </span>
+            </text>
+          ) : null}
         </box>
-      ) : outputPreview ? (
-        <text>
-          <span fg={p.text}>{truncate(outputPreview, 240)}</span>
-        </text>
       ) : null}
     </box>
   );
@@ -113,18 +189,24 @@ function ToolCallCard({
 function MessageRow({
   msg,
   index,
+  isSubsequentUserTurn,
   theme,
   syntaxStyle,
   showThoughtCloud,
+  paneWidth,
 }: {
   msg: ChatMessage;
   index: number;
+  isSubsequentUserTurn: boolean;
   theme: AgyTheme;
   syntaxStyle: SyntaxStyle | null;
   showThoughtCloud: boolean;
+  paneWidth: number;
 }) {
+  const [thoughtExpanded, setThoughtExpanded] = useState(false);
   const p = theme.palette;
   const seq = String(index + 1).padStart(2, "0");
+  const clock = fmtClockTime(msg.timestamp);
 
   if (msg.role === "system") {
     return (
@@ -145,50 +227,78 @@ function MessageRow({
   }
 
   if (msg.role === "user") {
+    const dividerWidth = Math.max(12, Math.min(44, paneWidth - 8));
     return (
-      <box
-        flexDirection="column"
-        backgroundColor={p.bgElement}
-        border={["left"]}
-        borderStyle="heavy"
-        borderColor={p.secondary}
-        paddingLeft={1}
-        paddingRight={1}
-        marginBottom={1}
-      >
-        <text>
-          <span fg={p.textMuted}>{`${seq} `}</span>
-          <span fg={p.secondary}>
-            <strong>USER</strong>
-          </span>
-        </text>
-        <text>
-          <span fg={p.textBright}>{msg.content}</span>
-        </text>
+      <box flexDirection="column" marginBottom={1}>
+        {isSubsequentUserTurn ? (
+          <box height={1} marginBottom={0}>
+            <text wrapMode="none">
+              <span fg={p.borderMuted}>{"─".repeat(dividerWidth)}</span>
+            </text>
+          </box>
+        ) : null}
+        <box
+          flexDirection="column"
+          backgroundColor={p.bgElement}
+          border={["left"]}
+          borderStyle="heavy"
+          borderColor={p.secondary}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexDirection="row" justifyContent="space-between" width="100%">
+            <text wrapMode="none">
+              <span fg={p.textMuted}>{`${seq} `}</span>
+              <span fg={p.secondary}>
+                <strong>USER</strong>
+              </span>
+            </text>
+            {clock ? (
+              <text wrapMode="none">
+                <span fg={p.textMuted}>{clock}</span>
+              </text>
+            ) : null}
+          </box>
+          <text>
+            <span fg={p.textBright}>{msg.content}</span>
+          </text>
+        </box>
       </box>
     );
   }
+
+  const isReasoningLive = Boolean(msg.streaming && msg.thought && !msg.content);
+  const showFullThought = isReasoningLive || thoughtExpanded;
+  const approxThoughtTokens = msg.thought ? Math.max(1, Math.round(msg.thought.length / 4)) : 0;
 
   return (
     <box
       flexDirection="column"
       backgroundColor={p.bgPanel}
       border={["left"]}
-      borderStyle="single"
+      borderStyle={theme.borderStyle}
       borderColor={msg.streaming ? p.borderActive : p.primary}
       paddingLeft={1}
       paddingRight={1}
       marginBottom={1}
       gap={0}
     >
-      <text>
-        <span fg={p.textMuted}>{`${seq} `}</span>
-        <span fg={p.primary}>
-          <strong>{msg.modelBadge || theme.responseLabel}</strong>
-        </span>
-        {msg.streaming ? <span fg={p.accent}> · streaming</span> : null}
-      </text>
+      <box flexDirection="row" justifyContent="space-between" width="100%">
+        <text wrapMode="none">
+          <span fg={p.textMuted}>{`${seq} `}</span>
+          <span fg={p.primary}>
+            <strong>{msg.modelBadge || theme.responseLabel}</strong>
+          </span>
+          {msg.streaming ? <span fg={p.accent}> · streaming</span> : null}
+        </text>
+        {clock ? (
+          <text wrapMode="none">
+            <span fg={p.textMuted}>{clock}</span>
+          </text>
+        ) : null}
+      </box>
 
+      {/* Auto-collapsing Thought Block (expanded live while reasoning, full click-to-expand settled) */}
       {showThoughtCloud && msg.thought ? (
         <box
           flexDirection="column"
@@ -197,25 +307,44 @@ function MessageRow({
           borderStyle="single"
           borderColor={p.accent}
           paddingLeft={1}
+          paddingRight={1}
           marginBottom={1}
+          onMouseDown={() => setThoughtExpanded((v) => !v)}
         >
-          <text>
+          <text wrapMode="none">
             <span fg={p.accent}>
-              <em>☁ reasoning</em>
+              <em>
+                {showFullThought
+                  ? `▾ ☁ reasoning (~${approxThoughtTokens} tok)`
+                  : `▸ ☁ reasoning (~${approxThoughtTokens} tok · click to expand)`}
+              </em>
             </span>
           </text>
-          <text>
-            <span fg={p.textMuted}>
-              <em>{truncate(msg.thought.trim(), 520)}</em>
-            </span>
-          </text>
+          {showFullThought ? (
+            <text>
+              <span fg={p.textMuted}>
+                <em>
+                  {msg.thought.trim()}
+                  {isReasoningLive ? " ▍" : ""}
+                </em>
+              </span>
+            </text>
+          ) : null}
         </box>
       ) : null}
 
+      {/* Tree-Rail Tool Calls */}
       {msg.toolCalls && msg.toolCalls.length > 0 ? (
         <box flexDirection="column" gap={0} marginBottom={msg.content ? 1 : 0}>
-          {msg.toolCalls.map((tc) => (
-            <ToolCallCard key={tc.toolCallId} tc={tc} theme={theme} syntaxStyle={syntaxStyle} />
+          {msg.toolCalls.map((tc, idx) => (
+            <ToolCallRow
+              key={tc.toolCallId}
+              tc={tc}
+              isLast={idx === (msg.toolCalls?.length ?? 1) - 1}
+              theme={theme}
+              syntaxStyle={syntaxStyle}
+              paneWidth={paneWidth}
+            />
           ))}
         </box>
       ) : null}
@@ -227,6 +356,12 @@ function MessageRow({
             syntaxStyle={syntaxStyle}
             streaming={Boolean(msg.streaming)}
             conceal
+            tableOptions={{
+              style: "grid",
+              borderStyle: theme.borderStyle,
+              borderColor: p.borderMuted,
+              cellPaddingX: 1,
+            }}
           />
         ) : (
           <text>
@@ -248,8 +383,10 @@ export function ChatView({
   state,
   theme,
   eikonAsset,
-  tick,
+  paneWidth,
   showInlineWelcomeEikon,
+  occluded = false,
+  disableAnimation = false,
   syntaxStyle,
   draft,
   inputFocused,
@@ -257,9 +394,15 @@ export function ChatView({
   slashMatches,
   slashSelectedIdx,
   slashTotalCount,
+  scrollRef,
   onDraftChange,
   onSubmit,
+  onPickSlash,
+  onSelectTab,
+  onOpenModelPicker,
+  onOpenSessionSwitcher,
 }: ChatViewProps) {
+  const [capsExpanded, setCapsExpanded] = useState(false);
   const p = theme.palette;
   const slashWindow = slashMenuOpen ? getVisibleSlashWindow(slashMatches, slashSelectedIdx, 8) : null;
   const slashMenuHeight =
@@ -272,10 +415,16 @@ export function ChatView({
             (slashWindow.hasBelow ? 1 : 0))
       : 0;
 
+  const firstUserIdx = state.messages.findIndex((m) => m.role === "user");
+  const lastUserMsg = [...state.messages].reverse().find((m) => m.role === "user");
+  const descBudget = Math.max(18, paneWidth - 42);
+  const queryLower = draft.trim().toLowerCase();
+
   return (
     <box flexDirection="column" flexGrow={1} height="100%" gap={0}>
       {/* Main Conversation Stream */}
       <scrollbox
+        ref={scrollRef}
         flexGrow={1}
         flexShrink={1}
         minHeight={3}
@@ -305,12 +454,16 @@ export function ChatView({
                 asset={eikonAsset}
                 theme={theme}
                 activity={state.activity}
-                tick={tick}
+                animate={!disableAnimation}
+                occluded={occluded}
                 maxWidth={48}
                 maxHeight={20}
                 showCaption
                 borderColor={p.borderActive}
                 title={` ${theme.elementBadge} · ${theme.name} `}
+                onPress={() => {
+                  if (onSelectTab) onSelectTab("eikons");
+                }}
               />
             ) : null}
 
@@ -325,35 +478,92 @@ export function ChatView({
                   {`${state.agentInfo} · Risomorphism-1911 (${state.eikonPreset}) · ${state.autoThemeByModel ? "auto-morph ON" : "theme pinned"}`}
                 </span>
               </text>
+              {state.activity === "connecting" ? (
+                <text>
+                  <span fg={p.info}>
+                    <em>◌ Handshaking with agy acp…</em>
+                  </span>
+                </text>
+              ) : null}
             </box>
 
+            {/* Hermes-inspired compact capability & quick-action panel */}
             <box
               flexDirection="column"
+              width={Math.min(76, Math.max(46, paneWidth - 6))}
               backgroundColor={p.bgPanel}
-              border={["left"]}
-              borderStyle="single"
-              borderColor={p.primary}
+              border
+              borderStyle={theme.borderStyle}
+              borderColor={p.border}
               paddingLeft={2}
               paddingRight={2}
+              paddingTop={0}
+              paddingBottom={0}
+              gap={0}
             >
-              <text>
-                <span fg={p.accent}>/model</span>
-                <span fg={p.textMuted}> auto-morphs element · </span>
-                <span fg={p.accent}>/preset</span>
-                <span fg={p.textMuted}> braille↔d30 · </span>
-                <span fg={p.accent}>/eikon</span>
-                <span fg={p.textMuted}> Eikon Studio</span>
-              </text>
-              <text>
-                <span fg={p.accent}>Alt+1..6</span>
-                <span fg={p.textMuted}> tabs  ·  </span>
-                <span fg={p.accent}>Ctrl+T</span>
-                <span fg={p.textMuted}> thought cloud  ·  </span>
-                <span fg={p.accent}>Ctrl+B</span>
-                <span fg={p.textMuted}> stage rail  ·  </span>
-                <span fg={p.accent}>Ctrl+K</span>
-                <span fg={p.textMuted}> palette</span>
-              </text>
+              <box flexDirection="row" justifyContent="space-between" width="100%">
+                <text wrapMode="none">
+                  <span fg={p.accent}>/model</span>
+                  <span fg={p.textMuted}> · </span>
+                  <span fg={p.accent}>/pivot</span>
+                  <span fg={p.textMuted}> · </span>
+                  <span fg={p.accent}>/pin</span>
+                  <span fg={p.textMuted}> · </span>
+                  <span fg={p.accent}>/eikon</span>
+                </text>
+                <box
+                  flexDirection="row"
+                  gap={1}
+                  onMouseDown={() => {
+                    if (onOpenModelPicker) onOpenModelPicker();
+                  }}
+                >
+                  <text wrapMode="none">
+                    <span fg={p.primary}>[Ctrl+O Models]</span>
+                  </text>
+                </box>
+              </box>
+
+              <box flexDirection="row" justifyContent="space-between" width="100%">
+                <text wrapMode="none">
+                  <span fg={p.accent}>Alt+1..6</span>
+                  <span fg={p.textMuted}> tabs · </span>
+                  <span fg={p.accent}>Ctrl+X</span>
+                  <span fg={p.textMuted}> sessions · </span>
+                  <span fg={p.accent}>Ctrl+K</span>
+                  <span fg={p.textMuted}> palette</span>
+                </text>
+                <box
+                  onMouseDown={() => {
+                    if (onOpenSessionSwitcher) onOpenSessionSwitcher();
+                  }}
+                >
+                  <text wrapMode="none">
+                    <span fg={p.secondary}>[Ctrl+X Sessions]</span>
+                  </text>
+                </box>
+              </box>
+
+              <Accordion
+                theme={theme}
+                title="Local Harness Surface"
+                meta={`${state.customizations.skills.length} skills · ${state.customizations.agents.length} agents · ${state.customizations.mcpServers.length} MCP`}
+                expanded={capsExpanded}
+                onToggle={() => setCapsExpanded((v) => !v)}
+              >
+                <text>
+                  <span fg={p.textMuted}>
+                    {`Context Pin: soft ${Math.round(state.tokenGuard.softContextPinTokens / 1000)}k / hard ${Math.round(state.tokenGuard.hardContextPinTokens / 1000)}k · Read cap: ${state.tokenGuard.maxUnboundedReadLines} lines`}
+                  </span>
+                </text>
+                {state.quota && state.quota.groups.length > 0 ? (
+                  <text>
+                    <span fg={p.info}>
+                      {`Gemini 5h: ${formatBucketSummary(state.quota.gemini?.fiveHour)} · Claude/GPT 5h: ${formatBucketSummary(state.quota.thirdParty?.fiveHour)}`}
+                    </span>
+                  </text>
+                ) : null}
+              </Accordion>
             </box>
           </box>
         ) : (
@@ -363,9 +573,11 @@ export function ChatView({
                 key={msg.id}
                 msg={msg}
                 index={i}
+                isSubsequentUserTurn={msg.role === "user" && firstUserIdx >= 0 && i > firstUserIdx}
                 theme={theme}
                 syntaxStyle={syntaxStyle}
                 showThoughtCloud={state.showThoughtCloud}
+                paneWidth={paneWidth}
               />
             ))}
           </box>
@@ -396,9 +608,11 @@ export function ChatView({
                   : ` · ${slashMatches.length}/${slashTotalCount} matching "${draft}"`}
               </span>
             </text>
-            <text wrapMode="none">
-              <span fg={p.textMuted}>↑↓ select · Tab fill · Enter run · Esc hide</span>
-            </text>
+            {paneWidth >= 78 ? (
+              <text wrapMode="none">
+                <span fg={p.textMuted}>↑↓ select · Tab fill · Enter run · Esc hide</span>
+              </text>
+            ) : null}
           </box>
 
           {slashMatches.length === 0 ? (
@@ -428,6 +642,10 @@ export function ChatView({
                     : m.source === "agy"
                       ? p.accent
                       : p.secondary;
+                const paddedCmd = m.cmd.padEnd(14);
+                const matchIdx =
+                  queryLower.length > 1 ? paddedCmd.toLowerCase().indexOf(queryLower) : -1;
+
                 return (
                   <box
                     key={m.cmd}
@@ -436,20 +654,33 @@ export function ChatView({
                     height={1}
                     flexShrink={0}
                     backgroundColor={isSelected ? p.bgElement : p.bgElevated}
+                    onMouseDown={() => {
+                      if (onPickSlash) onPickSlash(m);
+                    }}
                   >
                     <text wrapMode="none">
                       <span fg={isSelected ? p.primary : p.textMuted}>
                         {isSelected ? "▸ " : "  "}
                       </span>
-                      <span fg={isSelected ? p.textBright : p.primary}>
-                        <strong>{m.cmd.padEnd(14)}</strong>
-                      </span>
+                      {matchIdx >= 0 ? (
+                        <span fg={isSelected ? p.textBright : p.primary}>
+                          {paddedCmd.slice(0, matchIdx)}
+                          <span fg={p.accent}>
+                            <strong>{paddedCmd.slice(matchIdx, matchIdx + queryLower.length)}</strong>
+                          </span>
+                          {paddedCmd.slice(matchIdx + queryLower.length)}
+                        </span>
+                      ) : (
+                        <span fg={isSelected ? p.textBright : p.primary}>
+                          <strong>{paddedCmd}</strong>
+                        </span>
+                      )}
                       <span fg={isSelected ? p.accent : p.textMuted}>
                         {(m.usage ?? "").padEnd(12)}
                       </span>
                       <span fg={badgeColor}>{`${sourceBadge(m.source)} `}</span>
                       <span fg={isSelected ? p.textBright : p.textMuted}>
-                        {truncate(m.desc, 64)}
+                        {truncate(m.desc, descBudget)}
                       </span>
                     </text>
                   </box>
@@ -463,6 +694,38 @@ export function ChatView({
                 <span fg={p.textMuted}>{`  ▼ ${slashWindow.belowCount} more below`}</span>
               </text>
             </box>
+          ) : null}
+        </box>
+      ) : null}
+
+      {/* Hermes-inspired 1-row Sticky Prompt / Composer Hint Row (explicit height=1 for Yoga safety) */}
+      {!slashMenuOpen ? (
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          height={1}
+          flexShrink={0}
+          width="100%"
+          backgroundColor={p.bg}
+          paddingLeft={2}
+          paddingRight={2}
+        >
+          <text wrapMode="none">
+            {lastUserMsg ? (
+              <span fg={p.textMuted}>
+                {`↳ ${truncate(lastUserMsg.content.replace(/\s+/g, " "), Math.max(24, paneWidth - 36))}`}
+              </span>
+            ) : (
+              <span fg={p.textMuted}>Type / for commands · Ctrl+O models · Ctrl+X sessions</span>
+            )}
+          </text>
+          {paneWidth >= 72 ? (
+            <text wrapMode="none">
+              <span fg={p.borderMuted}>
+                {state.effort ? `effort:${state.effort}` : ""}
+                {state.stderrLogs.length > 0 ? ` · Alt+L logs(${state.stderrLogs.length})` : ""}
+              </span>
+            </text>
           ) : null}
         </box>
       ) : null}

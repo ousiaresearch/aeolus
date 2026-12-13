@@ -36,6 +36,8 @@ export interface AgyTheme {
   name: string;
   description: string;
   source: "elemental" | "studio" | "custom";
+  /** True for archival / light-surface themes */
+  isLight?: boolean;
   /** Periodic table / model badge e.g. "10 Ne", "06 C", "01 H", "18 Ar", "✦ Or", "◈ At" */
   elementBadge: string;
   /** Default Risomorphism-1911 base Eikon ID paired with this theme */
@@ -167,21 +169,34 @@ export function buildSyntaxStyle(
       "markup.heading.1": { fg: RGBA.fromHex(p.primary), bold: true },
       "markup.heading.2": { fg: RGBA.fromHex(p.accent), bold: true },
       "markup.heading.3": { fg: RGBA.fromHex(p.secondary), bold: true },
+      "markup.heading.4": { fg: RGBA.fromHex(p.info), bold: true },
+      "markup.heading.5": { fg: RGBA.fromHex(p.textBright), bold: true },
+      "markup.heading.6": { fg: RGBA.fromHex(p.textMuted), bold: true },
       "markup.strong": { fg: RGBA.fromHex(p.textBright), bold: true },
       "markup.italic": { fg: RGBA.fromHex(p.text), italic: true },
       "markup.strikethrough": { fg: RGBA.fromHex(p.textMuted), strikethrough: true },
       "markup.raw": { fg: RGBA.fromHex(p.syntaxString), bg: RGBA.fromHex(p.bgElement) },
       "markup.raw.inline": { fg: RGBA.fromHex(p.accent), bg: RGBA.fromHex(p.bgElement) },
       "markup.list": { fg: RGBA.fromHex(p.primary), bold: true },
+      "markup.list.checked": { fg: RGBA.fromHex(p.success), bold: true },
+      "markup.list.unchecked": { fg: RGBA.fromHex(p.textMuted) },
       "markup.quote": { fg: RGBA.fromHex(p.textMuted), italic: true },
       "markup.link.label": { fg: RGBA.fromHex(p.info), underline: true },
       "markup.link.url": { fg: RGBA.fromHex(p.secondary), dim: true },
       keyword: { fg: RGBA.fromHex(p.syntaxKeyword), bold: true },
       string: { fg: RGBA.fromHex(p.syntaxString) },
       number: { fg: RGBA.fromHex(p.syntaxNumber) },
+      boolean: { fg: RGBA.fromHex(p.syntaxNumber), bold: true },
+      constant: { fg: RGBA.fromHex(p.syntaxNumber) },
       comment: { fg: RGBA.fromHex(p.syntaxComment), italic: true },
       function: { fg: RGBA.fromHex(p.syntaxFunction) },
+      constructor: { fg: RGBA.fromHex(p.syntaxType), bold: true },
       type: { fg: RGBA.fromHex(p.syntaxType) },
+      module: { fg: RGBA.fromHex(p.secondary) },
+      property: { fg: RGBA.fromHex(p.info) },
+      attribute: { fg: RGBA.fromHex(p.accent) },
+      tag: { fg: RGBA.fromHex(p.primary) },
+      embedded: { fg: RGBA.fromHex(p.text) },
       variable: { fg: RGBA.fromHex(p.text) },
       operator: { fg: RGBA.fromHex(p.accent) },
       punctuation: { fg: RGBA.fromHex(p.textMuted) },

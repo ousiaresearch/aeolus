@@ -7,24 +7,51 @@ interface TopBarProps {
   theme: AgyTheme;
   width: number;
   onSelectTab: (tab: CockpitTab) => void;
+  onOpenModelPicker?: () => void;
+  onCycleMode?: () => void;
 }
 
-export function TopBar({ state, theme, width, onSelectTab }: TopBarProps) {
+export function TopBar({
+  state,
+  theme,
+  width,
+  onSelectTab,
+  onOpenModelPicker,
+  onCycleMode,
+}: TopBarProps) {
   const p = theme.palette;
   const activeModel =
     state.models.find((m) => m.modelId === state.currentModelId)?.name ??
     (state.currentModelId || "connecting...");
-  const showMeta = width >= 112;
-  const compactTabs = width < 88;
+  const showMeta = width >= 96;
+  const showGitAndTitle = width >= 122;
+  const compactTabs = width < 90;
+
+  const isBusy =
+    state.activity === "thinking" ||
+    state.activity === "working" ||
+    state.activity === "tool_use";
+  const ctxPct = Math.min(
+    100,
+    (state.contextUsage.used / Math.max(1, state.contextUsage.size)) * 100,
+  );
+  const ctxWarn =
+    ctxPct >= 80 || state.contextUsage.used >= state.tokenGuard.softContextPinTokens;
+  const ctxCrit =
+    ctxPct >= 92 || state.contextUsage.used >= state.tokenGuard.hardContextPinTokens;
 
   return (
     <box
       flexDirection="row"
       justifyContent="space-between"
       alignItems="center"
-      height={1}
+      height={2}
+      flexShrink={0}
       width="100%"
       backgroundColor={p.bgPanel}
+      border={["bottom"]}
+      borderStyle="single"
+      borderColor={p.borderMuted}
       paddingLeft={1}
       paddingRight={1}
     >
@@ -50,6 +77,22 @@ export function TopBar({ state, theme, width, onSelectTab }: TopBarProps) {
           {COCKPIT_TABS.map((t) => {
             const active = state.activeTab === t.id;
             const label = compactTabs ? `${t.key}:${t.icon}` : `${t.key} ${t.label}`;
+            let badgeDot = "";
+            let badgeColor = p.primary;
+            if (t.id === "chat" && state.pendingPermission) {
+              badgeDot = " ▲";
+              badgeColor = p.warning;
+            } else if (t.id === "chat" && isBusy && !active) {
+              badgeDot = " ●";
+              badgeColor = p.accent;
+            } else if (t.id === "context" && ctxCrit) {
+              badgeDot = " ●";
+              badgeColor = p.error;
+            } else if (t.id === "context" && ctxWarn) {
+              badgeDot = " ●";
+              badgeColor = p.warning;
+            }
+
             return (
               <box
                 key={t.id}
@@ -60,9 +103,11 @@ export function TopBar({ state, theme, width, onSelectTab }: TopBarProps) {
                 onMouseDown={() => onSelectTab(t.id)}
               >
                 <text wrapMode="none">
+                  {active ? <span fg={p.primary}>▸ </span> : null}
                   <span fg={active ? p.primary : p.textMuted}>
                     {active ? <strong>{label}</strong> : label}
                   </span>
+                  {badgeDot ? <span fg={badgeColor}>{badgeDot}</span> : null}
                 </text>
               </box>
             );
@@ -72,22 +117,49 @@ export function TopBar({ state, theme, width, onSelectTab }: TopBarProps) {
 
       {showMeta && (
         <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
-          {state.gitBranch ? (
+          {showGitAndTitle && state.sessionTitle ? (
+            <text wrapMode="none">
+              <span fg={p.textMuted}>{truncate(state.sessionTitle, 18)}</span>
+            </text>
+          ) : null}
+          {showGitAndTitle && state.gitBranch ? (
             <text wrapMode="none">
               <span fg={p.secondary}>{`⎇ ${truncate(state.gitBranch, 12)}`}</span>
             </text>
           ) : null}
-          <text wrapMode="none">
-            <span fg={p.textBright}>{truncate(activeModel, 22)}</span>
-          </text>
+          <box
+            flexShrink={0}
+            onMouseDown={() => {
+              if (onOpenModelPicker) onOpenModelPicker();
+            }}
+          >
+            <text wrapMode="none">
+              <span fg={p.textBright}>{truncate(activeModel, width >= 122 ? 22 : 16)}</span>
+            </text>
+          </box>
           <text wrapMode="none">
             <span fg={p.borderMuted}>│</span>
           </text>
-          <text wrapMode="none">
-            <span fg={state.currentModeId === "auto" ? p.success : p.warning}>
-              {state.currentModeId || "default"}
-            </span>
-          </text>
+          <box
+            flexShrink={0}
+            onMouseDown={() => {
+              if (onCycleMode) onCycleMode();
+            }}
+          >
+            <text wrapMode="none">
+              <span
+                fg={
+                  state.currentModeId === "auto"
+                    ? p.success
+                    : state.currentModeId === "plan"
+                      ? p.info
+                      : p.warning
+                }
+              >
+                {state.currentModeId || "default"}
+              </span>
+            </text>
+          </box>
         </box>
       )}
     </box>

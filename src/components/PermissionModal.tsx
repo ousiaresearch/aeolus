@@ -1,24 +1,82 @@
-import type { SelectOption } from "@opentui/core";
+import type { SelectOption, SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import type { AcpPermissionRequest } from "../acp/types.js";
 import type { AgyTheme } from "../themes/types.js";
-import { truncate } from "../utils/format.js";
+import { ModalFrame } from "../ui/ModalFrame.js";
 
 interface PermissionModalProps {
   request: AcpPermissionRequest;
   theme: AgyTheme;
+  syntaxStyle?: SyntaxStyle | null;
+  terminalWidth?: number;
   onRespond: (optionId: string | null) => void;
 }
 
-export function PermissionModal({ request, theme, onRespond }: PermissionModalProps) {
+function classifyRisk(title?: string, kind?: string): {
+  level: "high" | "medium" | "low";
+  label: string;
+} {
+  const hay = `${title ?? ""} ${kind ?? ""}`.toLowerCase();
+  if (/(exec|command|shell|bash|run_|delete|remove|kill|sudo|rm\b)/.test(hay)) {
+    return { level: "high", label: "EXECUTE" };
+  }
+  if (/(write|edit|patch|create|modify|save|install)/.test(hay)) {
+    return { level: "medium", label: "WRITE" };
+  }
+  return { level: "low", label: "TOOL" };
+}
+
+function formatPermissionPayload(rawInput: unknown): {
+  headline?: string;
+  body: string;
+  filetype: "json" | "bash";
+} {
+  if (!rawInput) return { body: "", filetype: "json" };
+  if (typeof rawInput === "object" && rawInput !== null) {
+    const obj = rawInput as Record<string, unknown>;
+    const cmd = obj.CommandLine ?? obj.command ?? obj.cmd;
+    if (typeof cmd === "string" && cmd.trim()) {
+      const rest = Object.entries(obj).filter(
+        ([k]) => k !== "CommandLine" && k !== "command" && k !== "cmd",
+      );
+      const meta =
+        rest.length > 0
+          ? "\n# " + rest.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join("  ")
+          : "";
+      return {
+        headline: "Command Preview (full, scrollable):",
+        body: `${cmd}${meta}`,
+        filetype: "bash",
+      };
+    }
+    return {
+      body: JSON.stringify(rawInput, null, 2),
+      filetype: "json",
+    };
+  }
+  return { body: String(rawInput), filetype: "bash" };
+}
+
+export function PermissionModal({
+  request,
+  theme,
+  syntaxStyle = null,
+  terminalWidth = 100,
+  onRespond,
+}: PermissionModalProps) {
   const p = theme.palette;
 
-  const opts = request.options.length > 0
-    ? request.options
-    : [
-        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-        { optionId: "reject_once", name: "Deny", kind: "reject_once" },
-      ];
+  const opts =
+    request.options.length > 0
+      ? request.options
+      : [
+          { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+          { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+        ];
+
+  const hasAlways = opts.some(
+    (o) => o.kind === "allow_always" || o.optionId.includes("always"),
+  );
 
   useKeyboard((key) => {
     if (key.name === "escape") {
@@ -31,13 +89,18 @@ export function PermissionModal({ request, theme, onRespond }: PermissionModalPr
       return;
     }
     if (key.name === "y") {
-      const allow = opts.find((o) => o.kind?.includes("allow") || o.optionId.includes("allow")) ?? opts[0];
+      const allow =
+        opts.find((o) => o.kind?.includes("allow") || o.optionId.includes("allow")) ?? opts[0];
       if (allow) onRespond(allow.optionId);
     } else if (key.name === "a") {
-      const always = opts.find((o) => o.kind === "allow_always" || o.optionId.includes("always"));
+      const always = opts.find(
+        (o) => o.kind === "allow_always" || o.optionId.includes("always"),
+      );
       if (always) onRespond(always.optionId);
     } else if (key.name === "n") {
-      const deny = opts.find((o) => o.kind?.includes("reject") || o.optionId.includes("reject"));
+      const deny = opts.find(
+        (o) => o.kind?.includes("reject") || o.optionId.includes("reject"),
+      );
       onRespond(deny ? deny.optionId : null);
     }
   });
@@ -48,33 +111,22 @@ export function PermissionModal({ request, theme, onRespond }: PermissionModalPr
     value: o.optionId,
   }));
 
-  const rawArgs = request.toolCall.rawInput
-    ? truncate(JSON.stringify(request.toolCall.rawInput, null, 2), 360)
-    : "";
+  const risk = classifyRisk(request.toolCall.title, request.toolCall.kind);
+  const borderColor =
+    risk.level === "high" ? p.error : risk.level === "medium" ? p.warning : p.info;
+  const payload = formatPermissionPayload(request.toolCall.rawInput);
+  const modalW = Math.min(76, Math.max(50, terminalWidth - 8));
 
   return (
-    <box
-      position="absolute"
-      top={0}
-      left={0}
-      width="100%"
-      height="100%"
-      alignItems="center"
-      justifyContent="center"
+    <ModalFrame
+      theme={theme}
+      width={modalW}
+      borderStyle="double"
+      borderColor={borderColor}
+      title=" ▲ TOOL PERMISSION REQUIRED "
+      bottomTitle={` ${risk.label} · 1-${opts.length} pick · y allow${hasAlways ? " · a always" : ""} · n/Esc deny `}
     >
-      <box
-        flexDirection="column"
-        width={68}
-        maxWidth="92%"
-        backgroundColor={p.bgElevated}
-        border
-        borderStyle="double"
-        borderColor={p.warning}
-        padding={1}
-        gap={1}
-        title=" ▲ TOOL PERMISSION REQUIRED "
-        titleColor={p.warning}
-      >
+      <box flexDirection="row" justifyContent="space-between" width="100%">
         <text>
           <span fg={p.textBright}>
             <strong>{request.toolCall.title || request.toolCall.kind || "Agent Tool Call"}</strong>
@@ -83,50 +135,84 @@ export function PermissionModal({ request, theme, onRespond }: PermissionModalPr
             <span fg={p.accent}>{` [${request.toolCall.kind}]`}</span>
           ) : null}
         </text>
-
-        {rawArgs ? (
-          <box
-            backgroundColor={p.bg}
-            border
-            borderStyle="single"
-            borderColor={p.borderMuted}
-            paddingLeft={1}
-            paddingRight={1}
-            maxHeight={8}
-          >
-            <text>
-              <span fg={p.text}>{rawArgs}</span>
-            </text>
-          </box>
-        ) : null}
-
-        <box height={Math.min(10, selectOptions.length * 2 + 2)} backgroundColor={p.bgPanel}>
-          <select
-            flexGrow={1}
-            focused
-            options={selectOptions}
-            showDescription
-            backgroundColor={p.bgPanel}
-            textColor={p.text}
-            selectedBackgroundColor={p.bgElement}
-            selectedTextColor={p.primary}
-            descriptionColor={p.textMuted}
-            selectedDescriptionColor={p.accent}
-            onSelect={(_, opt) => {
-              onRespond(opt?.value ? String(opt.value) : null);
-            }}
-          />
-        </box>
-
-        <text>
-          <span fg={p.primary}>1-4</span>
-          <span fg={p.textMuted}> Quick pick  ·  </span>
-          <span fg={p.success}>y</span>
-          <span fg={p.textMuted}> Allow  ·  </span>
-          <span fg={p.error}>n / Esc</span>
-          <span fg={p.textMuted}> Deny</span>
+        <text wrapMode="none">
+          <span fg={borderColor}>
+            <strong>{`[${risk.label}]`}</strong>
+          </span>
         </text>
       </box>
-    </box>
+
+      {/* Full, scrollable payload — never silently truncates risky tail args */}
+      {payload.body ? (
+        <box
+          flexDirection="column"
+          backgroundColor={p.bg}
+          border
+          borderStyle="single"
+          borderColor={p.borderMuted}
+          paddingLeft={1}
+          paddingRight={1}
+          maxHeight={11}
+          title={payload.headline ? ` ${payload.headline} ` : " Arguments (scrollable) "}
+          titleColor={p.textMuted}
+        >
+          <scrollbox maxHeight={9} backgroundColor={p.bg}>
+            {payload.body.split("\n").map((line, i) => {
+              const isComment = line.trimStart().startsWith("#");
+              const color = isComment
+                ? p.syntaxComment
+                : payload.filetype === "bash"
+                  ? p.textBright
+                  : p.text;
+              return (
+                <text key={i}>
+                  <span fg={color}>{line}</span>
+                </text>
+              );
+            })}
+          </scrollbox>
+        </box>
+      ) : null}
+
+      <box
+        height={Math.min(10, selectOptions.length * 2 + 2)}
+        flexShrink={0}
+        backgroundColor={p.bgPanel}
+      >
+        <select
+          flexGrow={1}
+          focused
+          options={selectOptions}
+          showDescription
+          wrapSelection
+          backgroundColor={p.bgPanel}
+          textColor={p.text}
+          selectedBackgroundColor={p.bgElement}
+          selectedTextColor={p.primary}
+          descriptionColor={p.textMuted}
+          selectedDescriptionColor={p.accent}
+          onSelect={(_, opt) => {
+            onRespond(opt?.value ? String(opt.value) : null);
+          }}
+        />
+      </box>
+
+      <text wrapMode="none">
+        <span fg={p.primary}>{`1-${opts.length}`}</span>
+        <span fg={p.textMuted}> Quick pick  ·  </span>
+        <span fg={p.success}>y</span>
+        <span fg={p.textMuted}> Allow</span>
+        {hasAlways ? (
+          <span fg={p.textMuted}>
+            {"  ·  "}
+            <span fg={p.warning}>a</span>
+            {" Allow always"}
+          </span>
+        ) : null}
+        <span fg={p.textMuted}>{"  ·  "}</span>
+        <span fg={p.error}>n / Esc</span>
+        <span fg={p.textMuted}> Deny</span>
+      </text>
+    </ModalFrame>
   );
 }

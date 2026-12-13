@@ -1,0 +1,83 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { AGY_TUI_DIR } from "./discovery.js";
+
+export interface TokenGuardConfig {
+  enabled: boolean;
+  maxUnboundedReadLines: number;
+  maxExplicitReadSpan: number;
+  smallFileLineThreshold: number;
+  smallFileByteThreshold: number;
+  softContextPinTokens: number;
+  hardContextPinTokens: number;
+  coldCacheIdleSeconds: number;
+  coldCacheCompactMinTokens: number;
+  injectModelNudgeOnHardPin: boolean;
+}
+
+export const TOKEN_GUARD_CONFIG_PATH = join(AGY_TUI_DIR, "token-guard.json");
+
+export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
+  enabled: true,
+  maxUnboundedReadLines: 220,
+  maxExplicitReadSpan: 400,
+  smallFileLineThreshold: 260,
+  smallFileByteThreshold: 16384,
+  softContextPinTokens: 160000,
+  hardContextPinTokens: 240000,
+  coldCacheIdleSeconds: 270,
+  coldCacheCompactMinTokens: 100000,
+  injectModelNudgeOnHardPin: true,
+};
+
+export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): TokenGuardConfig {
+  try {
+    if (!existsSync(configPath)) return { ...DEFAULT_TOKEN_GUARD_CONFIG };
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<TokenGuardConfig>;
+    return {
+      ...DEFAULT_TOKEN_GUARD_CONFIG,
+      ...parsed,
+    };
+  } catch {
+    return { ...DEFAULT_TOKEN_GUARD_CONFIG };
+  }
+}
+
+export function saveTokenGuardConfig(
+  patch: Partial<TokenGuardConfig>,
+  configPath = TOKEN_GUARD_CONFIG_PATH,
+): TokenGuardConfig {
+  const next = { ...loadTokenGuardConfig(configPath), ...patch };
+  try {
+    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    const tmp = `${configPath}.tmp.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+    renameSync(tmp, configPath);
+  } catch {
+    // non-fatal if read-only
+  }
+  return next;
+}
+
+/**
+ * Update the soft/hard context pin thresholds (in thousands of tokens).
+ * Setting softK (e.g. 160) defaults hardK to Math.round(softK * 1.5) unless specified.
+ */
+export function updateContextPin(
+  softK: number,
+  hardK?: number,
+  configPath = TOKEN_GUARD_CONFIG_PATH,
+): TokenGuardConfig {
+  const clampedSoft = Math.max(40, Math.min(900, Math.round(softK)));
+  const clampedHard = Math.max(
+    clampedSoft + 20,
+    Math.min(1000, Math.round(hardK ?? clampedSoft * 1.5)),
+  );
+  return saveTokenGuardConfig(
+    {
+      softContextPinTokens: clampedSoft * 1000,
+      hardContextPinTokens: clampedHard * 1000,
+    },
+    configPath,
+  );
+}
