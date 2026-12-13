@@ -61,6 +61,23 @@
 
 ---
 
+## Phase 0.75 — Reliable Copy/Paste, Secret Redaction & Mobile/Remote Control Suite
+
+- **Bulletproof Copy + Paste & Secret Redaction (`src/utils/clipboard.ts`, `src/store/redact.ts`):**
+  - Dual-transport clipboard write (`pbcopy` / `wl-copy` / `xclip` + OSC 52) on drag-release, `Cmd+C`, `Ctrl+Shift+C`, and smart `Ctrl+C` (copies active selection instead of quitting!).
+  - Full bracketed-paste (`usePaste`) + native `pbpaste` (`Cmd+V`, `Ctrl+V`) handling up to 32K chars with clean newline spacing and zero double-paste.
+  - `/copy [last|code|all|raw]` (secret-redacted by default) and `/mouse` toggle for native OS terminal selection.
+- **Telegram Bot Gateway (`agy-tui gateway` — `src/remote/telegram.ts`):**
+  - Reverse-engineered from Hermes's `gateway/platforms/telegram.py` + `approval_actor.py` + `authz_mixin.py`, 100% first-party over `agy acp`.
+  - Long polling (works behind NAT/iPhone cellular with zero port forwarding), strict fail-closed user ID allowlist, 4096-char smart chunking, throttled edit-in-place streaming, interactive inline **Approve / Always / Deny** tool permission buttons, and `/status`, `/quota`, `/model`, `/pivot`, `/sessions`, `/resume`, `/new`, `/stop`, `/pause`.
+- **Mobile Web Companion PWA (`agy-tui remote` — `src/remote/webServer.ts`, `src/remote/qr.ts`):**
+  - Zero-dependency Bun HTTP+WebSocket iPhone-first PWA (Add to Home Screen, native iOS copy/paste, dark editorial theme, live streaming chat, inline tool diffs & permission cards, model/quota/sessions switcher).
+  - Binds to `127.0.0.1` or Tailscale/LAN IP with cryptographic bearer token + terminal QR code.
+- **Native `agy remote-control` Integration (`src/remote/nativeRc.ts`, `/remote` overlay, `agy-tui setup remote`):**
+  - Unified `/remote` Cockpit Drawer inspecting & controlling native `agy remote-control start|status|stop`, Telegram Gateway, and Mobile Web PWA from one screen.
+
+---
+
 ## Phase 1+ — Identity, Doctor & Quick Hermes Harness Wins
 
 - **`src/store/memory.ts`:** `~/.gemini/agy-tui/{SOUL.md,USER.md,MEMORY.md}` with strict byte/token budget injected via ACP `systemPromptAppend`; `/remember`, `/soul`, `/handoff`, `/distill` (headless `agy -p --model "Gemini 4 Hydrogen" --json-schema`).

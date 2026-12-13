@@ -145,11 +145,11 @@ describe("Interactive Slash-Command Menu rendering", () => {
     expect(narrowedFrame).toContain("/compact");
     expect(narrowedFrame).not.toContain("/quit");
 
-    // Press Down to highlight second match, then Escape to hide menu
+    // Press Down to highlight second match (/copy), then Escape to hide menu
     setup.mockInput.pressArrow("down");
     await setup.renderOnce();
     const downFrame = setup.captureCharFrame();
-    expect(downFrame).toContain("▸ /compact");
+    expect(downFrame).toContain("▸ /copy");
 
     setup.mockInput.pressEscape();
     await new Promise((r) => setTimeout(r, 60));

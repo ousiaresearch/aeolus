@@ -751,6 +751,7 @@ export function ChatView({
         </text>
         <input
           flexGrow={1}
+          maxLength={32000}
           value={draft}
           focused={inputFocused}
           placeholder={

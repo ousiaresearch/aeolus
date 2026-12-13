@@ -135,6 +135,18 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     source: "cockpit",
   },
   {
+    cmd: "/copy",
+    usage: "[last|code|all|raw]",
+    desc: "Copy last response, fenced code block, or transcript to clipboard (pbcopy + OSC 52)",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/mouse",
+    desc: "Toggle TUI mouse capture ON/off (turn off for native OS terminal drag-select)",
+    source: "cockpit",
+  },
+  {
     cmd: "/help",
     desc: "Open the Command Palette (Ctrl+K)",
     source: "cockpit",

@@ -1,6 +1,7 @@
 import type { ScrollBoxRenderable, SyntaxStyle } from "@opentui/core";
 import {
   useKeyboard,
+  usePaste,
   useRenderer,
   useSelectionHandler,
   useTerminalDimensions,
@@ -55,9 +56,16 @@ import {
   type SlashCommandEntry,
 } from "./store/slashCommands.js";
 import { loadTokenGuardConfig, updateContextPin } from "./store/tokenGuardConfig.js";
+import { redactSecrets } from "./store/redact.js";
 import { getAllThemes, invalidateThemeCache, resolveTheme } from "./themes/builtins.js";
 import { buildSyntaxStyle } from "./themes/types.js";
 import { ToastHost, type ToastLevel } from "./ui/ToastHost.js";
+import {
+  copyTextToClipboard,
+  extractLastCodeBlock,
+  normalizePastedTextForInput,
+  readTextFromClipboard,
+} from "./utils/clipboard.js";
 import { fmtTokens, playChime } from "./utils/format.js";
 
 export interface AppProps {
@@ -208,18 +216,109 @@ export function App({
     }
   }, [theme.elementBadge, state.sessionTitle, state.activity, cwd, renderer, isOffline]);
 
-  // Mouse drag text selection -> OSC 52 clipboard auto-copy
+  // Mouse drag text selection -> native pbcopy + OSC 52 clipboard auto-copy (fires on drag release)
+  const lastCopiedSelectionRef = useRef<string>("");
   useSelectionHandler((selection) => {
     if (isOffline) return;
+    if (selection.isDragging) return;
     const selected = selection.getSelectedText().trim();
-    if (!selected) return;
-    try {
-      if (renderer.copyToClipboardOSC52(selected)) {
-        showToast(`Copied ${selected.length} chars to clipboard`, "success");
-      }
-    } catch {
-      // ignore
+    if (!selected || selected === lastCopiedSelectionRef.current) return;
+    const res = copyTextToClipboard(selected, renderer);
+    if (res.ok) {
+      lastCopiedSelectionRef.current = selected;
+      showToast(`Copied ${selected.length} chars to clipboard`, "success");
     }
+  });
+
+  const copyPayload = useCallback(
+    (raw: string, label: string, redact = true) => {
+      const payload = redact ? redactSecrets(raw) : raw;
+      if (!payload.trim()) {
+        showToast(`Nothing to copy for ${label}`, "info");
+        return false;
+      }
+      const res = copyTextToClipboard(payload, renderer);
+      if (res.ok) {
+        showToast(`Copied ${label} (${payload.length} chars)`, "success");
+        return true;
+      }
+      showToast("Clipboard unavailable in this environment", "warning");
+      return false;
+    },
+    [renderer, showToast],
+  );
+
+  const handleCopyCommand = useCallback(
+    (modeArg: string) => {
+      const mode = modeArg.trim().toLowerCase() || "last";
+      const assistantMsgs = state.messages.filter((m) => m.role === "assistant" && m.content.trim());
+      const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+
+      if (mode === "all" || mode === "transcript") {
+        const transcript = state.messages
+          .map((m) => `## ${m.role.toUpperCase()}\n${m.content}`)
+          .join("\n\n");
+        copyPayload(transcript, "transcript", true);
+        return;
+      }
+
+      if (mode === "code") {
+        if (!lastAssistant) {
+          showToast("No assistant response yet to copy code from", "info");
+          return;
+        }
+        const block = extractLastCodeBlock(lastAssistant.content);
+        if (!block) {
+          showToast("No fenced code block found in last response", "info");
+          return;
+        }
+        copyPayload(block, "last code block", true);
+        return;
+      }
+
+      if (mode === "raw") {
+        if (!lastAssistant) {
+          showToast("No assistant response yet to copy", "info");
+          return;
+        }
+        copyPayload(lastAssistant.content, "last response (raw)", false);
+        return;
+      }
+
+      if (!lastAssistant) {
+        showToast("No assistant response yet to copy", "info");
+        return;
+      }
+      copyPayload(lastAssistant.content, "last response", true);
+    },
+    [copyPayload, showToast, state.messages],
+  );
+
+  const pasteRawIntoDraft = useCallback(
+    (raw: string) => {
+      const cleaned = normalizePastedTextForInput(raw, 32000);
+      if (!cleaned) return;
+      const lineCount = raw.split(/\r\n?|\n/).length;
+      setDraft((prev) => (prev ? `${prev}${cleaned}` : cleaned));
+      setSlashSelectedIdx(0);
+      setSlashDismissed(false);
+      if (lineCount > 1 || cleaned.length >= 120) {
+        showToast(
+          `Pasted ${cleaned.length} chars${lineCount > 1 ? ` (${lineCount} lines)` : ""}`,
+          "info",
+        );
+      }
+    },
+    [showToast],
+  );
+
+  // Bracketed paste handler (handles Cmd+V / terminal paste even if focus drifted off <input>)
+  usePaste((event) => {
+    if (isModalLayer(focusLayer)) return;
+    if (state.activeTab !== "chat") return;
+    event.preventDefault();
+    const text = new TextDecoder().decode(event.bytes);
+    pasteRawIntoDraft(text);
   });
 
   // Load active Risomorphism-1911 .eikon asset (pinned override or auto-matched to active element & preset)
@@ -677,6 +776,25 @@ export function App({
           dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
           return;
         }
+        if (lower === "/copy") {
+          handleCopyCommand(arg);
+          return;
+        }
+        if (lower === "/mouse") {
+          try {
+            const next = !renderer.useMouse;
+            renderer.useMouse = next;
+            showToast(
+              next
+                ? "TUI mouse mode ON (clickable panels & auto-copy drag)"
+                : "TUI mouse mode OFF — native OS terminal highlight & Cmd+C active",
+              "info",
+            );
+          } catch {
+            showToast("Could not toggle mouse mode in this terminal", "warning");
+          }
+          return;
+        }
         if (lower === "/setup") {
           const tokens = arg
             .split(/\s+/)
@@ -952,6 +1070,23 @@ export function App({
       } else if (actionId === "cmd:compact") {
         dispatch({ type: "SET_TAB", tab: "chat" });
         void handleSubmitPrompt("/compact");
+      } else if (actionId === "cmd:copy") {
+        handleCopyCommand("last");
+      } else if (actionId === "cmd:copy_code") {
+        handleCopyCommand("code");
+      } else if (actionId === "toggle:mouse") {
+        try {
+          const next = !renderer.useMouse;
+          renderer.useMouse = next;
+          showToast(
+            next
+              ? "TUI mouse mode ON (clickable panels & auto-copy drag)"
+              : "TUI mouse mode OFF — native OS terminal selection active",
+            "info",
+          );
+        } catch {
+          showToast("Could not toggle mouse mode", "warning");
+        }
       } else if (actionId.startsWith("tab:")) {
         const tab = actionId.slice(4) as CockpitTab;
         if (tab === "sessions") void refreshSessions();
@@ -1000,7 +1135,29 @@ export function App({
 
   // Centralized Focus-Layer Keyboard Router (eliminates modal shortcut leakage!)
   useKeyboard((key) => {
+    // Explicit Copy: Cmd+C or Ctrl+Shift+C copies active selection (or last assistant response)
+    if (
+      (key.super && key.name === "c") ||
+      (key.ctrl && key.shift && key.name === "c")
+    ) {
+      const sel = renderer.getSelection()?.getSelectedText().trim() ?? "";
+      if (sel) {
+        copyPayload(sel, "selection", false);
+        renderer.clearSelection();
+      } else {
+        handleCopyCommand("last");
+      }
+      return;
+    }
+
     if (key.ctrl && key.name === "c") {
+      // Smart Ctrl+C: copy active selection instead of quitting!
+      const sel = renderer.getSelection()?.getSelectedText().trim() ?? "";
+      if (sel) {
+        copyPayload(sel, "selection", false);
+        renderer.clearSelection();
+        return;
+      }
       if (
         state.activity === "thinking" ||
         state.activity === "working" ||
@@ -1010,6 +1167,21 @@ export function App({
         return;
       }
       handleExit();
+      return;
+    }
+
+    // Explicit Paste into Chat composer: Cmd+V, Ctrl+V, or Ctrl+Shift+V (via native pbpaste)
+    if (
+      !isModalLayer(focusLayer) &&
+      state.activeTab === "chat" &&
+      ((key.super && key.name === "v") || (key.ctrl && key.name === "v"))
+    ) {
+      const clip = readTextFromClipboard();
+      if (clip.ok && clip.text) {
+        pasteRawIntoDraft(clip.text);
+      } else {
+        showToast("Clipboard is empty or unreadable", "info");
+      }
       return;
     }
 
@@ -1383,16 +1555,7 @@ export function App({
           terminalWidth={width}
           onCopyLogs={() => {
             const payload = state.stderrLogs.join("\n");
-            if (!payload) {
-              showToast("No stderr logs to copy", "info");
-              return;
-            }
-            try {
-              renderer.copyToClipboardOSC52(payload);
-              showToast(`Copied ${state.stderrLogs.length} log lines`, "success");
-            } catch {
-              showToast("Clipboard copy unsupported in this terminal", "warning");
-            }
+            copyPayload(payload, `${state.stderrLogs.length} log lines`, true);
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
