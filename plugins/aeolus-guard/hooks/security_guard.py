@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse security guardrail hook for agy-token-guard.
+"""PreToolUse security guardrail hook for aeolus-guard.
 
 Enforces:
 1. Credential-path guard (blocks reading/writing sensitive credential stores).

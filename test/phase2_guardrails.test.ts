@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const PLUGIN_DIR = join(REPO_ROOT, "plugins", "agy-token-guard");
+const PLUGIN_DIR = join(REPO_ROOT, "plugins", "aeolus-guard");
 const SECURITY_GUARD = join(PLUGIN_DIR, "hooks", "security_guard.py");
 const POST_TOOL_GUARD = join(PLUGIN_DIR, "hooks", "post_tool_guard.py");
 const VERIFY_STOP_GUARD = join(PLUGIN_DIR, "hooks", "verify_stop_guard.py");
@@ -27,8 +27,8 @@ function runHook(
     env: {
       ...process.env,
       HOME: tempDir,
-      AGY_TOKEN_GUARD_CONFIG: configPath,
-      AGY_VERIFY_LEDGER_PATH: ledgerPath,
+      AEOLUS_GUARD_CONFIG: configPath,
+      AEOLUS_VERIFY_LEDGER_PATH: ledgerPath,
       ...envExtra,
     },
   });

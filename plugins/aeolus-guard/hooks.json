@@ -1,5 +1,5 @@
 {
-  "agy-token-guard": {
+  "aeolus-guard": {
     "enabled": true,
     "PreToolUse": [
       {

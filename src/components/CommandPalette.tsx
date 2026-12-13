@@ -52,7 +52,7 @@ export function CommandPalette({
     return [
       { id: "overlay:models", category: "Quick", label: "◈ Quick Model Picker", description: "Switch model across Gemini & Claude/GPT pools (Ctrl+O)" },
       { id: "overlay:sessions", category: "Quick", label: "☰ Quick Session Switcher", description: "Jump, fork, or start a new session (Ctrl+X)" },
-      { id: "overlay:setup", category: "Quick", label: "✦ Interactive Setup Wizard (/setup)", description: "Calibrate auth, agy-token-guard, theme, effort, identity & MCP" },
+      { id: "overlay:setup", category: "Quick", label: "✦ Interactive Setup Wizard (/setup)", description: "Calibrate auth, aeolus-guard, theme, effort, identity & MCP" },
       { id: "overlay:remote", category: "Quick", label: "⇄ Mobile & Remote Control Hub (/remote)", description: "Manage Telegram Gateway, iPhone Web PWA, native agy remote-control & ESTOP" },
       { id: "overlay:doctor", category: "Quick", label: "✚ Cockpit Doctor (/doctor)", description: "Audit CLI, quota pools, hook SHA-256 drift, MCP security & configs" },
       { id: "overlay:search", category: "Phase 3+", label: "⌕ Unified FTS5 Search (/search)", description: "Full-text search across agy, hermes, claude & codex sessions" },
@@ -95,7 +95,7 @@ export function CommandPalette({
         label: `[${t.elementBadge}] ${t.name}${t.id === theme.id ? " ●" : ""}`,
         description: t.description,
       })),
-      { id: "cmd:quit", category: "Exit", label: "✖ Quit agy-tui", description: "Cleanly close agy acp and exit" },
+      { id: "cmd:quit", category: "Exit", label: "✖ Quit aeolus", description: "Cleanly close agy acp and exit" },
     ];
   }, [state, theme.id]);
 

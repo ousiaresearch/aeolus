@@ -32,18 +32,18 @@ function printHelp() {
     .map((t) => t.id)
     .join(", ");
   const sections = SETUP_SECTIONS.join(" | ");
-  console.log(`agy-tui — Antigravity Elemental OpenTUI Cockpit (agy acp + Risomorphism-1911)
+  console.log(`aeolus — Keeper of the Elemental Winds · First-Party Antigravity Harness (agy acp + OpenTUI)
 
 Usage:
-  agy-tui [options]
-  agy-tui setup [section] [setup-options]
-  agy-tui daemon [install|start|stop|restart|status|logs|uninstall]
-  agy-tui remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
-  agy-tui gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
-  agy-tui search <query>                 Full-text FTS5 search across agy/hermes/claude/codex sessions
-  agy-tui insights                       Print pool, cache-hit, tool & workspace telemetry summary
-  agy-tui schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
-  agy-tui kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
+  aeolus [options]
+  aeolus setup [section] [setup-options]
+  aeolus daemon [install|start|stop|restart|status|logs|uninstall]
+  aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
+  aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
+  aeolus search <query>                 Full-text FTS5 search across agy/hermes/claude/codex sessions
+  aeolus insights                       Print pool, cache-hit, tool & workspace telemetry summary
+  aeolus schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
+  aeolus kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
 
 Options:
   --cwd <path>                Working directory for the session (default: current dir)
@@ -67,7 +67,7 @@ Options:
   -h, --help                  Show this help
 
 Setup Subcommand:
-  agy-tui setup [${sections}]
+  aeolus setup [${sections}]
   --express             Fast ~10s setup (auth, token-guard, elemental theme)
   --full                Full 6-section guided onboarding
   --quick               Configure missing/uncalibrated fields only
@@ -76,11 +76,11 @@ Setup Subcommand:
   --non-interactive     Print plain-text readiness report & exit (auto in non-TTY/CI)
 
 Mobile & Remote Control (Cellular 5G/LTE + Background Daemon):
-  agy-tui daemon install      Install & start macOS launchd background hub (PWA + Cellular HTTPS + Telegram)
-  agy-tui daemon status|logs|restart|stop|uninstall
-  agy-tui remote              Run iPhone Mobile Web Companion PWA + cellular HTTPS tunnel + QR code
-  agy-tui remote --telegram   Run Mobile Web PWA + Telegram Gateway together on one agy acp session
-  agy-tui gateway             Run Telegram Bot Gateway (non-blocking polling, inline Approve/Deny)
+  aeolus daemon install       Install & start background hub (macOS launchd / Linux systemd --user)
+  aeolus daemon status|logs|restart|stop|uninstall
+  aeolus remote              Run iPhone Mobile Web Companion PWA + cellular HTTPS tunnel + QR code
+  aeolus remote --telegram   Run Mobile Web PWA + Telegram Gateway together on one agy acp session
+  aeolus gateway             Run Telegram Bot Gateway (non-blocking polling, inline Approve/Deny)
   --tunnel <mode>             Cellular HTTPS tunnel: auto | cloudflared-named | cloudflared | tailscale | none
   --tunnel-name <name>        Named Cloudflare Tunnel name/UUID (persistent HTTPS URL)
   --tunnel-url <https://...>  Public HTTPS base URL mapped to your named Cloudflare Tunnel
@@ -279,7 +279,7 @@ async function main() {
       }
       if (due.length === 0) console.log("No schedules due right now.");
     } else {
-      console.log('Usage: agy-tui schedule [list | add "<cron>" <prompt> | run <id> | tick | rm <id>]');
+      console.log('Usage: aeolus schedule [list | add "<cron>" <prompt> | run <id> | tick | rm <id>]');
     }
     return;
   }
@@ -307,7 +307,7 @@ async function main() {
       } else if (action === "rm" && opts.subArgs[1]) {
         console.log(store.deleteTask(opts.subArgs[1]) ? "Deleted." : "Task not found.");
       } else {
-        console.log("Usage: agy-tui kanban [list|ready|add <title>|dep <id> <depId>|move <id> <status>|rm <id>]");
+        console.log("Usage: aeolus kanban [list|ready|add <title>|dep <id> <depId>|move <id> <status>|rm <id>]");
       }
     } finally {
       store.close();
@@ -318,7 +318,7 @@ async function main() {
   const explicitSetupCommand = opts.command === "setup";
   const autoFirstRun = opts.command === "run" && needsFirstRunSetup();
 
-  // Clean non-interactive mode for `agy-tui setup --non-interactive` or piped/CI shells
+  // Clean non-interactive mode for `aeolus setup --non-interactive` or piped/CI shells
   if (explicitSetupCommand && isNonInteractiveSetup(opts.setup)) {
     const report = await runSetupPreflight({ cwd: opts.cwd });
     const formatted = formatNonInteractiveSetupReport(report);
@@ -353,6 +353,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error("Fatal agy-tui error:", err);
+  console.error("Fatal aeolus error:", err);
   process.exit(1);
 });

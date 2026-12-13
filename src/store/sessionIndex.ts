@@ -3,11 +3,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import type { ChatMessage } from "./appStore.js";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 import { classifyModelPool } from "./quota.js";
 import { redactSecrets, redactSecretsWithCount } from "./redact.js";
 
-export const SESSION_INDEX_DB_PATH = join(AGY_TUI_DIR, "search.db");
+export const SESSION_INDEX_DB_PATH = join(AEOLUS_DIR, "search.db");
 
 export type TranscriptSource = "agy" | "hermes" | "claude" | "codex";
 
@@ -781,7 +781,7 @@ function escapeHtml(raw: string): string {
 export function exportSessionTranscript(opts: ExportSessionOptions): ExportSessionResult {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
   const ext = opts.format === "md" ? "md" : opts.format === "json" ? "json" : "html";
-  const defaultDir = join(AGY_TUI_DIR, "exports");
+  const defaultDir = join(AEOLUS_DIR, "exports");
   const outPath = opts.outPath
     ? resolve(opts.cwd, opts.outPath)
     : join(defaultDir, `session-${opts.sessionId.slice(0, 12)}-${stamp}.${ext}`);
@@ -873,7 +873,7 @@ export function exportSessionTranscript(opts: ExportSessionOptions): ExportSessi
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>${escapeHtml(safeTitle)} — agy-tui export</title>
+<title>${escapeHtml(safeTitle)} — aeolus export</title>
 <style>
   body { background:#0d1017; color:#e6edf3; font:14px/1.55 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif; margin:0; padding:24px; }
   main { max-width:900px; margin:0 auto; }

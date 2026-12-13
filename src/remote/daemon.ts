@@ -8,7 +8,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AGY_TUI_DIR } from "../store/discovery.js";
+import { AEOLUS_DIR } from "../store/discovery.js";
 import {
   clearRemoteDaemonState,
   isProcessAlive,
@@ -22,12 +22,20 @@ import {
 } from "./remoteConfig.js";
 import { resolveExecutable, type TunnelMode } from "./tunnel.js";
 
-export const LAUNCHD_LABEL = "com.agy-tui.remote";
+export const LAUNCHD_LABEL = "com.aeolus.remote";
 export const LAUNCHD_PLIST_PATH = join(
   homedir(),
   "Library",
   "LaunchAgents",
   `${LAUNCHD_LABEL}.plist`,
+);
+export const SYSTEMD_SERVICE_NAME = "aeolus-remote.service";
+export const SYSTEMD_UNIT_PATH = join(
+  homedir(),
+  ".config",
+  "systemd",
+  "user",
+  SYSTEMD_SERVICE_NAME,
 );
 export const REMOTE_STDOUT_LOG = join(REMOTE_LOGS_DIR, "remote.log");
 export const REMOTE_STDERR_LOG = join(REMOTE_LOGS_DIR, "remote.err.log");
@@ -158,6 +166,76 @@ ${argsXml}
 `;
 }
 
+function systemdQuote(arg: string): string {
+  if (/^[a-zA-Z0-9_./:@=-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Generates a Linux `systemd --user` service unit (`~/.config/systemd/user/aeolus-remote.service`)
+ * for 24/7 VPS hosting (Ubuntu/Debian/etc.) surviving SSH disconnects and reboots with linger enabled.
+ */
+export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
+  const home = opts.homeDir ?? homedir();
+  const stdoutLog = opts.stdoutLog ?? REMOTE_STDOUT_LOG;
+  const stderrLog = opts.stderrLog ?? REMOTE_STDERR_LOG;
+
+  const args: string[] = [
+    opts.bunBin,
+    "run",
+    opts.entryScript,
+    opts.withWeb ? "remote" : "gateway",
+    "--daemon-child",
+    "--no-qr",
+    "--cwd",
+    opts.cwd,
+    "--port",
+    String(opts.port),
+    "--host",
+    opts.host,
+    "--tunnel",
+    opts.tunnelMode,
+  ];
+  if (opts.withWeb && opts.withTelegram) args.push("--telegram");
+
+  const pathParts = Array.from(
+    new Set([
+      join(home, ".local", "bin"),
+      join(home, ".bun", "bin"),
+      "/usr/local/bin",
+      "/usr/bin",
+      "/bin",
+      "/usr/sbin",
+      "/sbin",
+      ...(opts.extraPathDirs ?? []),
+    ]),
+  ).join(":");
+
+  const execStart = args.map(systemdQuote).join(" ");
+
+  return `[Unit]
+Description=Aeolus Remote Hub (First-Party Antigravity PWA + Tunnel + Telegram)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${opts.cwd}
+Environment="HOME=${home}"
+Environment="PATH=${pathParts}"
+ExecStart=${execStart}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=60
+LimitNOFILE=4096
+StandardOutput=append:${stdoutLog}
+StandardError=append:${stderrLog}
+
+[Install]
+WantedBy=default.target
+`;
+}
+
 // ── Single-Instance PID Lockfile (prevents Telegram 409 getUpdates conflicts!) ──
 
 export function acquireDaemonPidLock(
@@ -213,29 +291,38 @@ function getLaunchdDomain(): string {
 export async function getDaemonStatus(
   opts?: {
     plistPath?: string;
+    systemdUnitPath?: string;
     statePath?: string;
     label?: string;
+    platform?: NodeJS.Platform;
     runCommand?: CommandRunner;
   },
 ): Promise<DaemonStatusReport> {
-  const plistPath = opts?.plistPath ?? LAUNCHD_PLIST_PATH;
+  const platform = opts?.platform ?? process.platform;
+  const servicePath =
+    platform === "linux"
+      ? (opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts?.plistPath ?? LAUNCHD_PLIST_PATH);
   const statePath = opts?.statePath ?? REMOTE_DAEMON_STATE_PATH;
-  const label = opts?.label ?? LAUNCHD_LABEL;
+  const label = opts?.label ?? (platform === "linux" ? SYSTEMD_SERVICE_NAME : LAUNCHD_LABEL);
   const run = opts?.runCommand ?? defaultCommandRunner;
 
-  const plistInstalled = existsSync(plistPath);
+  const plistInstalled = existsSync(servicePath);
   const state = readRemoteDaemonState(statePath);
 
   let launchdLoaded = false;
-  if (process.platform === "darwin") {
+  if (platform === "darwin") {
     const res = await run(["/bin/launchctl", "print", `${getLaunchdDomain()}/${label}`]);
     launchdLoaded = res.exitCode === 0;
+  } else if (platform === "linux") {
+    const res = await run(["systemctl", "--user", "is-active", label]);
+    launchdLoaded = res.exitCode === 0 && res.stdout.trim() === "active";
   }
 
   const running = Boolean(state?.alive);
   return {
     plistInstalled,
-    plistPath,
+    plistPath: servicePath,
     launchdLoaded,
     running,
     pid: running ? state!.pid : null,
@@ -254,9 +341,12 @@ export async function installAndStartDaemon(opts: {
   withTelegram?: boolean;
   repoRoot?: string;
   plistPath?: string;
+  systemdUnitPath?: string;
+  remoteConfigPath?: string;
+  platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string; plistPath: string }> {
-  const cfg = loadRemoteConfig();
+  const cfg = loadRemoteConfig(opts.remoteConfigPath);
   const port = opts.port ?? cfg.webPort;
   const tunnelMode = opts.tunnelMode ?? cfg.tunnelMode ?? "auto";
   // Harden tunneled daemons to loopback by default unless an explicit host override is provided
@@ -264,27 +354,85 @@ export async function installAndStartDaemon(opts: {
   const withWeb = opts.withWeb ?? true;
   const withTelegram = opts.withTelegram ?? true;
   const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
-  const plistPath = opts.plistPath ?? LAUNCHD_PLIST_PATH;
+  const platform = opts.platform ?? process.platform;
+  const plistPath =
+    platform === "linux"
+      ? (opts.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts.plistPath ?? LAUNCHD_PLIST_PATH);
   const run = opts.runCommand ?? defaultCommandRunner;
 
-  saveRemoteConfig({
-    webPort: port,
-    webHost: host,
-    tunnelMode,
-    daemonCwd: opts.cwd,
-  });
+  saveRemoteConfig(
+    {
+      webPort: port,
+      webHost: host,
+      tunnelMode,
+      daemonCwd: opts.cwd,
+    },
+    opts.remoteConfigPath,
+  );
 
   const bunBin =
     resolveExecutable([
       process.execPath,
       "/opt/homebrew/bin/bun",
       join(homedir(), ".bun", "bin", "bun"),
+      "/usr/local/bin/bun",
       "bun",
     ]) ?? process.execPath;
   const entryScript = join(repoRoot, "src", "index.tsx");
 
   mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
   mkdirSync(dirname(plistPath), { recursive: true });
+
+  if (platform === "linux") {
+    const unit = buildSystemdUnitFile({
+      bunBin,
+      entryScript,
+      cwd: opts.cwd,
+      port,
+      host,
+      tunnelMode,
+      withWeb,
+      withTelegram,
+    });
+    writeFileSync(plistPath, unit, "utf8");
+
+    const reload = await run(["systemctl", "--user", "daemon-reload"]);
+    if (reload.exitCode !== 0) {
+      const err = (reload.stderr || reload.stdout || "systemctl daemon-reload failed").split("\n")[0];
+      return {
+        ok: false,
+        message: `Wrote systemd unit to ${plistPath} but systemctl failed: ${err}`,
+        plistPath,
+      };
+    }
+
+    const enable = await run(["systemctl", "--user", "enable", "--now", SYSTEMD_SERVICE_NAME]);
+    if (enable.exitCode !== 0) {
+      const err = (enable.stderr || enable.stdout || "systemctl enable failed").split("\n")[0];
+      return {
+        ok: false,
+        message: `Wrote systemd unit to ${plistPath} but systemctl enable failed: ${err}`,
+        plistPath,
+      };
+    }
+
+    // Best-effort enable user linger so the VPS daemon survives SSH logout & reboots
+    const user = process.env.USER?.trim();
+    let lingerHint = "";
+    if (user) {
+      const linger = await run(["loginctl", "enable-linger", user]);
+      if (linger.exitCode !== 0) {
+        lingerHint = ` (tip: run \`sudo loginctl enable-linger ${user}\` so it persists after SSH logout)`;
+      }
+    }
+
+    return {
+      ok: true,
+      message: `Installed & started systemd user daemon (${SYSTEMD_SERVICE_NAME})${lingerHint}`,
+      plistPath,
+    };
+  }
 
   const xml = buildLaunchdPlistXml({
     bunBin,
@@ -298,10 +446,10 @@ export async function installAndStartDaemon(opts: {
   });
   writeFileSync(plistPath, xml, "utf8");
 
-  if (process.platform !== "darwin") {
+  if (platform !== "darwin") {
     return {
       ok: true,
-      message: `Wrote service definition to ${plistPath} (non-macOS: run \`agy-tui remote --telegram\` via systemd/tmux)`,
+      message: `Wrote service definition to ${plistPath} (unsupported supervisor platform: run \`aeolus remote --telegram\` via tmux)`,
       plistPath,
     };
   }
@@ -330,18 +478,25 @@ export async function installAndStartDaemon(opts: {
 
 export async function stopDaemon(opts?: {
   plistPath?: string;
+  systemdUnitPath?: string;
   statePath?: string;
   pidPath?: string;
+  platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string }> {
+  const platform = opts?.platform ?? process.platform;
   const plistPath = opts?.plistPath ?? LAUNCHD_PLIST_PATH;
+  const unitPath = opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH;
   const statePath = opts?.statePath ?? REMOTE_DAEMON_STATE_PATH;
   const pidPath = opts?.pidPath ?? REMOTE_DAEMON_PID_PATH;
   const run = opts?.runCommand ?? defaultCommandRunner;
 
   let stoppedSomething = false;
-  if (process.platform === "darwin" && existsSync(plistPath)) {
+  if (platform === "darwin" && existsSync(plistPath)) {
     const res = await run(["/bin/launchctl", "bootout", `${getLaunchdDomain()}/${LAUNCHD_LABEL}`]);
+    if (res.exitCode === 0) stoppedSomething = true;
+  } else if (platform === "linux" && existsSync(unitPath)) {
+    const res = await run(["systemctl", "--user", "stop", SYSTEMD_SERVICE_NAME]);
     if (res.exitCode === 0) stoppedSomething = true;
   }
 
@@ -367,30 +522,45 @@ export async function stopDaemon(opts?: {
   return {
     ok: true,
     message: stoppedSomething
-      ? "Stopped Antigravity Remote background daemon"
-      : "Antigravity Remote daemon was not running",
+      ? "Stopped Aeolus Remote background daemon"
+      : "Aeolus Remote daemon was not running",
   };
 }
 
 export async function uninstallDaemon(opts?: {
   plistPath?: string;
+  systemdUnitPath?: string;
   statePath?: string;
   pidPath?: string;
+  platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string }> {
-  const plistPath = opts?.plistPath ?? LAUNCHD_PLIST_PATH;
+  const platform = opts?.platform ?? process.platform;
+  const servicePath =
+    platform === "linux"
+      ? (opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts?.plistPath ?? LAUNCHD_PLIST_PATH);
+  const run = opts?.runCommand ?? defaultCommandRunner;
+
+  if (platform === "linux") {
+    await run(["systemctl", "--user", "disable", "--now", SYSTEMD_SERVICE_NAME]);
+  }
   await stopDaemon(opts);
-  if (existsSync(plistPath)) {
+  if (existsSync(servicePath)) {
     try {
-      unlinkSync(plistPath);
+      unlinkSync(servicePath);
     } catch (err) {
       return {
         ok: false,
-        message: `Failed to remove ${plistPath}: ${err instanceof Error ? err.message : String(err)}`,
+        message: `Failed to remove ${servicePath}: ${err instanceof Error ? err.message : String(err)}`,
       };
     }
   }
-  return { ok: true, message: `Uninstalled launchd service (${plistPath})` };
+  if (platform === "linux") {
+    await run(["systemctl", "--user", "daemon-reload"]);
+    return { ok: true, message: `Uninstalled systemd user service (${servicePath})` };
+  }
+  return { ok: true, message: `Uninstalled launchd service (${servicePath})` };
 }
 
 export function readDaemonLogs(lines = 40, logPath = REMOTE_STDOUT_LOG, errPath = REMOTE_STDERR_LOG): string {
@@ -412,5 +582,5 @@ export function readDaemonLogs(lines = 40, logPath = REMOTE_STDOUT_LOG, errPath 
   }
   return out.length > 0
     ? out.join("\n")
-    : `No daemon logs yet under ${join(AGY_TUI_DIR, "logs")}.`;
+    : `No daemon logs yet under ${join(AEOLUS_DIR, "logs")}.`;
 }

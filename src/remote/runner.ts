@@ -88,16 +88,16 @@ async function printDaemonStatus(showQr: boolean): Promise<void> {
 
 /**
  * Headless runtime & background daemon manager for:
- * - `agy-tui daemon [install|start|stop|restart|status|logs|uninstall]`
- * - `agy-tui remote [install|start|stop|restart|status|logs|uninstall] [--telegram] [--tunnel auto|cloudflared|tailscale|none]`
- * - `agy-tui gateway [install|start|stop|restart|status|logs|uninstall] [--web] [--set-token <t>] [--allow-user <id>]`
+ * - `aeolus daemon [install|start|stop|restart|status|logs|uninstall]`
+ * - `aeolus remote [install|start|stop|restart|status|logs|uninstall] [--telegram] [--tunnel auto|cloudflared|tailscale|none]`
+ * - `aeolus gateway [install|start|stop|restart|status|logs|uninstall] [--web] [--set-token <t>] [--allow-user <id>]`
  */
 export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   // Handle one-line Telegram configuration flags first
   let configuredSomething = false;
   if (opts.remote.setToken) {
     saveTelegramBotToken(opts.remote.setToken);
-    console.log("✓ Saved Telegram bot token securely to ~/.gemini/agy-tui/telegram.token (0600)");
+    console.log("✓ Saved Telegram bot token securely to ~/.gemini/aeolus/telegram.token (0600)");
     configuredSomething = true;
   }
   if (opts.remote.allowUsers.length > 0) {
@@ -235,8 +235,8 @@ Telegram bot token not configured.
 Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   1. Message @BotFather in Telegram → /newbot → copy your bot token
   2. Configure & install as a background macOS daemon:
-     agy-tui gateway --set-token <BOT_TOKEN> --allow-user <YOUR_NUMERIC_TG_USER_ID>
-     agy-tui daemon install
+     aeolus gateway --set-token <BOT_TOKEN> --allow-user <YOUR_NUMERIC_TG_USER_ID>
+     aeolus daemon install
 `);
     process.exit(configuredSomething ? 0 : 1);
   }
@@ -246,7 +246,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   if (!lock.ok) {
     console.error(
       `✖ Another Antigravity Remote Hub is already running (PID ${lock.existingPid}).\n` +
-        `  Run \`agy-tui daemon status\` to inspect it or \`agy-tui daemon restart\` to restart cleanly.`,
+        `  Run \`aeolus daemon status\` to inspect it or \`aeolus daemon restart\` to restart cleanly.`,
     );
     process.exit(1);
   }
@@ -256,7 +256,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       "⚠ Telegram allowlist is empty (fail-closed — all incoming messages will be blocked until you add your numeric user ID).",
     );
     console.log("  Send any DM to your bot and check the logged user_id, then run:");
-    console.log("    agy-tui gateway --allow-user <USER_ID>\n");
+    console.log("    aeolus gateway --allow-user <USER_ID>\n");
   }
 
   console.log(`✦ Starting first-party Antigravity Remote Hub in ${opts.cwd}…`);
@@ -399,7 +399,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   }, 30_000);
 
   if (!opts.remote.daemonChild) {
-    console.log("\nTip: Run `agy-tui daemon install` so this runs automatically in the background.");
+    console.log("\nTip: Run `aeolus daemon install` so this runs automatically in the background.");
     console.log("Press Ctrl+C to stop cleanly.");
   }
 

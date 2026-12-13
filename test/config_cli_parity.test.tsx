@@ -1,6 +1,17 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { testRender } from "@opentui/react/test-utils";
 import { describe, expect, test } from "bun:test";
 import { ConfigView } from "../src/components/ConfigView.js";
+import {
+  buildSystemdUnitFile,
+  getDaemonStatus,
+  installAndStartDaemon,
+  stopDaemon,
+  SYSTEMD_SERVICE_NAME,
+  uninstallDaemon,
+} from "../src/remote/daemon.js";
 import { DEFAULT_REMOTE_CONFIG, type RemoteConfig } from "../src/remote/remoteConfig.js";
 import { normalizePublicHttpsUrl, startCellularTunnel } from "../src/remote/tunnel.js";
 import { parseCliArgs } from "../src/setup/cliArgs.js";
@@ -113,6 +124,92 @@ describe("CLI <-> Config Tab parity & Named Cloudflare Tunnel hardening", () => 
     expect(res.error).toBeTruthy();
   });
 
+  test("Linux systemd --user unit builder and lifecycle work cleanly for VPS deploys", async () => {
+    const unit = buildSystemdUnitFile({
+      bunBin: "/home/ubuntu/.bun/bin/bun",
+      entryScript: "/home/ubuntu/aeolus/src/index.tsx",
+      cwd: "/home/ubuntu",
+      port: 8787,
+      host: "127.0.0.1",
+      tunnelMode: "cloudflared-named",
+      withWeb: true,
+      withTelegram: true,
+      homeDir: "/home/ubuntu",
+      stdoutLog: "/home/ubuntu/.gemini/aeolus/logs/remote.log",
+      stderrLog: "/home/ubuntu/.gemini/aeolus/logs/remote.err.log",
+    });
+
+    expect(unit).toContain("[Unit]");
+    expect(unit).toContain("Aeolus Remote Hub");
+    expect(unit).toContain("ExecStart=/home/ubuntu/.bun/bin/bun run /home/ubuntu/aeolus/src/index.tsx remote --daemon-child --no-qr --cwd /home/ubuntu --port 8787 --host 127.0.0.1 --tunnel cloudflared-named --telegram");
+    expect(unit).toContain("Restart=on-failure");
+    expect(unit).toContain("WantedBy=default.target");
+
+    const dir = mkdtempSync(join(tmpdir(), "aeolus-systemd-test-"));
+    const unitPath = join(dir, SYSTEMD_SERVICE_NAME);
+    const statePath = join(dir, "remote-daemon.json");
+    const pidPath = join(dir, "remote-daemon.pid");
+    const commands: string[][] = [];
+
+    const mockRun = async (cmd: string[]) => {
+      commands.push(cmd);
+      if (cmd[0] === "systemctl" && cmd[2] === "is-active") {
+        return { exitCode: 0, stdout: "active\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    try {
+      const inst = await installAndStartDaemon({
+        cwd: dir,
+        port: 8787,
+        tunnelMode: "cloudflared-named",
+        systemdUnitPath: unitPath,
+        remoteConfigPath: join(dir, "remote.json"),
+        platform: "linux",
+        runCommand: mockRun,
+      });
+      expect(inst.ok).toBe(true);
+      expect(inst.message).toContain(SYSTEMD_SERVICE_NAME);
+      const written = readFileSync(unitPath, "utf8");
+      expect(written).toContain("--host 127.0.0.1");
+      expect(commands.some((c) => c.join(" ") === "systemctl --user daemon-reload")).toBe(true);
+      expect(
+        commands.some((c) => c.join(" ") === `systemctl --user enable --now ${SYSTEMD_SERVICE_NAME}`),
+      ).toBe(true);
+
+      const st = await getDaemonStatus({
+        systemdUnitPath: unitPath,
+        statePath,
+        platform: "linux",
+        runCommand: mockRun,
+      });
+      expect(st.plistInstalled).toBe(true);
+      expect(st.launchdLoaded).toBe(true);
+
+      const stopped = await stopDaemon({
+        systemdUnitPath: unitPath,
+        statePath,
+        pidPath,
+        platform: "linux",
+        runCommand: mockRun,
+      });
+      expect(stopped.ok).toBe(true);
+
+      const uninst = await uninstallDaemon({
+        systemdUnitPath: unitPath,
+        statePath,
+        pidPath,
+        platform: "linux",
+        runCommand: mockRun,
+      });
+      expect(uninst.ok).toBe(true);
+      expect(uninst.message).toContain("systemd user service");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("ConfigView switches across all 5 sections and triggers CLI/Guardrail/Remote updates", async () => {
     const state = createInitialAppState({
       cwd: "/tmp/demo",
@@ -193,7 +290,7 @@ describe("CLI <-> Config Tab parity & Named Cloudflare Tunnel hardening", () => 
     setup.mockInput.pressKey("4");
     await setup.renderOnce();
     frame = setup.captureCharFrame();
-    expect(frame).toContain("Unified agy-token-guard Plugin");
+    expect(frame).toContain("Unified aeolus-guard Plugin");
     expect(frame).toContain("Guardrail Plugin Master");
     expect(frame).toContain("Context Pin Thresholds");
     setup.mockInput.pressEnter();

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpAvailableCommand } from "../acp/types.js";
-import { AGY_TUI_DIR, type DiscoveredItem } from "./discovery.js";
+import { AEOLUS_DIR, type DiscoveredItem } from "./discovery.js";
 
 export type SlashCommandSource = "cockpit" | "agy" | "skill";
 export type SlashBusyPolicy = "dispatch" | "reject" | "interrupt_then_dispatch";
@@ -19,7 +19,7 @@ export interface SlashCommandEntry {
   requiresArg?: boolean;
 }
 
-export const BUNDLES_CONFIG_PATH = join(AGY_TUI_DIR, "bundles.json");
+export const BUNDLES_CONFIG_PATH = join(AEOLUS_DIR, "bundles.json");
 
 export interface SkillBundleMap {
   [bundleName: string]: string[];
@@ -33,7 +33,7 @@ export const RETIRED_COMMANDS: Record<string, string> = {
   "/memory": "Use `/remember <fact>` to append to MEMORY.md or `/distill` to auto-extract facts.",
   "/usage": "Use `/context` (Alt+2) for live dual-pool quota & cache telemetry, or `/doctor`.",
   "/status": "Use `/doctor` for a full diagnostic audit or `/context` for token/quota status.",
-  "/telegram": "Use `/remote` to manage Telegram Gateway & iPhone PWA, or run `agy-tui gateway`.",
+  "/telegram": "Use `/remote` to manage Telegram Gateway & iPhone PWA, or run `aeolus gateway`.",
   "/stop": "Press `Esc` (or `Ctrl+C` with nothing selected) to cancel the active turn, or `/pause` for ESTOP.",
 };
 
@@ -90,7 +90,7 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   {
     cmd: "/pin",
     usage: "<softK> [hardK]",
-    desc: "Update agy-token-guard soft/hard context pin thresholds (e.g. /pin 160 240)",
+    desc: "Update aeolus-guard soft/hard context pin thresholds (e.g. /pin 160 240)",
     source: "cockpit",
     insertSpace: true,
     requiresArg: true,
@@ -212,7 +212,7 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   {
     cmd: "/remember",
     usage: "<fact>",
-    desc: "Append a durable secret-redacted fact to ~/.gemini/agy-tui/MEMORY.md",
+    desc: "Append a durable secret-redacted fact to ~/.gemini/aeolus/MEMORY.md",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,
@@ -221,7 +221,7 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   {
     cmd: "/soul",
     usage: "[show|edit]",
-    desc: "Inspect ~/.gemini/agy-tui/SOUL.md identity & cached token budget",
+    desc: "Inspect ~/.gemini/aeolus/SOUL.md identity & cached token budget",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,
@@ -474,7 +474,7 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/quit",
-    desc: "Exit agy-tui cleanly",
+    desc: "Exit aeolus cleanly",
     source: "cockpit",
   },
 ];
@@ -603,7 +603,7 @@ export function buildSlashCommandCatalog(
     catalog.push({ ...entry, cmd });
   };
 
-  // 1. Cockpit-native commands (handled locally by agy-tui)
+  // 1. Cockpit-native commands (handled locally by aeolus)
   for (const c of COCKPIT_SLASH_COMMANDS) {
     pushUnique(c);
   }
@@ -642,7 +642,7 @@ export function buildSlashCommandCatalog(
     });
   }
 
-  // 5. User-defined Skill Bundles (~/.gemini/agy-tui/bundles.json)
+  // 5. User-defined Skill Bundles (~/.gemini/aeolus/bundles.json)
   for (const [name, steps] of Object.entries(bundles)) {
     pushUnique({
       cmd: `/bundle:${name}`,

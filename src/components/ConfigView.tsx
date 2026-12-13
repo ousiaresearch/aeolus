@@ -358,7 +358,7 @@ export function ConfigView({
   );
   const currentAgent = tuiConfig.acpAgent ?? "";
   const extraDirs = tuiConfig.acpAddDirs ?? [];
-  const defaultLogPath = join(homedir(), ".gemini", "agy-tui", "logs", "acp.log");
+  const defaultLogPath = join(homedir(), ".gemini", "aeolus", "logs", "acp.log");
 
   const cliFlagOptions: SelectOption[] = [
     {
@@ -393,7 +393,7 @@ export function ConfigView({
     },
     {
       name: `Isolated Git Worktree   [${tuiConfig.defaultWorktree ? "ON" : "off"}]`,
-      description: "CLI -w / --worktree — launch new agy-tui sessions in a git worktree",
+      description: "CLI -w / --worktree — launch new aeolus sessions in a git worktree",
       value: "defaultWorktree",
     },
     {
@@ -423,7 +423,7 @@ export function ConfigView({
       name: acpNeedsRestart
         ? "↻ Restart ACP Server Now  [PENDING CHANGES]"
         : "↻ Restart ACP Server Now",
-      description: "Apply updated CLI/ACP flags live without quitting agy-tui (r)",
+      description: "Apply updated CLI/ACP flags live without quitting aeolus (r)",
       value: "restartAcp",
     },
   ];
@@ -508,7 +508,7 @@ export function ConfigView({
         if (extraDirs.length > 0) {
           onUpdateTuiConfig?.({ acpAddDirs: [] }, "Cleared saved --add-dir entries");
         } else {
-          onUpdateTuiConfig?.({}, "Use `agy-tui --add-dir <path>` or edit ~/.gemini/agy-tui/config.json");
+          onUpdateTuiConfig?.({}, "Use `aeolus --add-dir <path>` or edit ~/.gemini/aeolus/config.json");
         }
         break;
       }
@@ -523,7 +523,7 @@ export function ConfigView({
   const guardrailOptions: SelectOption[] = [
     {
       name: `Guardrail Plugin Master [${tg.enabled ? "ON" : "off"}]`,
-      description: "Master switch for ~/.gemini/agy-tui/token-guard.json hooks",
+      description: "Master switch for ~/.gemini/aeolus/token-guard.json hooks",
       value: "enabled",
     },
     {
@@ -601,7 +601,7 @@ export function ConfigView({
   const handleGuardrailAction = (key: string) => {
     switch (key) {
       case "enabled":
-        onUpdateTokenGuard?.({ enabled: !tg.enabled }, `agy-token-guard ${!tg.enabled ? "ON" : "off"}`);
+        onUpdateTokenGuard?.({ enabled: !tg.enabled }, `aeolus-guard ${!tg.enabled ? "ON" : "off"}`);
         break;
       case "pinPreset": {
         const curIdx = PIN_PRESETS.findIndex((x) => x.soft === tg.softContextPinTokens);
@@ -756,7 +756,7 @@ export function ConfigView({
         const next = TUNNEL_MODE_ORDER[(idx + 1) % TUNNEL_MODE_ORDER.length];
         onUpdateRemoteConfig?.(
           { tunnelMode: next },
-          `Remote --tunnel → ${next} (run \`agy-tui daemon restart\` to apply)`,
+          `Remote --tunnel → ${next} (run \`aeolus daemon restart\` to apply)`,
         );
         break;
       }
@@ -764,7 +764,7 @@ export function ConfigView({
         if (tunnelNames.length <= 1) {
           onUpdateRemoteConfig?.(
             {},
-            "Configure via `agy-tui daemon install --tunnel-name <name> --tunnel-url https://...`",
+            "Configure via `aeolus daemon install --tunnel-name <name> --tunnel-url https://...`",
           );
           break;
         }
@@ -1163,7 +1163,7 @@ export function ConfigView({
             borderColor={p.borderActive}
             paddingLeft={1}
             paddingRight={1}
-            title=" Unified agy-token-guard Plugin (~/.gemini/agy-tui/token-guard.json · live immediately) "
+            title=" Unified aeolus-guard Plugin (~/.gemini/aeolus/token-guard.json · live immediately) "
             titleColor={p.primary}
           >
             <select
@@ -1217,7 +1217,7 @@ export function ConfigView({
             borderColor={p.borderActive}
             paddingLeft={1}
             paddingRight={1}
-            title=" Remote Hub, Cellular Tunnel & Telegram (~/.gemini/agy-tui/remote.json) "
+            title=" Remote Hub, Cellular Tunnel & Telegram (~/.gemini/aeolus/remote.json) "
             titleColor={p.primary}
           >
             <select
@@ -1257,7 +1257,7 @@ export function ConfigView({
             </text>
             <text wrapMode="none">
               <span fg={p.textMuted}>Apply daemon changes: </span>
-              <span fg={p.accent}>agy-tui daemon restart</span>
+              <span fg={p.accent}>aeolus daemon restart</span>
             </text>
           </box>
         </box>

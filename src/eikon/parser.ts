@@ -11,7 +11,7 @@ import type {
 } from "./types.js";
 
 export const BUILTIN_EIKONS_DIR = resolve(dirname(import.meta.path), "../../assets/eikons");
-export const USER_EIKONS_DIR = join(homedir(), ".gemini", "agy-tui", "eikons");
+export const USER_EIKONS_DIR = join(homedir(), ".gemini", "aeolus", "eikons");
 export const OUSIA_FILM_EIKONS_DIR = join(homedir(), "Projects", "ousia-site", "public", "media", "riso");
 
 const loadedCache = new Map<string, EikonAsset>();

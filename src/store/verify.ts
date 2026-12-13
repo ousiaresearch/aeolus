@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 export interface VerifyStepResult {
   name: string;
@@ -26,10 +26,10 @@ export interface VerifyLedgerEntry {
   lastVerifyCommand?: string;
 }
 
-export const VERIFY_LEDGER_PATH = join(AGY_TUI_DIR, "verify-ledger.json");
+export const VERIFY_LEDGER_PATH = join(AEOLUS_DIR, "verify-ledger.json");
 
 export function resolveVerifyLedgerPath(): string {
-  const override = process.env.AGY_VERIFY_LEDGER_PATH?.trim();
+  const override = process.env.AEOLUS_VERIFY_LEDGER_PATH?.trim();
   return override || VERIFY_LEDGER_PATH;
 }
 

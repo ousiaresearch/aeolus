@@ -220,7 +220,7 @@ export function EikonStudioView({
             }}
           />
           <text wrapMode="none">
-            <span fg={p.textMuted}>{truncate(`Drop .eikon in ~/.gemini/agy-tui/eikons/`, catalogW - 4)}</span>
+            <span fg={p.textMuted}>{truncate(`Drop .eikon in ~/.gemini/aeolus/eikons/`, catalogW - 4)}</span>
           </text>
         </box>
 

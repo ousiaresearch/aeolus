@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 export interface CheckpointEntry {
   id: string;
@@ -28,7 +28,7 @@ export interface SessionDiffSnapshot {
   totalRemoved: number;
 }
 
-export const CHECKPOINTS_STORE_DIR = join(AGY_TUI_DIR, "checkpoints", "store");
+export const CHECKPOINTS_STORE_DIR = join(AEOLUS_DIR, "checkpoints", "store");
 
 const SHADOW_EXCLUDES = [
   ".git/",
@@ -54,10 +54,10 @@ function runGit(
 ): { ok: boolean; stdout: string; stderr: string; code: number } {
   const env: Record<string, string | undefined> = {
     ...process.env,
-    GIT_AUTHOR_NAME: "agy-tui checkpoint",
-    GIT_AUTHOR_EMAIL: "checkpoint@agy-tui.local",
-    GIT_COMMITTER_NAME: "agy-tui checkpoint",
-    GIT_COMMITTER_EMAIL: "checkpoint@agy-tui.local",
+    GIT_AUTHOR_NAME: "aeolus checkpoint",
+    GIT_AUTHOR_EMAIL: "checkpoint@aeolus.local",
+    GIT_COMMITTER_NAME: "aeolus checkpoint",
+    GIT_COMMITTER_EMAIL: "checkpoint@aeolus.local",
   };
   if (opts.gitDir) env.GIT_DIR = opts.gitDir;
   if (opts.workTree) env.GIT_WORK_TREE = opts.workTree;

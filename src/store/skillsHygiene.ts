@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import type { ChatMessage } from "./appStore.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 import {
   PENDING_WRITES_DIR,
   stagePendingWrite,
@@ -19,7 +19,7 @@ import {
 } from "./pendingWrites.js";
 import { redactSecrets, redactSecretsWithCount } from "./redact.js";
 
-const DEFAULT_MEMORY_PATH = join(AGY_TUI_DIR, "MEMORY.md");
+const DEFAULT_MEMORY_PATH = join(AEOLUS_DIR, "MEMORY.md");
 
 export type AuditSeverity = "critical" | "high" | "medium" | "low";
 
@@ -101,7 +101,7 @@ export interface RefineProposalResult {
   rawSummary: string;
 }
 
-export const SKILLS_ARCHIVE_ROOT = join(AGY_TUI_DIR, "skills-curator");
+export const SKILLS_ARCHIVE_ROOT = join(AEOLUS_DIR, "skills-curator");
 
 // ── Security Audit Rules (skills_guard + AST/static script checks) ──────────
 

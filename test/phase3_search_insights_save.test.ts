@@ -32,7 +32,7 @@ describe("Phase 3+ Unified FTS5 Search, /insights & /save", () => {
         JSON.stringify({
           type: "USER_INPUT",
           content: "Build FTS5 search across foreign sessions",
-          cwd: "/repo/agy-tui",
+          cwd: "/repo/aeolus",
           model: "Gemini 4 Neon",
         }),
         JSON.stringify({

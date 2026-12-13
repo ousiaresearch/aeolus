@@ -147,7 +147,7 @@ import {
 import { runVerifySuite } from "./store/verify.js";
 import { createWorktree, listWorktrees, removeWorktree } from "./store/worktree.js";
 import {
-  AGY_TUI_CONFIG_PATH,
+  AEOLUS_CONFIG_PATH,
   buildAcpArgsFromConfig,
   describeEffectiveAcpCommand,
   discoverLocalCustomizations,
@@ -380,7 +380,7 @@ export function App({
   // Subtle one-time configVersion / setup nudge for existing pre-setup configs (never hijacks)
   useEffect(() => {
     if (isOffline) return;
-    if (needsSetupSchemaNudge(savedCfg, existsSync(AGY_TUI_CONFIG_PATH))) {
+    if (needsSetupSchemaNudge(savedCfg, existsSync(AEOLUS_CONFIG_PATH))) {
       showToast("Tip: Run /setup --quick to calibrate quota, guardrails & themes", "info");
     }
   }, [isOffline, savedCfg, showToast]);
@@ -925,7 +925,7 @@ export function App({
           });
           dispatch({
             type: "PUSH_SYSTEM_NOTICE",
-            text: `agy acp process exited (code ${code ?? "unknown"}). Run /new or restart agy-tui.`,
+            text: `agy acp process exited (code ${code ?? "unknown"}). Run /new or restart aeolus.`,
           });
         }
       },
@@ -1359,13 +1359,13 @@ export function App({
           return;
         }
 
-        // Skill bundles (`/bundle:<name>` from ~/.gemini/agy-tui/bundles.json)
+        // Skill bundles (`/bundle:<name>` from ~/.gemini/aeolus/bundles.json)
         if (lower.startsWith("/bundle:")) {
           const bundleName = lower.slice("/bundle:".length);
           const bundles = loadSkillBundles();
           const steps = bundles[bundleName];
           if (!steps) {
-            showToast(`No skill bundle '${bundleName}' found in ~/.gemini/agy-tui/bundles.json`, "warning");
+            showToast(`No skill bundle '${bundleName}' found in ~/.gemini/aeolus/bundles.json`, "warning");
             return;
           }
           showToast(`Running bundle '${bundleName}' (${steps.length} step(s))`, "info");
@@ -1395,7 +1395,7 @@ export function App({
             type: "PUSH_SYSTEM_NOTICE",
             text: soul
               ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
-              : "No ~/.gemini/agy-tui/SOUL.md found yet. Run `/setup identity` to seed one.",
+              : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/setup identity` to seed one.",
           });
           return;
         }
@@ -1581,7 +1581,7 @@ export function App({
               : modeArg === "off" || modeArg === "0" || modeArg === "false"
                 ? false
                 : !current;
-          setEstopState(next, "Toggled via /pause in agy-tui");
+          setEstopState(next, "Toggled via /pause in aeolus");
           showToast(
             next
               ? "🛑 Global ESTOP PAUSED — prompts & remote approvals halted (/pause off to resume)"
@@ -1944,7 +1944,7 @@ export function App({
             fmtArg === "json" || fmtArg === "html" || fmtArg === "md" ? parts[1] : parts[0];
           const res = exportSessionTranscript({
             sessionId: state.sessionId || "local",
-            title: state.sessionTitle || "agy-tui session",
+            title: state.sessionTitle || "aeolus session",
             cwd: state.cwd,
             model: state.currentModelId || "default",
             mode: state.currentModeId || "default",
@@ -2391,7 +2391,7 @@ export function App({
               showToast(`Worktree ready: ${created.branch}`, "success");
               dispatch({
                 type: "PUSH_SYSTEM_NOTICE",
-                text: `Created isolated worktree:\n  branch: ${created.branch}\n  path: ${created.path}\nLaunch directly next time with: agy-tui -w ${parts[1] ?? ""}`,
+                text: `Created isolated worktree:\n  branch: ${created.branch}\n  path: ${created.path}\nLaunch directly next time with: aeolus -w ${parts[1] ?? ""}`,
               });
             } else {
               showToast(created.error ?? "Worktree create failed", "error");

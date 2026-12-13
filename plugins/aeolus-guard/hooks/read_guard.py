@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse hook for agy-token-guard: prevents unbounded giant read_file dumps."""
+"""PreToolUse hook for aeolus-guard: prevents unbounded giant read_file dumps."""
 
 from __future__ import annotations
 
@@ -101,7 +101,7 @@ def evaluate_read(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
             "decision": "allow",
             "overwrite": overwrite,
             "reason": (
-                f"agy-token-guard: capped unbounded read on {path.name} "
+                f"aeolus-guard: capped unbounded read on {path.name} "
                 f"({total_lines} lines, {format_kb(size_bytes)}) to lines {start}-{capped_end}. "
                 f"Read additional slices or grep for symbols if needed."
             ),
@@ -121,7 +121,7 @@ def evaluate_read(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
         "decision": "allow",
         "overwrite": {"EndLine": capped_end},
         "reason": (
-            f"agy-token-guard: capped oversized read span ({span} lines) on {path.name} "
+            f"aeolus-guard: capped oversized read span ({span} lines) on {path.name} "
             f"({total_lines} lines, {format_kb(size_bytes)}) to lines {start}-{capped_end}."
         ),
     }

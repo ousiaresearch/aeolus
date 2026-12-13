@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PostToolUse guardrail hook for agy-token-guard.
+"""PostToolUse guardrail hook for aeolus-guard.
 
 Implements:
 1. Loop & alternating-cycle detector (repeated calls & A,B,A,B periods 2..4).
@@ -363,7 +363,7 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
         loop_msg = detect_loop_or_cycle(recent, int(cfg.get("loopRepeatThreshold", 3)))
         if loop_msg:
             advisories.append(
-                f"[agy-token-guard] Loop warning after `{tool_name}`: {loop_msg}. "
+                f"[aeolus-guard] Loop warning after `{tool_name}`: {loop_msg}. "
                 f"Change approach, widen search, or ask the user instead of repeating."
             )
 
@@ -403,7 +403,7 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
         prev_step = seen_outputs.get(key)
         if prev_step is not None:
             overwrite_result = (
-                f"[agy-token-guard] Stubbed byte-identical repeat output ({len(output_text)} chars, "
+                f"[aeolus-guard] Stubbed byte-identical repeat output ({len(output_text)} chars, "
                 f"identical to `{tool_name}` at step #{prev_step}). Reuse the prior result already in context."
             )
         else:
@@ -421,7 +421,7 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
         hints = discover_subdir_agents_hints(target_path, cwd, seen_dirs)
         for dir_str, hint_text in hints:
             seen_dirs.append(dir_str)
-            advisories.append(f"[agy-token-guard] Subdir instructions discovered: {hint_text}")
+            advisories.append(f"[aeolus-guard] Subdir instructions discovered: {hint_text}")
         if hints:
             conv["seenAgentsDirs"] = seen_dirs[-64:]
 
@@ -437,7 +437,7 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
         conv["lspBaseline"] = baseline_map
         if new_errors:
             advisories.append(
-                f"[agy-token-guard] New diagnostic in `{Path(target_path).name}`: {'; '.join(new_errors[:3])}"
+                f"[aeolus-guard] New diagnostic in `{Path(target_path).name}`: {'; '.join(new_errors[:3])}"
             )
 
     # 6. Verify-on-Stop Ledger Tracking

@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 export type PendingWriteKind = "memory" | "skill" | "identity" | "other";
 export type PendingWriteStatus = "pending" | "approved" | "rejected";
@@ -25,7 +25,7 @@ export interface PendingWriteRecord {
   resolvedAt?: string;
 }
 
-export const PENDING_WRITES_DIR = join(AGY_TUI_DIR, "pending");
+export const PENDING_WRITES_DIR = join(AEOLUS_DIR, "pending");
 
 export function classifyStagedWriteKind(targetPath: string): PendingWriteKind {
   const base = basename(targetPath).toUpperCase();

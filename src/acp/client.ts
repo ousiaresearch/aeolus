@@ -77,7 +77,7 @@ export class AgyAcpClient {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
         },
-        clientInfo: { name: "agy-tui", version: "0.1.0" },
+        clientInfo: { name: "aeolus", version: "0.1.0" },
       },
       15_000,
     )) as AcpInitializeResult;

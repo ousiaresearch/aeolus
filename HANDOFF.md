@@ -1,4 +1,4 @@
-# `agy-tui` — Session Handoff Guide
+# Aeolus (formerly `agy-tui`) — Historical Session Handoff Guide
 
 > **Start a fresh session with `agy-token-guard` active** by pasting:
 > ```text

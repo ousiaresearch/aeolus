@@ -1,5 +1,5 @@
 /**
- * Standalone iPhone-first Mobile Web Companion PWA for `agy-tui remote`.
+ * Standalone iPhone-first Mobile Web Companion PWA for `aeolus remote`.
  * Zero external CDN dependencies — works completely offline over Tailscale or LAN Wi-Fi.
  */
 
@@ -235,7 +235,7 @@ export function buildMobileAppHtml(): string {
 
   <div id="authGate" class="auth-gate">
     <div style="font-weight:700;font-size:17px;color:var(--bright)">Connect to Antigravity</div>
-    <div style="color:var(--muted);font-size:13px">Scan the QR code printed by <code>agy-tui remote</code> or paste your bearer token below.</div>
+    <div style="color:var(--muted);font-size:13px">Scan the QR code printed by <code>aeolus remote</code> or paste your bearer token below.</div>
     <input id="tokenInput" type="password" placeholder="Bearer token" autocomplete="off" />
     <button class="btn primary" id="tokenSaveBtn" type="button">Connect</button>
   </div>

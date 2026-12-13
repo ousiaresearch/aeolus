@@ -70,11 +70,11 @@ export function RemoteControlModal({
   const hasTelegramToken = Boolean(loadTelegramBotToken());
   const allowedUsers = resolveTelegramAllowedUsers();
   const hasWebToken = Boolean(
-    remoteCfg.webToken || process.env.AGY_TUI_REMOTE_TOKEN || tokenVersion > 0,
+    remoteCfg.webToken || process.env.AEOLUS_REMOTE_TOKEN || tokenVersion > 0,
   );
   const livePublicUrl = daemonStatus?.state?.alive ? daemonStatus.state.publicUrl : null;
   const hostHint = endpoints.tailscaleIp ?? endpoints.lanIp ?? endpoints.localhost;
-  const launchCmd = "agy-tui daemon install";
+  const launchCmd = "aeolus daemon install";
 
   const refreshAll = useCallback(async () => {
     setBusy("Checking background daemon & native agy remote-control…");
@@ -221,7 +221,7 @@ export function RemoteControlModal({
       >
         <box flexDirection="row" justifyContent="space-between">
           <text wrapMode="none">
-            <span fg={p.primary}>1 · Background Hub (`agy-tui daemon` · macOS launchd)</span>
+            <span fg={p.primary}>1 · Background Hub (`aeolus daemon` · macOS launchd)</span>
           </text>
           <text wrapMode="none">
             <span fg={daemonStatus?.running ? p.success : p.textMuted}>
@@ -272,7 +272,7 @@ export function RemoteControlModal({
       >
         <box flexDirection="row" justifyContent="space-between">
           <text wrapMode="none">
-            <span fg={p.primary}>2 · Telegram Bot Gateway (`agy-tui gateway`)</span>
+            <span fg={p.primary}>2 · Telegram Bot Gateway (`aeolus gateway`)</span>
           </text>
           <text wrapMode="none">
             <span fg={hasTelegramToken && allowedUsers.length > 0 ? p.success : p.warning}>
@@ -291,7 +291,7 @@ export function RemoteControlModal({
             {truncate(
               hasTelegramToken && allowedUsers.length > 0
                 ? "Non-blocking polling · live inline Approve/Deny + y/n · /web sends cellular PWA button"
-                : "Setup: agy-tui gateway --set-token <BOT_TOKEN> --allow-user <YOUR_TG_ID>",
+                : "Setup: aeolus gateway --set-token <BOT_TOKEN> --allow-user <YOUR_TG_ID>",
               innerW - 2,
             )}
           </span>
@@ -358,7 +358,7 @@ export function RemoteControlModal({
           </span>
         </text>
         <text wrapMode="none">
-          <span fg={p.textMuted}>Logs: agy-tui daemon logs</span>
+          <span fg={p.textMuted}>Logs: aeolus daemon logs</span>
         </text>
       </box>
 

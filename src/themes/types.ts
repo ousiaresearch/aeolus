@@ -1,7 +1,7 @@
 import { RGBA, SyntaxStyle, type BorderStyle } from "@opentui/core";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGY_TUI_THEMES_DIR } from "../store/discovery.js";
+import { AEOLUS_THEMES_DIR } from "../store/discovery.js";
 
 export interface ThemePalette {
   bg: string;
@@ -67,21 +67,21 @@ function resolveColorRef(val: unknown, defs: Record<string, string>, fallback: s
 }
 
 /**
- * Loads custom OpenCode-compatible or flat JSON themes from ~/.gemini/agy-tui/themes/*.json
+ * Loads custom OpenCode-compatible or flat JSON themes from ~/.gemini/aeolus/themes/*.json
  */
 export function loadCustomThemes(fallbackPalette: ThemePalette): AgyTheme[] {
-  if (!existsSync(AGY_TUI_THEMES_DIR)) return [];
+  if (!existsSync(AEOLUS_THEMES_DIR)) return [];
   const results: AgyTheme[] = [];
   let files: string[] = [];
   try {
-    files = readdirSync(AGY_TUI_THEMES_DIR).filter((f) => f.endsWith(".json"));
+    files = readdirSync(AEOLUS_THEMES_DIR).filter((f) => f.endsWith(".json"));
   } catch {
     return [];
   }
 
   for (const file of files) {
     try {
-      const raw = JSON.parse(readFileSync(join(AGY_TUI_THEMES_DIR, file), "utf8")) as Record<
+      const raw = JSON.parse(readFileSync(join(AEOLUS_THEMES_DIR, file), "utf8")) as Record<
         string,
         unknown
       >;

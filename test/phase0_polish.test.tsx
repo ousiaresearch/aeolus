@@ -158,7 +158,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
     sessions: [
       {
         sessionId: "phase0-session-1234",
-        cwd: "/Users/johannross/Projects/agy-tui",
+        cwd: "/Users/johannross/Projects/aeolus",
         title: "Phase 0 Polish",
         updatedAt: new Date().toISOString(),
       },
@@ -168,7 +168,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
 
   test("renders dual-pool quota & live cache clock in footer/context and avoids duplicate welcome Eikon", async () => {
     const setup = await testRender(
-      <App cwd="/Users/johannross/Projects/agy-tui" initialTheme="neon-10" offlineTestState={richState} />,
+      <App cwd="/Users/johannross/Projects/aeolus" initialTheme="neon-10" offlineTestState={richState} />,
       { width: 154, height: 40 },
     );
     await setup.renderOnce();
@@ -182,7 +182,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
 
     const ctxSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="vellum-light"
         offlineTestState={{ ...richState, activeTab: "context" }}
       />,
@@ -200,7 +200,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
   test("renders ModelPicker (Ctrl+O), SessionSwitcher (Ctrl+X), Diagnostics (Alt+L) and full PermissionModal payload", async () => {
     const modelSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={{ ...richState, activeOverlay: "model_picker" }}
       />,
@@ -215,7 +215,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
 
     const sessSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={{ ...richState, activeOverlay: "session_switcher" }}
       />,
@@ -229,7 +229,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
 
     const diagSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={{ ...richState, activeOverlay: "diagnostics" }}
       />,
@@ -245,7 +245,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
     const longCommand = `${"echo padding_arg_segment && ".repeat(16)}TAIL_SECRET_MARKER_999`;
     const permSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={{
           ...richState,
@@ -280,7 +280,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
   test("CommandPalette fuzzy-filters and isolates keyboard shortcuts on narrow and wide screens", async () => {
     const setup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={{ ...richState, showCommandPalette: true }}
       />,
@@ -298,7 +298,7 @@ describe("Phase 0 OpenTUI visual polish, overlays & safety assertions", () => {
 
     // Narrow 80x24 screen renders cleanly without crashing
     const narrowSetup = await testRender(
-      <App cwd="/Users/johannross/Projects/agy-tui" initialTheme="neon-10" offlineTestState={richState} />,
+      <App cwd="/Users/johannross/Projects/aeolus" initialTheme="neon-10" offlineTestState={richState} />,
       { width: 80, height: 24 },
     );
     await narrowSetup.renderOnce();

@@ -1,4 +1,4 @@
-# Token & Context Discipline (agy-token-guard)
+# Token & Context Discipline (aeolus-guard)
 
 Keep active context lean so first-party prompt caches stay hot and quota lasts longer:
 

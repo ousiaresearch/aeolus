@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
-const PLUGIN_DIR = join(REPO_ROOT, "plugins", "agy-token-guard");
+const PLUGIN_DIR = join(REPO_ROOT, "plugins", "aeolus-guard");
 const READ_GUARD = join(PLUGIN_DIR, "hooks", "read_guard.py");
 const CONTEXT_GOV = join(PLUGIN_DIR, "hooks", "context_governor.py");
 
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "agy-token-guard-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "aeolus-guard-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -41,7 +41,7 @@ function runHook(
   return JSON.parse(out || "{}");
 }
 
-describe("agy-token-guard read_guard.py", () => {
+describe("aeolus-guard read_guard.py", () => {
   test("passes small files untouched", () => {
     const dir = makeTempDir();
     const small = join(dir, "small.ts");
@@ -101,7 +101,7 @@ describe("agy-token-guard read_guard.py", () => {
   });
 });
 
-describe("agy-token-guard context_governor.py", () => {
+describe("aeolus-guard context_governor.py", () => {
   function writeTranscript(
     dir: string,
     opts: { stepIndex: number; inputTokens: number; cacheReadTokens: number; ageSeconds: number }
@@ -179,7 +179,7 @@ describe("agy-token-guard context_governor.py", () => {
 
     const hard = runHook(CONTEXT_GOV, payload) as any;
     expect(hard.injectSteps).toHaveLength(1);
-    expect(hard.injectSteps[0].systemMessage.systemMessage).toContain("[agy-token-guard]");
+    expect(hard.injectSteps[0].systemMessage.systemMessage).toContain("[aeolus-guard]");
     expect(hard.injectSteps[0].systemMessage.metadata.user_markdown).toContain("hard pin");
 
     // Simulate /compact dropping context to 28k -> clears saved alert level
@@ -205,7 +205,7 @@ describe("agy-token-guard context_governor.py", () => {
   });
 });
 
-describe("agy-token-guard plugin validation", () => {
+describe("aeolus-guard plugin validation", () => {
   test("passes agy plugin validate --strict", () => {
     const proc = Bun.spawnSync(["agy", "plugin", "validate", "--strict", PLUGIN_DIR], {
       stdout: "pipe",

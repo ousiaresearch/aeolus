@@ -24,7 +24,7 @@ const SAMPLE_STATE: Partial<AppState> = {
   sessions: [
     {
       sessionId: "737fd843-0fc2-4cb4-ae23-00fc9c5c3ad9",
-      cwd: "/Users/johannross/Projects/agy-tui",
+      cwd: "/Users/johannross/Projects/aeolus",
       title: "Elemental Cockpit Demo",
       updatedAt: new Date().toISOString(),
     },
@@ -65,7 +65,7 @@ describe("OpenTUI Antigravity Elemental Cockpit rendering", () => {
   test("renders Chat with 10 Ne atomic tile and real 48x24 Braille Eikon stage", async () => {
     const setup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         initialPreset="braille"
         offlineTestState={SAMPLE_STATE}
@@ -91,7 +91,7 @@ describe("OpenTUI Antigravity Elemental Cockpit rendering", () => {
     ] as const) {
       const setup = await testRender(
         <App
-          cwd="/Users/johannross/Projects/agy-tui"
+          cwd="/Users/johannross/Projects/aeolus"
           initialTheme="carbon-6"
           offlineTestState={{ ...SAMPLE_STATE, activeTab: tab }}
         />,
@@ -105,7 +105,7 @@ describe("OpenTUI Antigravity Elemental Cockpit rendering", () => {
 
     const permSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="hydrogen-1"
         offlineTestState={{
           ...SAMPLE_STATE,

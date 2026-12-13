@@ -121,9 +121,9 @@ export function describeEffectiveAcpCommand(
   return effective.length > 0 ? `agy acp ${effective.join(" ")}` : "agy acp";
 }
 
-export const AGY_TUI_DIR = join(homedir(), ".gemini", "agy-tui");
-export const AGY_TUI_THEMES_DIR = join(AGY_TUI_DIR, "themes");
-export const AGY_TUI_CONFIG_PATH = join(AGY_TUI_DIR, "config.json");
+export const AEOLUS_DIR = join(homedir(), ".gemini", "aeolus");
+export const AEOLUS_THEMES_DIR = join(AEOLUS_DIR, "themes");
+export const AEOLUS_CONFIG_PATH = join(AEOLUS_DIR, "config.json");
 
 export const DEFAULT_TUI_CONFIG: AgyTuiConfig = {
   theme: "neon-10",
@@ -135,7 +135,7 @@ export const DEFAULT_TUI_CONFIG: AgyTuiConfig = {
   soundEnabled: false,
 };
 
-export function loadTuiConfig(configPath = AGY_TUI_CONFIG_PATH): AgyTuiConfig {
+export function loadTuiConfig(configPath = AEOLUS_CONFIG_PATH): AgyTuiConfig {
   try {
     if (!existsSync(configPath)) return { ...DEFAULT_TUI_CONFIG };
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<AgyTuiConfig>;
@@ -150,11 +150,11 @@ export function loadTuiConfig(configPath = AGY_TUI_CONFIG_PATH): AgyTuiConfig {
 
 export function saveTuiConfig(
   patch: Partial<AgyTuiConfig>,
-  configPath = AGY_TUI_CONFIG_PATH,
+  configPath = AEOLUS_CONFIG_PATH,
 ): AgyTuiConfig {
   const next = { ...loadTuiConfig(configPath), ...patch };
   try {
-    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    mkdirSync(AEOLUS_DIR, { recursive: true });
     const tmp = `${configPath}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
     renameSync(tmp, configPath);

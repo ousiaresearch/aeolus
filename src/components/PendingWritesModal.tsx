@@ -88,7 +88,7 @@ export function PendingWritesModal({
         <box padding={1} backgroundColor={p.bg} border borderColor={p.borderMuted}>
           <text>
             <span fg={p.textMuted}>
-              No staged writes pending approval in ~/.gemini/agy-tui/pending/.
+              No staged writes pending approval in ~/.gemini/aeolus/pending/.
             </span>
           </text>
         </box>

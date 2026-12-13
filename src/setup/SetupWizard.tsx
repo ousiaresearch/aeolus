@@ -74,7 +74,7 @@ const GATE_CHOICES: Array<{
     badge: "★",
     label: "Express Setup (Recommended)",
     eta: "~10s",
-    desc: "Verify auth & quota pools · calibrate agy-token-guard · live Elemental Theme picker",
+    desc: "Verify auth & quota pools · calibrate aeolus-guard · live Elemental Theme picker",
   },
   {
     id: "full",
@@ -285,7 +285,7 @@ export function SetupWizard({
   }, [cwd, onRunPreflight]);
 
   const handleInstallPlugin = useCallback(async () => {
-    setBusyMessage("Validating & installing agy-token-guard plugin…");
+    setBusyMessage("Validating & installing aeolus-guard plugin…");
     setStatusNotice(null);
     try {
       const installer = onInstallPlugin ?? (() => installBundledTokenGuard());
@@ -773,7 +773,7 @@ export function SetupWizard({
           </text>
           <text>
             <span fg={p.textMuted}>
-              agy-tui runs 100% first-party through `agy acp` — zero third-party API keys needed.
+              aeolus runs 100% first-party through `agy acp` — zero third-party API keys needed.
             </span>
           </text>
 
@@ -835,7 +835,7 @@ export function SetupWizard({
       return (
         <box flexDirection="column" gap={1}>
           <text>
-            <span fg={p.textBright}>2 · Unified `agy-token-guard` Plugin &amp; Context Pin</span>
+            <span fg={p.textBright}>2 · Unified `aeolus-guard` Plugin &amp; Context Pin</span>
           </text>
           <text>
             <span fg={p.textMuted}>
@@ -1099,7 +1099,7 @@ export function SetupWizard({
       return (
         <box flexDirection="column" gap={1}>
           <text>
-            <span fg={p.textBright}>5 · Persistent Identity Templates (~/.gemini/agy-tui/)</span>
+            <span fg={p.textBright}>5 · Persistent Identity Templates (~/.gemini/aeolus/)</span>
           </text>
           <text wrapMode="none">
             <span fg={p.textMuted}>
@@ -1395,7 +1395,7 @@ export function SetupWizard({
           <text wrapMode="none">
             <span fg={p.textMuted}>
               Backup saved · restore:{" "}
-              {truncate(formatBackupRestoreHint(saved.configBackupPath, "~/.gemini/agy-tui/config.json"), innerWidth - 24)}
+              {truncate(formatBackupRestoreHint(saved.configBackupPath, "~/.gemini/aeolus/config.json"), innerWidth - 24)}
             </span>
           </text>
         ) : null}
@@ -1404,12 +1404,12 @@ export function SetupWizard({
           <span fg={p.primary}>[Enter]</span>
           <span fg={p.textBright}>
             {" "}
-            {variant === "overlay" ? "Apply & Return to Chat" : "Launch agy-tui Chat"}
+            {variant === "overlay" ? "Apply & Return to Chat" : "Launch aeolus Chat"}
           </span>
           <span fg={p.textMuted}>    </span>
           <span fg={p.accent}>[q]</span>
           <span fg={p.textMuted}> Exit</span>
-          <span fg={p.textMuted}>    Re-run anytime via `/setup` or `agy-tui setup &lt;section&gt;`</span>
+          <span fg={p.textMuted}>    Re-run anytime via `/setup` or `aeolus setup &lt;section&gt;`</span>
         </text>
       </box>
     );
@@ -1521,7 +1521,7 @@ export function SetupWizard({
     return (
       <ModalFrame
         theme={activeTheme}
-        title=" agy-tui setup "
+        title=" aeolus setup "
         bottomTitle=" ← Back · Esc Cancel "
         width={frameWidth}
         height={frameHeight}
@@ -1556,7 +1556,7 @@ export function SetupWizard({
         borderStyle={activeTheme.borderStyle}
         borderColor={p.borderActive}
         backgroundColor={p.bgElevated}
-        title=" agy-tui setup "
+        title=" aeolus setup "
         bottomTitle=" First-Party Antigravity Cockpit "
         bottomTitleAlignment="right"
         padding={1}

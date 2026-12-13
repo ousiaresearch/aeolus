@@ -1,9 +1,9 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGY_TUI_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
+import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
 import { estimateTokens } from "../setup/identityTemplates.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 import { redactSecrets } from "./redact.js";
 
 export const MAX_SOUL_BYTES = 2048;
@@ -35,10 +35,10 @@ function trimToUtf8Bytes(text: string, maxBytes: number): { text: string; trunca
 }
 
 /**
- * Loads `~/.gemini/agy-tui/{SOUL.md,USER.md,MEMORY.md}` under strict byte/token ceilings
+ * Loads `~/.gemini/aeolus/{SOUL.md,USER.md,MEMORY.md}` under strict byte/token ceilings
  * and formats a compact block suitable for ACP `session/new` `systemPromptAppend`.
  */
-export function buildIdentitySystemPromptAppend(dir = AGY_TUI_DIR): IdentityLoadResult {
+export function buildIdentitySystemPromptAppend(dir = AEOLUS_DIR): IdentityLoadResult {
   const sections: string[] = [];
   const filesLoaded: IdentityLoadResult["filesLoaded"] = [];
   let totalBytes = 0;
@@ -71,7 +71,7 @@ export function buildIdentitySystemPromptAppend(dir = AGY_TUI_DIR): IdentityLoad
   }
 
   const append =
-    "Persistent operator identity & memory (loaded from ~/.gemini/agy-tui/):\n\n" +
+    "Persistent operator identity & memory (loaded from ~/.gemini/aeolus/):\n\n" +
     sections.join("\n\n");
 
   return {
@@ -91,12 +91,12 @@ export interface AppendMemoryResult {
 }
 
 /**
- * Atomically appends a durable, secret-redacted bullet to `~/.gemini/agy-tui/MEMORY.md`.
+ * Atomically appends a durable, secret-redacted bullet to `~/.gemini/aeolus/MEMORY.md`.
  */
 export function appendMemoryFact(
   rawFact: string,
-  dir = AGY_TUI_DIR,
-  backupsDir = AGY_TUI_BACKUPS_DIR,
+  dir = AEOLUS_DIR,
+  backupsDir = AEOLUS_BACKUPS_DIR,
   now = new Date(),
 ): AppendMemoryResult {
   const cleaned = redactSecrets(rawFact.trim().replace(/\s+/g, " "));
@@ -134,7 +134,7 @@ export function appendMemoryFact(
 
 export function readIdentityFileText(
   name: "SOUL.md" | "USER.md" | "MEMORY.md",
-  dir = AGY_TUI_DIR,
+  dir = AEOLUS_DIR,
 ): string | null {
   const filePath = join(dir, name);
   if (!existsSync(filePath)) return null;
@@ -147,8 +147,8 @@ export function readIdentityFileText(
 
 export function updateSoulFile(
   content: string,
-  dir = AGY_TUI_DIR,
-  backupsDir = AGY_TUI_BACKUPS_DIR,
+  dir = AEOLUS_DIR,
+  backupsDir = AEOLUS_BACKUPS_DIR,
 ): { filePath: string; bytes: number; tokens: number } {
   const filePath = join(dir, "SOUL.md");
   const normalized = content.trimEnd() + "\n";
@@ -247,8 +247,8 @@ export async function distillSessionFacts(
     runCommand?: CommandRunner;
   },
 ): Promise<{ ok: boolean; facts: string[]; message: string }> {
-  const dir = opts?.dir ?? AGY_TUI_DIR;
-  const backupsDir = opts?.backupsDir ?? AGY_TUI_BACKUPS_DIR;
+  const dir = opts?.dir ?? AEOLUS_DIR;
+  const backupsDir = opts?.backupsDir ?? AEOLUS_BACKUPS_DIR;
   const run = opts?.runCommand ?? defaultCommandRunner;
 
   const snippet = messages

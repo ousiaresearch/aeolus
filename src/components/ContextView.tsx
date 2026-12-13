@@ -75,7 +75,7 @@ export function ContextView({
   );
   const sFree = Math.max(0, barWidth - (sCached + sInput + sThought + sOutput));
 
-  // Context Pin bar (synced live with ~/.gemini/agy-tui/token-guard.json)
+  // Context Pin bar (synced live with ~/.gemini/aeolus/token-guard.json)
   const softPin = Math.max(1, state.tokenGuard.softContextPinTokens);
   const hardPin = Math.max(softPin + 1, state.tokenGuard.hardContextPinTokens);
   const pinPct = Math.min(100, (used / hardPin) * 100);

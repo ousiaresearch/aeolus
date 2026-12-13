@@ -116,7 +116,7 @@ describe("Interactive Slash-Command Menu rendering", () => {
   test("typing '/' opens the full menu and narrows live as the user types", async () => {
     const setup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={BASE_STATE}
       />,
@@ -168,7 +168,7 @@ describe("Interactive Slash-Command Menu rendering", () => {
   test("Tab autocompletes the selected command and Enter executes highlighted cockpit command", async () => {
     const setup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={BASE_STATE}
       />,
@@ -194,7 +194,7 @@ describe("Interactive Slash-Command Menu rendering", () => {
     // Separate check: typing "/con" and pressing Enter runs highlighted "/context" and switches tab!
     const execSetup = await testRender(
       <App
-        cwd="/Users/johannross/Projects/agy-tui"
+        cwd="/Users/johannross/Projects/aeolus"
         initialTheme="neon-10"
         offlineTestState={BASE_STATE}
       />,

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 export interface WorktreeInfo {
   path: string;
@@ -9,7 +9,7 @@ export interface WorktreeInfo {
   isMain: boolean;
 }
 
-export const WORKTREES_ROOT = join(AGY_TUI_DIR, "worktrees");
+export const WORKTREES_ROOT = join(AEOLUS_DIR, "worktrees");
 
 function gitSync(args: string[], cwd: string): { ok: boolean; stdout: string; stderr: string } {
   const proc = Bun.spawnSync(["git", ...args], {

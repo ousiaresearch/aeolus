@@ -19,7 +19,7 @@ import {
   type PreflightDeps,
   type PreflightReport,
 } from "../setup/preflight.js";
-import { AGY_TUI_CONFIG_PATH, AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_CONFIG_PATH, AEOLUS_DIR } from "./discovery.js";
 import { buildIdentitySystemPromptAppend } from "./memory.js";
 import { formatBucketSummary } from "./quota.js";
 import { TOKEN_GUARD_CONFIG_PATH } from "./tokenGuardConfig.js";
@@ -85,20 +85,20 @@ function sha256File(filePath: string): { sha: string; mtimeIso: string } | null 
 }
 
 /**
- * Compares bundled `plugins/agy-token-guard/hooks/*` against installed
- * `~/.gemini/config/plugins/agy-token-guard/hooks/*` using SHA-256 + mtime.
+ * Compares bundled `plugins/aeolus-guard/hooks/*` against installed
+ * `~/.gemini/config/plugins/aeolus-guard/hooks/*` using SHA-256 + mtime.
  */
 export function auditPluginHookDrift(
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
 ): HookDriftEntry[] {
-  const bundledHooksDir = join(repoRoot, "plugins", "agy-token-guard", "hooks");
+  const bundledHooksDir = join(repoRoot, "plugins", "aeolus-guard", "hooks");
   const installedHooksDir = join(
     homeDir,
     ".gemini",
     "config",
     "plugins",
-    "agy-token-guard",
+    "aeolus-guard",
     "hooks",
   );
 
@@ -244,9 +244,9 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
   const cwd = deps.cwd ?? process.cwd();
   const homeDir = deps.homeDir ?? homedir();
   const repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
-  const configPath = deps.configPath ?? AGY_TUI_CONFIG_PATH;
+  const configPath = deps.configPath ?? AEOLUS_CONFIG_PATH;
   const tokenGuardConfigPath = deps.tokenGuardConfigPath ?? TOKEN_GUARD_CONFIG_PATH;
-  const identityDir = deps.identityDir ?? AGY_TUI_DIR;
+  const identityDir = deps.identityDir ?? AEOLUS_DIR;
   const remoteConfigPath = deps.remoteConfigPath ?? REMOTE_CONFIG_PATH;
   const telegramTokenPath = deps.telegramTokenPath ?? TELEGRAM_TOKEN_PATH;
   const estopPath = deps.estopPath ?? ESTOP_PATH;
@@ -300,25 +300,25 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     checks.push({
       id: "token_guard_plugin",
       category: "Guardrails",
-      label: "Unified `agy-token-guard` Plugin",
+      label: "Unified `aeolus-guard` Plugin",
       severity: "warn",
       detail: "Not installed or disabled",
-      fixHint: "Run `bun run install:token-guard` or `/setup plugin`",
+      fixHint: "Run `bun run install:plugin` or `/setup plugin`",
     });
   } else if (drifted.length > 0 || missingInstalled.length > 0) {
     checks.push({
       id: "token_guard_plugin",
       category: "Guardrails",
-      label: "Unified `agy-token-guard` Hook Drift",
+      label: "Unified `aeolus-guard` Hook Drift",
       severity: "warn",
       detail: `${drifted.length} drifted, ${missingInstalled.length} missing (${[...drifted, ...missingInstalled].map((h) => h.file).join(", ")})`,
-      fixHint: "Re-sync hooks with `bun run install:token-guard`",
+      fixHint: "Re-sync hooks with `bun run install:plugin`",
     });
   } else {
     checks.push({
       id: "token_guard_plugin",
       category: "Guardrails",
-      label: "Unified `agy-token-guard` Plugin & Hooks",
+      label: "Unified `aeolus-guard` Plugin & Hooks",
       severity: "pass",
       detail: `v${preflight.plugin.version ?? "0.1.0"} · ${hookDrift.length} hook file(s) SHA-256 synced`,
     });
@@ -378,7 +378,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
       label: "Config JSON Integrity",
       severity: "fail",
       detail: `Malformed JSON: ${brokenJson.map((b) => b.name).join(", ")}`,
-      fixHint: "Run `agy-tui setup --reset` (backs up malformed JSON first)",
+      fixHint: "Run `aeolus setup --reset` (backs up malformed JSON first)",
     });
   } else if ((preflight.currentConfig.configVersion ?? 0) < CURRENT_CONFIG_VERSION) {
     checks.push({
@@ -431,7 +431,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     fixHint: estopOn
       ? "Run `/pause off` when ready to resume"
       : tgToken && tgAllowed.length === 0
-        ? "Run `agy-tui gateway --allow-user <YOUR_TG_ID>`"
+        ? "Run `aeolus gateway --allow-user <YOUR_TG_ID>`"
         : undefined,
   });
 
@@ -452,7 +452,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
 
 export function formatDoctorReportText(report: DoctorReport): string {
   const lines = [
-    `agy-tui /doctor — ${report.passCount} pass · ${report.warnCount} warn · ${report.failCount} fail`,
+    `aeolus /doctor — ${report.passCount} pass · ${report.warnCount} warn · ${report.failCount} fail`,
     "────────────────────────────────────────────────────────────",
   ];
   for (const c of report.checks) {

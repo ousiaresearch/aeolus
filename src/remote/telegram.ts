@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { saveJsonAtomic } from "../setup/configBackup.js";
-import { AGY_TUI_DIR } from "../store/discovery.js";
+import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
@@ -688,7 +688,7 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
 }
 
 /**
- * First-party Antigravity Telegram Bot Gateway (`agy-tui gateway` / background `launchd` daemon).
+ * First-party Antigravity Telegram Bot Gateway (`aeolus gateway` / background `launchd` daemon).
  *
  * CRITICAL CONCURRENCY INVARIANT (modeled on Hermes `gateway/`):
  * Long-running `bridge.sendPrompt()` turns ALWAYS execute detached from `pollLoop()` so
@@ -751,8 +751,8 @@ export class TelegramGateway {
         ? opts.receiptsPath
         : opts.apiCall
           ? null
-          : join(AGY_TUI_DIR, "telegram-receipts.json");
-    this.inboundDir = opts.inboundDir ?? join(AGY_TUI_DIR, "inbound");
+          : join(AEOLUS_DIR, "telegram-receipts.json");
+    this.inboundDir = opts.inboundDir ?? join(AEOLUS_DIR, "inbound");
     this.loadReceipts();
   }
 
@@ -899,7 +899,7 @@ export class TelegramGateway {
             this.conflictRetries++;
             const waitSec = Math.min(60, 10 + this.conflictRetries * 10);
             this.log(
-              `Telegram 409 Conflict (#${this.conflictRetries}): another poller is using this bot token (check \`agy-tui daemon status\`). Backing off ${waitSec}s…`,
+              `Telegram 409 Conflict (#${this.conflictRetries}): another poller is using this bot token (check \`aeolus daemon status\`). Backing off ${waitSec}s…`,
             );
             await new Promise((r) => setTimeout(r, waitSec * 1000));
             continue;
@@ -1216,7 +1216,7 @@ export class TelegramGateway {
       const uid = msg.from?.id ?? "unknown";
       const uname = msg.from?.username ? `@${msg.from.username}` : "";
       this.log(
-        `[authz] Blocked unauthorized Telegram message from user_id=${uid} ${uname} (add via: agy-tui gateway --allow-user ${uid})`,
+        `[authz] Blocked unauthorized Telegram message from user_id=${uid} ${uname} (add via: aeolus gateway --allow-user ${uid})`,
       );
       return;
     }
@@ -1323,7 +1323,7 @@ export class TelegramGateway {
       if (!publicUrl) {
         await this.sendTextSafe(
           chatId,
-          "⚠️ **Cellular Mobile Web URL is not active yet.**\nStart with `agy-tui daemon install` or `agy-tui remote --telegram --tunnel auto`.",
+          "⚠️ **Cellular Mobile Web URL is not active yet.**\nStart with `aeolus daemon install` or `aeolus remote --telegram --tunnel auto`.",
         );
         return;
       }

@@ -8,10 +8,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { AGY_TUI_CONFIG_PATH, AGY_TUI_DIR, type AgyTuiConfig } from "../store/discovery.js";
+import { AEOLUS_CONFIG_PATH, AEOLUS_DIR, type AgyTuiConfig } from "../store/discovery.js";
 
 export const CURRENT_CONFIG_VERSION = 1;
-export const AGY_TUI_BACKUPS_DIR = join(AGY_TUI_DIR, "backups");
+export const AEOLUS_BACKUPS_DIR = join(AEOLUS_DIR, "backups");
 export const MAX_BACKUPS_PER_FILE = 5;
 
 function formatBackupTimestamp(now = new Date()): string {
@@ -28,7 +28,7 @@ function formatBackupTimestamp(now = new Date()): string {
  */
 export function listBackupsForFile(
   fileName: string,
-  backupsDir = AGY_TUI_BACKUPS_DIR,
+  backupsDir = AEOLUS_BACKUPS_DIR,
 ): string[] {
   if (!existsSync(backupsDir)) return [];
   const prefix = `${fileName}.`;
@@ -51,7 +51,7 @@ export function listBackupsForFile(
 export function backupConfigFile(
   filePath: string,
   reason = "pre-setup",
-  backupsDir = AGY_TUI_BACKUPS_DIR,
+  backupsDir = AEOLUS_BACKUPS_DIR,
   maxKeep = MAX_BACKUPS_PER_FILE,
   now = new Date(),
 ): string | null {
@@ -128,7 +128,7 @@ export function writeTextAtomic(
     backupPath = backupConfigFile(
       filePath,
       opts.backupReason,
-      opts.backupsDir ?? AGY_TUI_BACKUPS_DIR,
+      opts.backupsDir ?? AEOLUS_BACKUPS_DIR,
       MAX_BACKUPS_PER_FILE,
       opts.now,
     );
@@ -158,10 +158,10 @@ export function saveJsonAtomic(
 
 /**
  * First-run auto-launch check: ONLY returns true when no `config.json` exists yet,
- * so existing users with a configured `~/.gemini/agy-tui/config.json` are never
- * interrupted on bare `agy-tui` startup.
+ * so existing users with a configured `~/.gemini/aeolus/config.json` are never
+ * interrupted on bare `aeolus` startup.
  */
-export function needsFirstRunSetup(configPath = AGY_TUI_CONFIG_PATH): boolean {
+export function needsFirstRunSetup(configPath = AEOLUS_CONFIG_PATH): boolean {
   return !existsSync(configPath);
 }
 

@@ -184,7 +184,7 @@ describe("Remote config, native agy remote-control & QR generator", () => {
     expect(loadTelegramBotToken(tokPath, {})).toBe("12345678:AABBCCDD_token_value");
 
     saveRemoteConfig({ telegramAllowedUsers: ["111"] }, cfgPath);
-    expect(resolveTelegramAllowedUsers(cfgPath, { AGY_TUI_TELEGRAM_ALLOWED_USERS: "222, 111" })).toEqual([
+    expect(resolveTelegramAllowedUsers(cfgPath, { AEOLUS_TELEGRAM_ALLOWED_USERS: "222, 111" })).toEqual([
       "111",
       "222",
     ]);
@@ -395,7 +395,7 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
     expect(split.tail).toBe("Trailing live block");
 
     const toolSummary = formatToolInputSummary(
-      { Path: "/Users/johannross/Projects/agy-tui/src/App.tsx", StartLine: 10, EndLine: 50 },
+      { Path: "/Users/johannross/Projects/aeolus/src/App.tsx", StartLine: 10, EndLine: 50 },
       80,
     );
     expect(toolSummary).toBe("Path=src/App.tsx · StartLine=10 · EndLine=50");
@@ -646,7 +646,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
         initialNativeStatus={{ running: false, instanceName: null, rawOutput: "not running" }}
         initialDaemonStatus={{
           plistInstalled: true,
-          plistPath: "/tmp/com.agy-tui.remote.plist",
+          plistPath: "/tmp/com.aeolus.remote.plist",
           launchdLoaded: true,
           running: true,
           pid: 12345,
@@ -699,7 +699,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       // Press 'c' to copy daemon install command
       mockInput.pressKey("c");
       await renderOnce();
-      expect(copiedCmd).toContain("agy-tui daemon install");
+      expect(copiedCmd).toContain("aeolus daemon install");
     } finally {
       renderer.destroy();
     }
@@ -1035,7 +1035,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
     // Launchd plist verification
     const plist = buildLaunchdPlistXml({
       bunBin: "/opt/homebrew/bin/bun",
-      entryScript: "/Users/test/agy-tui/src/index.tsx",
+      entryScript: "/Users/test/aeolus/src/index.tsx",
       cwd: "/Users/test/project",
       port: 8787,
       host: "127.0.0.1",
@@ -1044,7 +1044,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       withTelegram: true,
       homeDir: "/Users/test",
     });
-    expect(plist).toContain("com.agy-tui.remote");
+    expect(plist).toContain("com.aeolus.remote");
     expect(plist).toContain("<key>NumberOfFiles</key>");
     expect(plist).toContain("<integer>4096</integer>");
     expect(plist).toContain("<key>ExitTimeOut</key>");
@@ -1064,7 +1064,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
     expect(existsSync(pidPath)).toBe(false);
 
     // Install / stop / uninstall lifecycle with mock launchctl
-    const plistPath = join(dir, "com.agy-tui.remote.plist");
+    const plistPath = join(dir, "com.aeolus.remote.plist");
     const launchctlCalls: string[][] = [];
     const mockRun = async (cmd: string[]) => {
       launchctlCalls.push(cmd);

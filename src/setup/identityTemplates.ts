@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGY_TUI_DIR } from "../store/discovery.js";
-import { AGY_TUI_BACKUPS_DIR, writeTextAtomic } from "./configBackup.js";
+import { AEOLUS_DIR } from "../store/discovery.js";
+import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "./configBackup.js";
 
 export type IdentityPresetId = "ousia-editorial" | "minimal-technical" | "blank";
 
@@ -131,7 +131,7 @@ export function getIdentityPresetSummary(presetId: IdentityPresetId): IdentityPr
   };
 }
 
-export function inspectIdentityFiles(dir = AGY_TUI_DIR): IdentityFileStatus[] {
+export function inspectIdentityFiles(dir = AEOLUS_DIR): IdentityFileStatus[] {
   return IDENTITY_FILE_NAMES.map((name) => {
     const filePath = join(dir, name);
     if (!existsSync(filePath)) {
@@ -166,9 +166,9 @@ export function applyIdentityPreset(
     backupsDir?: string;
   },
 ): ApplyIdentityFileResult[] {
-  const dir = opts?.dir ?? AGY_TUI_DIR;
+  const dir = opts?.dir ?? AEOLUS_DIR;
   const overwrite = Boolean(opts?.overwrite);
-  const backupsDir = opts?.backupsDir ?? AGY_TUI_BACKUPS_DIR;
+  const backupsDir = opts?.backupsDir ?? AEOLUS_BACKUPS_DIR;
 
   if (presetId === "blank") {
     return IDENTITY_FILE_NAMES.map((name) => {

@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { discoverEikonCatalog } from "../eikon/parser.js";
 import {
-  AGY_TUI_CONFIG_PATH,
-  AGY_TUI_DIR,
+  AEOLUS_CONFIG_PATH,
+  AEOLUS_DIR,
   loadTuiConfig,
   type AgyTuiConfig,
 } from "../store/discovery.js";
@@ -271,7 +271,7 @@ async function probeTokenGuardPlugin(
 ): Promise<PluginProbe> {
   const configExists = existsSync(tokenGuardConfigPath);
   const bundledDirExists = existsSync(
-    join(repoRoot, "plugins", "agy-token-guard", "plugin.json"),
+    join(repoRoot, "plugins", "aeolus-guard", "plugin.json"),
   );
 
   // First try native `agy plugin list --json`
@@ -288,7 +288,7 @@ async function probeTokenGuardPlugin(
       for (const item of list) {
         if (!item || typeof item !== "object") continue;
         const rec = item as Record<string, unknown>;
-        if (String(rec.name ?? rec.id ?? "") === "agy-token-guard") {
+        if (String(rec.name ?? rec.id ?? "") === "aeolus-guard") {
           return {
             installed: true,
             enabled: rec.enabled !== false && rec.status !== "disabled",
@@ -313,7 +313,7 @@ async function probeTokenGuardPlugin(
   }
 
   // Fallback filesystem probe (handles sandboxed or offline checks gracefully)
-  const fsPluginJson = join(homeDir, ".gemini", "config", "plugins", "agy-token-guard", "plugin.json");
+  const fsPluginJson = join(homeDir, ".gemini", "config", "plugins", "aeolus-guard", "plugin.json");
   if (existsSync(fsPluginJson)) {
     let version: string | null = null;
     try {
@@ -343,15 +343,15 @@ async function probeTokenGuardPlugin(
 }
 
 /**
- * Silent, read-only environment preflight for `agy-tui setup` and `--non-interactive`.
+ * Silent, read-only environment preflight for `aeolus setup` and `--non-interactive`.
  */
 export async function runSetupPreflight(deps: PreflightDeps = {}): Promise<PreflightReport> {
   const cwd = deps.cwd ?? process.cwd();
   const homeDir = deps.homeDir ?? homedir();
   const repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
-  const configPath = deps.configPath ?? AGY_TUI_CONFIG_PATH;
+  const configPath = deps.configPath ?? AEOLUS_CONFIG_PATH;
   const tokenGuardConfigPath = deps.tokenGuardConfigPath ?? TOKEN_GUARD_CONFIG_PATH;
-  const identityDir = deps.identityDir ?? AGY_TUI_DIR;
+  const identityDir = deps.identityDir ?? AEOLUS_DIR;
   const run = deps.runCommand ?? defaultCommandRunner;
   const quotaFetcher = deps.fetchQuota ?? fetchFirstPartyQuota;
 
@@ -399,13 +399,13 @@ export async function runSetupPreflight(deps: PreflightDeps = {}): Promise<Prefl
 }
 
 /**
- * Validate and install the bundled `agy-token-guard` native plugin.
+ * Validate and install the bundled `aeolus-guard` native plugin.
  */
 export async function installBundledTokenGuard(
   repoRoot = DEFAULT_REPO_ROOT,
   run: CommandRunner = defaultCommandRunner,
 ): Promise<{ ok: boolean; message: string }> {
-  const pluginDir = join(repoRoot, "plugins", "agy-token-guard");
+  const pluginDir = join(repoRoot, "plugins", "aeolus-guard");
   if (!existsSync(join(pluginDir, "plugin.json"))) {
     return { ok: false, message: `Bundled plugin missing at ${pluginDir}` };
   }
@@ -426,7 +426,7 @@ export async function installBundledTokenGuard(
     };
   }
 
-  return { ok: true, message: "Validated & installed agy-token-guard plugin" };
+  return { ok: true, message: "Validated & installed aeolus-guard plugin" };
 }
 
 /**

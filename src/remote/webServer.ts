@@ -108,7 +108,7 @@ export function createMobileWebFetchHandler(opts: {
     }
 
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, service: "agy-tui-remote" });
+      return Response.json({ ok: true, service: "aeolus-remote" });
     }
 
     // Authenticated WebSocket upgrade

@@ -1,19 +1,22 @@
 {
-  "name": "agy-tui",
+  "name": "aeolus",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "First-party Antigravity OpenTUI cockpit and agent harness powered by agy acp",
+  "description": "Aeolus — Hermes-inspired first-party Antigravity OpenTUI cockpit, guardrail plugin, and 24/7 remote agent harness powered strictly by agy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ousiaresearch/aeolus.git"
+  },
   "bin": {
-    "agy-tui": "./bin/agy-tui"
+    "aeolus": "./bin/aeolus"
   },
   "scripts": {
     "start": "bun run src/index.tsx",
     "dev": "bun --watch src/index.tsx",
     "build:eikons": "python3 scripts/build_elemental_eikons.py",
-    "validate:plugin": "agy plugin validate --strict ./plugins/agy-token-guard",
-    "install:plugin": "bun run scripts/install_token_guard.ts",
-    "install:token-guard": "bun run scripts/install_token_guard.ts",
+    "validate:plugin": "agy plugin validate --strict ./plugins/aeolus-guard",
+    "install:plugin": "bun run scripts/install_plugin.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"
   },
@@ -24,7 +27,7 @@
   },
   "devDependencies": {
     "@types/bun": "latest",
-    "@types/react": "^19.0.0",
+    "@types/react": "latest",
     "typescript": "^5.7.0"
   }
 }

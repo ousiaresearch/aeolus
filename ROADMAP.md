@@ -1,4 +1,4 @@
-# `agy-tui` — Master Architecture, Visual Polish & Onboarding Roadmap
+# Aeolus (formerly `agy-tui`) — Master Architecture, Visual Polish & Onboarding Roadmap
 
 > Extends [HANDOFF.md](./HANDOFF.md) with approved decisions:
 > 1. **Interleaved Phase 0 + Telemetry:** Phase 1's dual-pool `quota.ts`, `cacheClock.ts`, `token-guard.json` sync, `/pivot`, and `/pin` land inside Phase 0 so `StatusFooter`, `ContextView`, `Sidebar`, and `ModelPickerModal` (`Ctrl+O`) are built once with live telemetry.

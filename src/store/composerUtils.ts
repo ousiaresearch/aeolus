@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 // ── Prompt Stash (Ctrl+S) ─────────────────────────────────────────────────────
 
@@ -19,7 +19,7 @@ export interface StashedPrompt {
   createdAt: string;
 }
 
-export const PROMPT_STASH_PATH = join(AGY_TUI_DIR, "prompt-stash.json");
+export const PROMPT_STASH_PATH = join(AEOLUS_DIR, "prompt-stash.json");
 
 export function loadPromptStash(stashPath = PROMPT_STASH_PATH): StashedPrompt[] {
   try {
@@ -33,7 +33,7 @@ export function loadPromptStash(stashPath = PROMPT_STASH_PATH): StashedPrompt[] 
 
 export function savePromptStash(items: StashedPrompt[], stashPath = PROMPT_STASH_PATH): void {
   try {
-    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    mkdirSync(AEOLUS_DIR, { recursive: true });
     const tmp = `${stashPath}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(items.slice(0, 30), null, 2) + "\n", "utf8");
     renameSync(tmp, stashPath);
@@ -336,7 +336,7 @@ export class WakeLockController {
       return { ok: false, reason: "caffeinate is macOS-only" };
     }
     try {
-      // -i prevents idle sleep; -w <pid> guarantees automatic exit if agy-tui exits
+      // -i prevents idle sleep; -w <pid> guarantees automatic exit if aeolus exits
       this.proc = Bun.spawn(["caffeinate", "-i", "-w", String(process.pid)], {
         stdout: "ignore",
         stderr: "ignore",

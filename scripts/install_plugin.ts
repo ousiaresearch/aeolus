@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Validates and installs the bundled `agy-token-guard` plugin into Antigravity CLI (`agy`)
- * and initializes default config at `~/.gemini/agy-tui/token-guard.json` if absent.
+ * Validates and installs the bundled `aeolus-guard` plugin into Antigravity CLI (`agy`)
+ * and initializes default config at `~/.gemini/aeolus/token-guard.json` if absent.
  */
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -11,8 +11,8 @@ import { dirname, join, resolve } from "node:path";
 import { DEFAULT_TOKEN_GUARD_CONFIG } from "../src/store/tokenGuardConfig.js";
 
 const repoRoot = resolve(dirname(import.meta.path), "..");
-const pluginDir = join(repoRoot, "plugins", "agy-token-guard");
-const configDir = join(homedir(), ".gemini", "agy-tui");
+const pluginDir = join(repoRoot, "plugins", "aeolus-guard");
+const configDir = join(homedir(), ".gemini", "aeolus");
 const configPath = join(configDir, "token-guard.json");
 
 const DEFAULT_CONFIG = DEFAULT_TOKEN_GUARD_CONFIG;
@@ -35,7 +35,7 @@ if (val.code !== 0) {
   process.exit(val.code);
 }
 
-console.log("Installing agy-token-guard into Antigravity...");
+console.log("Installing aeolus-guard into Antigravity...");
 const inst = run(["agy", "plugin", "install", pluginDir]);
 if (inst.stdout) console.log(inst.stdout);
 if (inst.stderr) console.error(inst.stderr);

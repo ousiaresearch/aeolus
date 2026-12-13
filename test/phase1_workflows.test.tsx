@@ -139,8 +139,8 @@ describe("Phase 1+ Cockpit Doctor (hook SHA-256 drift + MCP security + modal)", 
     const fakeCwd = makeTempDir("agy-cwd-");
 
     // Bundled vs installed hooks (1 synced, 1 drifted, 1 missing)
-    const bundledHooks = join(fakeRepo, "plugins", "agy-token-guard", "hooks");
-    const installedHooks = join(fakeHome, ".gemini", "config", "plugins", "agy-token-guard", "hooks");
+    const bundledHooks = join(fakeRepo, "plugins", "aeolus-guard", "hooks");
+    const installedHooks = join(fakeHome, ".gemini", "config", "plugins", "aeolus-guard", "hooks");
     mkdirSync(bundledHooks, { recursive: true });
     mkdirSync(installedHooks, { recursive: true });
     writeFileSync(join(bundledHooks, "read_guard.py"), "print('v2')\n", "utf8");
@@ -179,12 +179,12 @@ describe("Phase 1+ Cockpit Doctor (hook SHA-256 drift + MCP security + modal)", 
       cwd: fakeCwd,
       homeDir: fakeHome,
       repoRoot: fakeRepo,
-      configPath: join(fakeHome, ".gemini", "agy-tui", "config.json"),
-      tokenGuardConfigPath: join(fakeHome, ".gemini", "agy-tui", "token-guard.json"),
-      identityDir: join(fakeHome, ".gemini", "agy-tui"),
-      remoteConfigPath: join(fakeHome, ".gemini", "agy-tui", "remote.json"),
-      telegramTokenPath: join(fakeHome, ".gemini", "agy-tui", "telegram.token"),
-      estopPath: join(fakeHome, ".gemini", "agy-tui", "ESTOP"),
+      configPath: join(fakeHome, ".gemini", "aeolus", "config.json"),
+      tokenGuardConfigPath: join(fakeHome, ".gemini", "aeolus", "token-guard.json"),
+      identityDir: join(fakeHome, ".gemini", "aeolus"),
+      remoteConfigPath: join(fakeHome, ".gemini", "aeolus", "remote.json"),
+      telegramTokenPath: join(fakeHome, ".gemini", "aeolus", "telegram.token"),
+      estopPath: join(fakeHome, ".gemini", "aeolus", "ESTOP"),
       env: {},
       discoverEikonCount: () => 18,
       nativeRcStatus: { running: false, instanceName: null, rawOutput: "not running" },
@@ -205,7 +205,7 @@ describe("Phase 1+ Cockpit Doctor (hook SHA-256 drift + MCP security + modal)", 
         if (cmd[0] === "which") return { exitCode: 0, stdout: "/usr/local/bin/agy", stderr: "" };
         if (cmd[1] === "--version") return { exitCode: 0, stdout: "agy 2.0.1", stderr: "" };
         if (cmd[1] === "plugin") {
-          return { exitCode: 0, stdout: JSON.stringify([{ name: "agy-token-guard", enabled: true, version: "0.1.0" }]), stderr: "" };
+          return { exitCode: 0, stdout: JSON.stringify([{ name: "aeolus-guard", enabled: true, version: "0.1.0" }]), stderr: "" };
         }
         return { exitCode: 0, stdout: "ok", stderr: "" };
       },
@@ -240,7 +240,7 @@ describe("Phase 1+ Cockpit Doctor (hook SHA-256 drift + MCP security + modal)", 
       expect(frame).toContain("Hook Drift");
       mockInput.pressKey("c");
       await renderOnce();
-      expect(copied).toContain("agy-tui /doctor");
+      expect(copied).toContain("aeolus /doctor");
     } finally {
       renderer.destroy();
     }

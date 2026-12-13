@@ -329,14 +329,14 @@ export function isNonInteractiveSetup(
   return (
     opts.nonInteractive ||
     !stdinIsTTY ||
-    env.AGY_TUI_NONINTERACTIVE === "1" ||
+    env.AEOLUS_NONINTERACTIVE === "1" ||
     env.CI === "true"
   );
 }
 
 /**
  * Clean plain-text diagnostics and next-step commands for CI, piped shells,
- * or `agy-tui setup --non-interactive` (never attempts to launch OpenTUI).
+ * or `aeolus setup --non-interactive` (never attempts to launch OpenTUI).
  */
 export function formatNonInteractiveSetupReport(report: PreflightReport): {
   text: string;
@@ -345,7 +345,7 @@ export function formatNonInteractiveSetupReport(report: PreflightReport): {
   const lines: string[] = [];
   const nextSteps: string[] = [];
 
-  lines.push("agy-tui setup — non-interactive readiness check");
+  lines.push("aeolus setup — non-interactive readiness check");
   lines.push("────────────────────────────────────────────────────────────");
 
   if (report.agyBinary.found) {
@@ -368,11 +368,11 @@ export function formatNonInteractiveSetupReport(report: PreflightReport): {
 
   if (report.plugin.installed && report.plugin.enabled) {
     lines.push(
-      `  ✓ agy-token-guard installed${report.plugin.version ? ` v${report.plugin.version}` : ""} (soft ${fmtTokens(report.currentTokenGuard.softContextPinTokens)} / hard ${fmtTokens(report.currentTokenGuard.hardContextPinTokens)})`,
+      `  ✓ aeolus-guard installed${report.plugin.version ? ` v${report.plugin.version}` : ""} (soft ${fmtTokens(report.currentTokenGuard.softContextPinTokens)} / hard ${fmtTokens(report.currentTokenGuard.hardContextPinTokens)})`,
     );
   } else {
-    lines.push("  ⚠ agy-token-guard not installed or disabled");
-    nextSteps.push("bun run install:token-guard");
+    lines.push("  ⚠ aeolus-guard not installed or disabled");
+    nextSteps.push("bun run install:plugin");
   }
 
   lines.push(
@@ -417,7 +417,7 @@ export function formatNonInteractiveSetupReport(report: PreflightReport): {
       lines.push(`  $ ${step}`);
     }
   } else {
-    lines.push("All core checks ready. Run `agy-tui` in an interactive terminal to launch.");
+    lines.push("All core checks ready. Run `aeolus` in an interactive terminal to launch.");
   }
 
   const ok = report.agyBinary.found && report.authenticated;

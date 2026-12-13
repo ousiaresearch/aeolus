@@ -7,11 +7,11 @@ import type { ChatMessage } from "./appStore.js";
 import { ESTOP_PATH, isEstopActive, readEstopReason } from "../remote/remoteConfig.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 import { redactSecrets } from "./redact.js";
 
-export const SCHEDULES_FILE_PATH = join(AGY_TUI_DIR, "schedules.json");
-export const KANBAN_DB_PATH = join(AGY_TUI_DIR, "kanban.db");
+export const SCHEDULES_FILE_PATH = join(AEOLUS_DIR, "schedules.json");
+export const KANBAN_DB_PATH = join(AEOLUS_DIR, "kanban.db");
 
 // ── Concurrent Workspace Tabs (agy acp --process-per-session) ───────────────
 

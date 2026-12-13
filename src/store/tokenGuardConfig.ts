@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 
 export type SecurityGuardAction = "ask" | "deny" | "warn";
 
@@ -31,7 +31,7 @@ export interface TokenGuardConfig {
   verifyOnStopEnabled: boolean;
 }
 
-export const TOKEN_GUARD_CONFIG_PATH = join(AGY_TUI_DIR, "token-guard.json");
+export const TOKEN_GUARD_CONFIG_PATH = join(AEOLUS_DIR, "token-guard.json");
 
 export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   enabled: true,
@@ -78,7 +78,7 @@ export function saveTokenGuardConfig(
 ): TokenGuardConfig {
   const next = { ...loadTokenGuardConfig(configPath), ...patch };
   try {
-    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    mkdirSync(AEOLUS_DIR, { recursive: true });
     const tmp = `${configPath}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
     renameSync(tmp, configPath);

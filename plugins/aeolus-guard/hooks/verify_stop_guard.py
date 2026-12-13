@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stop hook for agy-token-guard: optional verify-on-stop ledger guardrail."""
+"""Stop hook for aeolus-guard: optional verify-on-stop ledger guardrail."""
 
 from __future__ import annotations
 
@@ -63,7 +63,7 @@ def evaluate_stop(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any
     return {
         "decision": "continue",
         "reason": (
-            f"[agy-token-guard] Verify-on-stop gate: {len(edited_files)} code file(s) edited "
+            f"[aeolus-guard] Verify-on-stop gate: {len(edited_files)} code file(s) edited "
             f"without a subsequent passing verification run ({sample}{extra}). "
             f"Run the project's test/typecheck command before finishing."
         ),

@@ -276,7 +276,7 @@ export function CustomizationsView({
             )}
           </box>
 
-          {/* Native agy-token-guard Status Summary */}
+          {/* Native aeolus-guard Status Summary */}
           <box
             flexDirection="column"
             flexShrink={0}
@@ -286,7 +286,7 @@ export function CustomizationsView({
             borderColor={state.tokenGuard.enabled ? p.success : p.warning}
             paddingLeft={1}
             paddingRight={1}
-            title=" agy-token-guard "
+            title=" aeolus-guard "
             titleColor={state.tokenGuard.enabled ? p.success : p.warning}
           >
             <text wrapMode="none">

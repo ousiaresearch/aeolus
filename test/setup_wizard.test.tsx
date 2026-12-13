@@ -45,7 +45,7 @@ import { DEFAULT_TOKEN_GUARD_CONFIG } from "../src/store/tokenGuardConfig.js";
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix = "agy-tui-setup-test-"): string {
+function makeTempDir(prefix = "aeolus-setup-test-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -298,9 +298,9 @@ describe("Phase 0.5 backup, identity, preflight & CLI arg helpers", () => {
     const report = await runSetupPreflight({
       cwd: fakeCwd,
       homeDir: fakeHome,
-      configPath: join(fakeHome, ".gemini", "agy-tui", "config.json"),
-      tokenGuardConfigPath: join(fakeHome, ".gemini", "agy-tui", "token-guard.json"),
-      identityDir: join(fakeHome, ".gemini", "agy-tui"),
+      configPath: join(fakeHome, ".gemini", "aeolus", "config.json"),
+      tokenGuardConfigPath: join(fakeHome, ".gemini", "aeolus", "token-guard.json"),
+      identityDir: join(fakeHome, ".gemini", "aeolus"),
       discoverEikonCount: () => 22,
       fetchQuota: async () => parseAgyUsageJson(SAMPLE_USAGE_JSON),
       runCommand: async (cmd) => {
@@ -309,7 +309,7 @@ describe("Phase 0.5 backup, identity, preflight & CLI arg helpers", () => {
         if (cmd[1] === "plugin") {
           return {
             exitCode: 0,
-            stdout: JSON.stringify([{ name: "agy-token-guard", enabled: true, version: "0.1.0" }]),
+            stdout: JSON.stringify([{ name: "aeolus-guard", enabled: true, version: "0.1.0" }]),
             stderr: "",
           };
         }
@@ -335,7 +335,7 @@ describe("Phase 0.5 backup, identity, preflight & CLI arg helpers", () => {
     expect(p2.setup.nonInteractive).toBe(true);
 
     expect(isNonInteractiveSetup(p1.setup, false, {})).toBe(true);
-    expect(isNonInteractiveSetup(p1.setup, true, { AGY_TUI_NONINTERACTIVE: "1" })).toBe(true);
+    expect(isNonInteractiveSetup(p1.setup, true, { AEOLUS_NONINTERACTIVE: "1" })).toBe(true);
     expect(isNonInteractiveSetup(p1.setup, true, {})).toBe(false);
 
     const okReport = formatNonInteractiveSetupReport(makeMockReport());
@@ -418,7 +418,7 @@ describe("Phase 0.5 OpenTUI SetupWizard interactive rendering", () => {
       mockInput.pressEnter();
       await renderOnce();
       frame = captureCharFrame();
-      expect(frame).toContain("agy-token-guard");
+      expect(frame).toContain("aeolus-guard");
       mockInput.pressArrow("down");
       await renderOnce();
 

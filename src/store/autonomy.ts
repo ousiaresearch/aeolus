@@ -3,10 +3,10 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { ESTOP_PATH, isEstopActive, isProcessAlive, readEstopReason } from "../remote/remoteConfig.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
-import { AGY_TUI_DIR } from "./discovery.js";
+import { AEOLUS_DIR } from "./discovery.js";
 import { runVerifySuite, type VerifyRunReport } from "./verify.js";
 
-export const GOALS_STATE_PATH = join(AGY_TUI_DIR, "goals.json");
+export const GOALS_STATE_PATH = join(AEOLUS_DIR, "goals.json");
 export const LOOP_SENTINEL = "LOOP_COMPLETE";
 
 export type GoalStatus =

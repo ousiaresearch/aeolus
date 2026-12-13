@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreInvocation hook for agy-token-guard: tracks context ceiling & cold-cache compact windows."""
+"""PreInvocation hook for aeolus-guard: tracks context ceiling & cold-cache compact windows."""
 
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ def state_file_path(payload: dict[str, Any]) -> Path:
     art_dir = payload.get("artifactDirectoryPath")
     if isinstance(art_dir, str) and art_dir.strip():
         return Path(art_dir).expanduser() / "scratch" / ".token_guard_state.json"
-    return Path.home() / ".gemini" / "agy-tui" / ".token_guard_state.json"
+    return Path.home() / ".gemini" / "aeolus" / ".token_guard_state.json"
 
 
 def load_state(path: Path) -> dict[str, Any]:
@@ -221,7 +221,7 @@ def evaluate_invocation(
         )
         if nudge_hard:
             model_msg = (
-                f"[agy-token-guard] Active context is {fmt_k(ctx)} tokens. "
+                f"[aeolus-guard] Active context is {fmt_k(ctx)} tokens. "
                 f"Keep tool outputs concise, delegate multi-file searches to the research subagent, "
                 f"and suggest /compact at the end of this step."
             )

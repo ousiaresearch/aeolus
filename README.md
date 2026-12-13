@@ -1,68 +1,79 @@
-# `agy-tui` — Antigravity Elemental OpenTUI Workbench
+# Aeolus
 
-An editorial, autonomous terminal cockpit for **Google Antigravity (`agy`)** built with **Bun**, **React 19**, **OpenTUI**, **SQLite (`bun:sqlite` FTS5)**, and **Risomorphism-1911** `48×24` `.eikon` animations.
+**Keeper of the elemental winds — a Hermes-inspired autonomous agent harness, OpenTUI cockpit, native guardrail plugin, and 24/7 VPS remote hub built natively on Google Antigravity (`agy`).**
 
-Powered 100% by first-party `agy` limits (`agy acp`, `agy -p`, `agy usage --json`, `agy conversations`, `agy mcp`, `agy plugin`, `agy remote-control`) — **zero third-party API keys**.
+> *Hermes is the messenger of the gods; **Aeolus** is the keeper who harnesses the winds and gases (`1 H`, `6 C`, `10 Ne`, `18 Ar`).*
+
+Built with **Bun**, **React 19**, **OpenTUI**, **SQLite (`bun:sqlite` FTS5)**, and **Risomorphism-1911** `48×24` `.eikon` v1 animations. Powered **100% by first-party `agy` limits** (`agy acp`, `agy -p`, `agy usage --json`, `agy conversations`, `agy mcp`, `agy plugin`, `agy remote-control`) — **zero third-party LLM API keys**.
+
+---
+
+## Why Aeolus?
+
+Third-party coding harnesses (like Hermes Agent and OpenClaw) only have official Google subscription OAuth access for **Google AI Ultra** — leaving **Google AI Pro** (plus Free, Workspace, and Family plans) locked out unless you pay per token via API keys or risk ToS-violating OAuth token scrapers.
+
+Aeolus takes a different path:
+
+1. **Works on Google AI Pro (and Free / Workspace / Ultra):** If the official `agy` CLI runs on your Google account, Aeolus runs on your account — zero $250/mo Ultra requirement and zero third-party API keys.
+2. **100% ToS-Compliant by Construction:** Never scrapes OAuth tokens or proxies credentials. Orchestrates strictly through Google's official, unmodified `agy acp`, headless `agy -p`, and native `agy plugin` interfaces.
+3. **Unlocks *Both* First-Party Antigravity Quota Pools (`Gemini` + `Claude/GPT`):** Live dual-pool telemetry (`agy usage --json`), one-command `/pivot`, prompt-cache TTL warmth clock, and soft/hard context pins synced directly with native AGY hooks.
+4. **24/7 VPS-Ready Remote Hub:** Run Aeolus headless on an Ubuntu/Debian VPS (`systemd --user`) or macOS (`launchd`) with a loopback-hardened Mobile Web PWA, persistent Named Cloudflare Tunnel (zero open inbound ports), and Telegram Bot Gateway with inline approval buttons.
+
+---
+
+## Acknowledgments & Inspiration
+
+Aeolus is deeply inspired by and gratefully credits:
+- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)** by Nous Research — whose harness architecture, approval/guardrail discipline, `/goal`, `/loop`, `/btw`, `/rewind`, `/kanban`, skill hygiene, and Telegram gateway ergonomics directly shaped Aeolus's first-party Antigravity adaptations.
+- **Hermes TUI & OpenTUI (`liftaris/herm` / `@opentui/react`)** — whose terminal-native React/OpenTUI cockpit design inspired Aeolus's interactive layout, focus layers, and micro-craft.
 
 ---
 
 ## Key Capabilities
 
-### Elemental UI, Telemetry & Onboarding (Phases 0 & 0.5)
-- **Elemental Themes & Auto-Morph:** Periodic-table palettes (`10 Ne`, `06 C`, `01 H`, `18 Ar`, `✦ Or`, `◈ At`, `vellum-light`) with animated `.eikon` stage rail (`braille` & `d30`).
-- **Live Dual-Pool Quota & Prompt-Cache Clock:** Real-time polling of `Gemini` and `Claude/GPT` quota buckets (`agy usage --json`), warm-cache TTL countdown, cache-hit telemetry, and smart `/pivot`.
-- **Interactive Onboarding (`agy-tui setup`):** Express (~10s) and Full Guided (~60s) calibration for auth, `agy-token-guard`, theme, model/effort, identity files, and MCP budget hygiene.
+### Elemental Cockpit, 5-Section Control Center & Onboarding
+- **Elemental Themes & Auto-Morph:** Periodic-table palettes (`10 Ne`, `06 C`, `01 H`, `18 Ar`, `✦ Or`, `◈ At`, `vellum-light`) with animated Risomorphism-1911 `.eikon` stage rail (`braille` & `d30`).
+- **5-Section Config Control Center (`Alt+5`):** Full TUI-to-CLI parity across `[1] Appearance`, `[2] Models & Modes`, `[3] CLI/ACP Flags` (`--sandbox`, `--yolo`, `--process-per-session`, `--disable-telemetry`, `--agent`, `--worktree`, `--remote-control`, `--ide-mcp-port`, `--log-file`, plus live `r` ACP restart), `[4] Guardrails` (`token-guard.json`), and `[5] Remote & Tunnel` (`remote.json`).
+- **Live Dual-Pool Quota & Prompt-Cache Clock:** Real-time polling of `Gemini` and `Claude/GPT` quota buckets, warm-cache TTL countdown, cache-hit telemetry, and smart `/pivot`.
+- **Interactive Onboarding (`aeolus setup`):** Express (~10s) and Full Guided (~60s) setup for auth, `aeolus-guard`, theme, model/effort, identity files (`SOUL.md`, `USER.md`, `MEMORY.md`), and MCP budget hygiene.
 
-### Reliable Clipboard, Redaction & Mobile Remote Control (Phase 0.75)
-- **Dual-Transport Copy/Paste:** Native `pbcopy`/`pbpaste` + OSC 52, bracketed paste up to 32K chars, secret-redacted `/copy [last|code|all|raw]`, and `/mouse` toggle.
-- **Telegram Bot Gateway (`agy-tui gateway`):** Non-blocking long polling, rich Markdown → Telegram HTML formatting, fail-closed user allowlist, inline **Approve / Always / Deny** tool buttons.
-- **iPhone Mobile Web PWA (`agy-tui remote` / `agy-tui daemon`):** Zero-dependency Bun HTTP+WebSocket companion with automatic cellular HTTPS tunnel (`cloudflared`/`tailscale`), QR code, and macOS `launchd` background daemon.
-
-### Guardrails, Safety & Power Composer (Phases 1+ & 2+)
-- **Unified Native Plugin (`plugins/agy-token-guard/`):** Bundled `PreToolUse`, `PostToolUse`, `PreInvocation`, and `Stop` hooks covering read caps, context governor, 25 static code-security rules, credential-path guard, loop/cycle detection, duplicate-output stubbing, Unicode TAG/prompt-injection scanning, subdirectory `AGENTS.md` hints, and verify-on-stop.
+### Guardrails, Safety & Power Composer
+- **Unified Native Plugin ([`plugins/aeolus-guard/`](./plugins/aeolus-guard/)):** Bundled `PreToolUse`, `PostToolUse`, `PreInvocation`, and `Stop` hooks covering read caps, context governor, 25 static code-security rules, credential-path block, loop/cycle detection, duplicate-output stubbing, Unicode TAG/prompt-injection scanning, subdirectory `AGENTS.md` hints, fast post-edit syntax/LSP checks, and verify-on-stop.
 - **Approval Ergonomics & Safety:** Inline **"No, and tell AGY…"** (`t`) steering, `/guardian` (`off|advisory|smart`), staged write approval queue (`/pending` for `MEMORY.md`/`SKILL.md`), shadow-git checkpoints (`/rollback`, `/rewind`/`/undo`, `Esc Esc`), zero-token `/verify`, `/diff`, `/worktree`, and global `ESTOP` (`/pause`).
-- **Power Composer:** 1→6 line multiline `<textarea>`, live prompt queue + `/steer`, prompt stash (`Ctrl+S`), `$EDITOR` (`Ctrl+G`), collapsible paste chips (`Ctrl+P`), `!cmd` / `{!cmd}`, `@file` fuzzy autocomplete, clipboard image paste, and `/focus`, `/density`, `/details`, `/wake`.
+- **Power Composer & Clipboard:** Multiline `<textarea>`, live prompt queue + `/steer`, prompt stash (`Ctrl+S`), `$EDITOR` (`Ctrl+G`), collapsible paste chips (`Ctrl+P`), `!cmd` / `{!cmd}`, `@file` fuzzy autocomplete, clipboard image paste, dual-transport `pbcopy`/`wl-copy`/`xclip` + OSC 52, secret-redacted `/copy`, and `/mouse`.
 
-### Autonomy, Knowledge, Search & Multi-Session (Phase 3+)
-- **Standing `/goal` Contracts & `/loop`:**
-  - `/goal <objective> [--freeze path1,path2] [--verify cmd] [--wait-pid pid] [--max n]` — SHA-256 anti-cheat freeze gates, external PID wait barriers, automatic verification gates, and compact `GoalBar`.
-  - `/loop <prompt> [--max 10] [--base 5s] [--max-delay 5m]` — Self-paced exponential-backoff autonomous loop with `LOOP_COMPLETE` sentinel detection, `max_ticks` cap, `LoopBar`, and mandatory `ESTOP` gating.
-- **Unified `bun:sqlite` `FTS5` Session Search + `/insights` + `/save`:**
-  - `/search [query]` (`agy-tui search <query>`) — Incremental, secret-redacted FTS5 full-text search across `agy`, `~/.hermes/`, `~/.claude/`, and `~/.codex/` transcripts (strictly skipping `.env`, `auth.json`, `credentials/`).
-  - `/insights` (`agy-tui insights`) — First-party pool mix, cache hit %, top tools, and top workspaces dashboard.
-  - `/save [md|json|html] [path]` — Secret-redacted Markdown, JSON, or dark-editorial HTML session export.
-- **Knowledge & Skills Hygiene (`/refine`, `/skills audit|lint`, `/curator`):**
-  - `/refine [focus]` — Prefix-cache-sharing ACP `session/fork` (with headless `agy -p` fallback) that distills session lessons into staged `/pending` writes for `MEMORY.md`/`SKILL.md`.
-  - `/skills audit|lint` & `/curator` — `skills_guard` + script security audit (Unicode TAG, prompt injection, dangerous `eval`/`shell=True`/pipe-to-shell/secret rules), `SKILL.md` linter, and lifecycle archiving with `.tar.gz` backups + `.archive/`.
-- **Multi-Session & Background Orchestration (`/agents`, `/tab`, `/schedule`, `/kanban`):**
-  - `/agents` — Live dock for subagents/forks, background jobs (`/bg`), workspace tabs, scheduled automations, and one-key **Stop Fan-Out** (`x` or `/agents stop-all`).
-  - `/tab new [path] | list | <n> | close` — Concurrent isolated workspace tabs (`agy acp --process-per-session`).
-  - `/schedule` (`agy-tui schedule [list|add|run|tick|rm]`) — Cron-scheduled headless `agy -p` automations (`ESTOP`-gated).
-  - `/kanban` (`agy-tui kanban [list|ready|add|dep|move|rm]`) — Durable SQLite dependency DAG board with DFS cycle detection and topological ready queue.
+### Autonomy, Cross-Harness Search & 24/7 Remote Hub
+- **Standing `/goal` Contracts & `/loop`:** SHA-256 `--freeze` anti-cheat gates, external PID wait barriers, automatic verification gates, and exponential-backoff `/loop` with `LOOP_COMPLETE` sentinel and `ESTOP` gating.
+- **Unified `bun:sqlite` `FTS5` Session Search + `/insights` + `/save`:** Full-text, secret-redacted search across `agy`, `~/.hermes/`, `~/.claude/`, and `~/.codex/` transcripts + pool/cache/tool analytics + MD/JSON/HTML export.
+- **Knowledge, Skills & Multi-Session Orchestration:** `/refine`, `/skills audit|lint`, `/curator`, `/agents` dock with Stop Fan-Out, `/tab` (`--process-per-session`), `/schedule` cron automations, and SQLite DAG `/kanban`.
+- **Telegram Gateway, Mobile PWA & Background Daemons (`launchd` + `systemd`):** `aeolus daemon install` configures macOS `launchd` (`com.aeolus.remote`) or Linux `systemd --user` (`aeolus-remote.service`), binding `127.0.0.1` behind a persistent Named Cloudflare Tunnel, Tailscale Serve, or Quick Tunnel. See **[docs/VPS_DEPLOY.md](./docs/VPS_DEPLOY.md)** for full Ubuntu/Debian VPS setup.
 
 ---
 
 ## Quick Start
 
 ```bash
-# Install dependencies & link binary
+# Install dependencies & unified native AGY guardrail plugin
 bun install
 bun run install:plugin
 
+# Link the `aeolus` CLI globally (optional)
+ln -sf "$(pwd)/bin/aeolus" "$HOME/.local/bin/aeolus"
+
 # Launch interactive cockpit (runs first-time onboarding automatically)
-bun run start
+aeolus
 
-# Or launch with isolated per-tab ACP workers or git worktree
-agy-tui --process-per-session
-agy-tui -w feat-branch
+# Or launch with CLI flags (all mirrored in the Config tab)
+aeolus --process-per-session --sandbox
+aeolus -w feat-branch --model "gemini-4-neon-high" --effort xhigh
 
-# Headless CLI subcommands
-agy-tui setup --non-interactive
-agy-tui search "telegram formatter"
-agy-tui insights
-agy-tui schedule add "*/30 * * * *" "Check git status and report uncommitted changes"
-agy-tui kanban add "Ship Phase 3+ release"
-agy-tui daemon install
+# Headless CLI & 24/7 daemon commands
+aeolus setup --non-interactive
+aeolus search "telegram formatter"
+aeolus insights
+aeolus schedule add "*/30 * * * *" "Check git status and report uncommitted changes"
+aeolus kanban add "Deploy Aeolus on VPS"
+aeolus daemon install --tunnel cloudflared-named --tunnel-name <name> --tunnel-url https://aeolus.example.com
 ```
 
 ## Keybindings

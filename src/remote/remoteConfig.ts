@@ -10,14 +10,14 @@ import {
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { saveJsonAtomic } from "../setup/configBackup.js";
-import { AGY_TUI_DIR } from "../store/discovery.js";
+import { AEOLUS_DIR } from "../store/discovery.js";
 
-export const REMOTE_CONFIG_PATH = join(AGY_TUI_DIR, "remote.json");
-export const TELEGRAM_TOKEN_PATH = join(AGY_TUI_DIR, "telegram.token");
-export const ESTOP_PATH = join(AGY_TUI_DIR, "ESTOP");
-export const REMOTE_DAEMON_STATE_PATH = join(AGY_TUI_DIR, "remote-daemon.json");
-export const REMOTE_DAEMON_PID_PATH = join(AGY_TUI_DIR, "remote-daemon.pid");
-export const REMOTE_LOGS_DIR = join(AGY_TUI_DIR, "logs");
+export const REMOTE_CONFIG_PATH = join(AEOLUS_DIR, "remote.json");
+export const TELEGRAM_TOKEN_PATH = join(AEOLUS_DIR, "telegram.token");
+export const ESTOP_PATH = join(AEOLUS_DIR, "ESTOP");
+export const REMOTE_DAEMON_STATE_PATH = join(AEOLUS_DIR, "remote-daemon.json");
+export const REMOTE_DAEMON_PID_PATH = join(AEOLUS_DIR, "remote-daemon.pid");
+export const REMOTE_LOGS_DIR = join(AEOLUS_DIR, "logs");
 
 export type RemoteTunnelMode =
   | "auto"
@@ -165,13 +165,13 @@ export function saveRemoteConfig(
 
 /**
  * Resolve or lazily generate a persistent bearer token for the Mobile Web Companion PWA.
- * Environment variable `AGY_TUI_REMOTE_TOKEN` overrides the stored token.
+ * Environment variable `AEOLUS_REMOTE_TOKEN` overrides the stored token.
  */
 export function ensureWebBearerToken(
   configPath = REMOTE_CONFIG_PATH,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const fromEnv = env.AGY_TUI_REMOTE_TOKEN?.trim();
+  const fromEnv = env.AEOLUS_REMOTE_TOKEN?.trim();
   if (fromEnv) return fromEnv;
   const cfg = loadRemoteConfig(configPath);
   if (cfg.webToken) return cfg.webToken;
@@ -181,14 +181,14 @@ export function ensureWebBearerToken(
 }
 
 /**
- * Resolve the Telegram Bot Token (env `AGY_TUI_TELEGRAM_BOT_TOKEN` > `~/.gemini/agy-tui/telegram.token`).
+ * Resolve the Telegram Bot Token (env `AEOLUS_TELEGRAM_BOT_TOKEN` > `~/.gemini/aeolus/telegram.token`).
  * Never logs or returns the token in public config dumps.
  */
 export function loadTelegramBotToken(
   tokenPath = TELEGRAM_TOKEN_PATH,
   env: Record<string, string | undefined> = process.env,
 ): string | null {
-  const envTok = env.AGY_TUI_TELEGRAM_BOT_TOKEN?.trim();
+  const envTok = env.AEOLUS_TELEGRAM_BOT_TOKEN?.trim();
   if (envTok) return envTok;
   if (!existsSync(tokenPath)) return null;
   try {
@@ -200,7 +200,7 @@ export function loadTelegramBotToken(
 }
 
 export function saveTelegramBotToken(token: string, tokenPath = TELEGRAM_TOKEN_PATH): void {
-  mkdirSync(AGY_TUI_DIR, { recursive: true });
+  mkdirSync(AEOLUS_DIR, { recursive: true });
   writeFileSync(tokenPath, token.trim() + "\n", { encoding: "utf8", mode: 0o600 });
   try {
     chmodSync(tokenPath, 0o600);
@@ -211,7 +211,7 @@ export function saveTelegramBotToken(token: string, tokenPath = TELEGRAM_TOKEN_P
 
 /**
  * Resolve allowed Telegram user IDs (strict fail-closed: empty list denies all users).
- * Combines `AGY_TUI_TELEGRAM_ALLOWED_USERS` (comma-separated) with `remote.json`.
+ * Combines `AEOLUS_TELEGRAM_ALLOWED_USERS` (comma-separated) with `remote.json`.
  */
 export function resolveTelegramAllowedUsers(
   configPath = REMOTE_CONFIG_PATH,
@@ -222,7 +222,7 @@ export function resolveTelegramAllowedUsers(
   for (const id of cfg.telegramAllowedUsers) {
     if (id.trim()) set.add(id.trim());
   }
-  const envList = env.AGY_TUI_TELEGRAM_ALLOWED_USERS ?? "";
+  const envList = env.AEOLUS_TELEGRAM_ALLOWED_USERS ?? "";
   for (const part of envList.split(",")) {
     const trimmed = part.trim();
     if (trimmed) set.add(trimmed);
@@ -251,7 +251,7 @@ export function setEstopState(
   estopPath = ESTOP_PATH,
 ): boolean {
   if (paused) {
-    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    mkdirSync(AEOLUS_DIR, { recursive: true });
     writeFileSync(estopPath, `${reason} (${new Date().toISOString()})\n`, "utf8");
     return true;
   }

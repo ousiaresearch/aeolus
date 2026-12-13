@@ -1,6 +1,6 @@
 import {
-  AGY_TUI_CONFIG_PATH,
-  AGY_TUI_DIR,
+  AEOLUS_CONFIG_PATH,
+  AEOLUS_DIR,
   DEFAULT_TUI_CONFIG,
   type AgyTuiConfig,
 } from "../store/discovery.js";
@@ -12,7 +12,7 @@ import {
 } from "../store/tokenGuardConfig.js";
 import type { SetupMode, SetupSectionId } from "./cliArgs.js";
 import {
-  AGY_TUI_BACKUPS_DIR,
+  AEOLUS_BACKUPS_DIR,
   CURRENT_CONFIG_VERSION,
   saveJsonAtomic,
 } from "./configBackup.js";
@@ -78,7 +78,7 @@ export const PIN_PRESETS: PinPresetSpec[] = [
   {
     id: "keep",
     label: "Keep Existing Settings",
-    summary: "Do not modify ~/.gemini/agy-tui/token-guard.json",
+    summary: "Do not modify ~/.gemini/aeolus/token-guard.json",
     patch: null,
   },
   {
@@ -221,10 +221,10 @@ export function commitSetupDraft(
   const now = opts.now ?? new Date();
   const committedAt = now.toISOString();
   const backupReason = opts.reset ? "pre-reset" : "pre-setup";
-  const configPath = opts.configPath ?? AGY_TUI_CONFIG_PATH;
+  const configPath = opts.configPath ?? AEOLUS_CONFIG_PATH;
   const tokenGuardConfigPath = opts.tokenGuardConfigPath ?? TOKEN_GUARD_CONFIG_PATH;
-  const identityDir = opts.identityDir ?? AGY_TUI_DIR;
-  const backupsDir = opts.backupsDir ?? AGY_TUI_BACKUPS_DIR;
+  const identityDir = opts.identityDir ?? AEOLUS_DIR;
+  const backupsDir = opts.backupsDir ?? AEOLUS_BACKUPS_DIR;
 
   const baseConfig: AgyTuiConfig = opts.reset
     ? { ...DEFAULT_TUI_CONFIG }

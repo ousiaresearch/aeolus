@@ -51,24 +51,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 
 def config_path() -> Path:
-    override = os.environ.get("AGY_TOKEN_GUARD_CONFIG", "").strip()
+    override = os.environ.get("AEOLUS_GUARD_CONFIG", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".gemini" / "agy-tui" / "token-guard.json"
+    return Path.home() / ".gemini" / "aeolus" / "token-guard.json"
 
 
 def verify_ledger_path() -> Path:
-    override = os.environ.get("AGY_VERIFY_LEDGER_PATH", "").strip()
+    override = os.environ.get("AEOLUS_VERIFY_LEDGER_PATH", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".gemini" / "agy-tui" / "verify-ledger.json"
+    return Path.home() / ".gemini" / "aeolus" / "verify-ledger.json"
 
 
 def guardrail_state_path(payload: dict[str, Any]) -> Path:
     art_dir = payload.get("artifactDirectoryPath")
     if isinstance(art_dir, str) and art_dir.strip():
         return Path(art_dir).expanduser() / "scratch" / ".guardrail_state.json"
-    return Path.home() / ".gemini" / "agy-tui" / ".guardrail_state.json"
+    return Path.home() / ".gemini" / "aeolus" / ".guardrail_state.json"
 
 
 def load_json_dict(path: Path) -> dict[str, Any]:
