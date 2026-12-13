@@ -10,7 +10,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-from token_guard_config import load_config
+from token_guard_config import (
+    guardrail_state_path,
+    load_config,
+    load_json_dict,
+    save_json_dict,
+)
 
 TAIL_READ_BYTES = 262_144  # 256 KB tail window is plenty for recent PLANNER_RESPONSE steps
 
@@ -112,6 +117,22 @@ def fmt_idle(seconds: float) -> str:
     return f"{secs}s"
 
 
+def drain_guardrail_advisories(payload: dict[str, Any]) -> list[str]:
+    g_path = guardrail_state_path(payload)
+    state = load_json_dict(g_path)
+    conv_id = str(payload.get("conversationId") or "default")
+    conv = state.get(conv_id)
+    if not isinstance(conv, dict):
+        return []
+    advisories = conv.get("pendingAdvisories")
+    if not isinstance(advisories, list) or not advisories:
+        return []
+    conv["pendingAdvisories"] = []
+    state[conv_id] = conv
+    save_json_dict(g_path, state)
+    return [str(a) for a in advisories if isinstance(a, str) and a.strip()]
+
+
 def evaluate_invocation(
     payload: dict[str, Any],
     cfg: dict[str, Any],
@@ -121,16 +142,39 @@ def evaluate_invocation(
     if not cfg.get("enabled", True):
         return {}
 
-    # Critical path: only check once per user turn (invocationNum == 0)
+    inject_steps: list[dict[str, Any]] = []
+
+    # Drain any pending advisories queued by security_guard / post_tool_guard on ANY invocation
+    advisories = drain_guardrail_advisories(payload)
+    if advisories:
+        combined = "\n".join(advisories)
+        inject_steps.append(
+            {
+                "systemMessage": {
+                    "systemMessage": combined,
+                    "metadata": {
+                        "user_markdown": "\n".join(f"> {a}" for a in advisories),
+                    },
+                }
+            }
+        )
+
+    # Critical path: only check context ceiling once per user turn (invocationNum == 0)
     if int(payload.get("invocationNum") or 0) != 0:
+        if inject_steps:
+            return {"injectSteps": inject_steps, "terminationBehavior": ""}
         return {}
 
     raw_transcript = payload.get("transcriptPath")
     if not isinstance(raw_transcript, str) or not raw_transcript.strip():
+        if inject_steps:
+            return {"injectSteps": inject_steps, "terminationBehavior": ""}
         return {}
 
     usage = read_latest_usage(Path(raw_transcript).expanduser())
     if not usage:
+        if inject_steps:
+            return {"injectSteps": inject_steps, "terminationBehavior": ""}
         return {}
 
     conv_id = str(payload.get("conversationId") or "default")
@@ -157,6 +201,8 @@ def evaluate_invocation(
         if conv_state:
             state.pop(conv_id, None)
             save_state(s_path, state)
+        if inject_steps:
+            return {"injectSteps": inject_steps, "terminationBehavior": ""}
         return {}
 
     is_cold = idle_secs >= cold_idle and ctx >= cold_min
@@ -194,13 +240,10 @@ def evaluate_invocation(
             f"Consider `/compact` at your next milestone."
         )
 
-    if not changed or not user_md:
-        return {}
-
-    state[conv_id] = conv_state
-    save_state(s_path, state)
-    return {
-        "injectSteps": [
+    if changed and user_md:
+        state[conv_id] = conv_state
+        save_state(s_path, state)
+        inject_steps.append(
             {
                 "systemMessage": {
                     "systemMessage": model_msg,
@@ -209,7 +252,13 @@ def evaluate_invocation(
                     },
                 }
             }
-        ],
+        )
+
+    if not inject_steps:
+        return {}
+
+    return {
+        "injectSteps": inject_steps,
         "terminationBehavior": "",
     }
 

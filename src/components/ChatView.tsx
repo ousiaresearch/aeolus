@@ -1,8 +1,16 @@
-import { pathToFiletype, type ScrollBoxRenderable, type SyntaxStyle } from "@opentui/core";
-import { useState, type RefObject } from "react";
+import {
+  defaultTextareaKeyBindings,
+  pathToFiletype,
+  type KeyBinding,
+  type ScrollBoxRenderable,
+  type SyntaxStyle,
+  type TextareaRenderable,
+} from "@opentui/core";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { AcpToolCall } from "../acp/types.js";
 import type { EikonAsset } from "../eikon/types.js";
-import type { AppState, ChatMessage, CockpitTab } from "../store/appStore.js";
+import type { AppState, ChatDensity, ChatMessage, CockpitTab } from "../store/appStore.js";
+import type { ClipboardImageAttachment, PasteChip } from "../store/composerUtils.js";
 import { formatBucketSummary } from "../store/quota.js";
 import {
   COCKPIT_SLASH_COMMANDS,
@@ -16,6 +24,26 @@ import { fmtClockTime, fmtDuration, tintHex, truncate } from "../utils/format.js
 import { EikonStage } from "./EikonStage.js";
 
 export const LOCAL_SLASH_COMMANDS = COCKPIT_SLASH_COMMANDS;
+
+const COMPOSER_TEXTAREA_KEYBINDINGS: KeyBinding[] = [
+  ...defaultTextareaKeyBindings.filter(
+    (b) =>
+      !(b.name === "return" && !b.shift && !b.meta && !b.ctrl) &&
+      !(b.name === "kpenter" && !b.shift && !b.meta && !b.ctrl),
+  ),
+  { name: "return", action: "submit" },
+  { name: "kpenter", action: "submit" },
+  { name: "return", shift: true, action: "newline" },
+  { name: "kpenter", shift: true, action: "newline" },
+  { name: "j", ctrl: true, action: "newline" },
+];
+
+const AMBIENT_TOOL_CHARMS = [
+  "✦ resonating",
+  "◈ crystallizing",
+  "◇ distilling",
+  "✧ synthesizing",
+];
 
 interface ChatViewProps {
   state: AppState;
@@ -32,10 +60,18 @@ interface ChatViewProps {
   slashMatches: SlashCommandEntry[];
   slashSelectedIdx: number;
   slashTotalCount: number;
+  atMenuOpen?: boolean;
+  atMatches?: string[];
+  atSelectedIdx?: number;
+  pasteChips?: PasteChip[];
+  pasteChipsExpanded?: boolean;
+  attachedImages?: ClipboardImageAttachment[];
+  stashCount?: number;
   scrollRef?: RefObject<ScrollBoxRenderable | null>;
   onDraftChange: (val: string) => void;
   onSubmit: (val: string) => void;
   onPickSlash?: (entry: SlashCommandEntry) => void;
+  onPickAtFile?: (filePath: string) => void;
   onSelectTab?: (tab: CockpitTab) => void;
   onOpenModelPicker?: () => void;
   onOpenSessionSwitcher?: () => void;
@@ -53,16 +89,20 @@ function ToolCallRow({
   theme,
   syntaxStyle,
   paneWidth,
+  defaultDetailsExpanded = false,
 }: {
   tc: AcpToolCall;
   isLast: boolean;
   theme: AgyTheme;
   syntaxStyle: SyntaxStyle | null;
   paneWidth: number;
+  defaultDetailsExpanded?: boolean;
 }) {
-  const [expanded, setExpanded] = useState(
-    Boolean(tc.diffText) || tc.status === "failed",
-  );
+  const [localExpanded, setLocalExpanded] = useState<boolean | null>(null);
+  const expanded =
+    localExpanded !== null
+      ? localExpanded
+      : defaultDetailsExpanded || Boolean(tc.diffText) || tc.status === "failed";
   const p = theme.palette;
   const branchGlyph = isLast ? "└─" : "├─";
   const icon =
@@ -82,6 +122,14 @@ function ToolCallRow({
 
   const durationMs =
     tc.completedAt && tc.startedAt ? Math.max(0, tc.completedAt - tc.startedAt) : undefined;
+  const runningElapsedMs =
+    !tc.completedAt && tc.status === "in_progress" && tc.startedAt
+      ? Math.max(0, Date.now() - tc.startedAt)
+      : 0;
+  const ambientCharm =
+    runningElapsedMs >= 8000
+      ? ` · ${AMBIENT_TOOL_CHARMS[Math.floor(runningElapsedMs / 3000) % AMBIENT_TOOL_CHARMS.length]} (${fmtDuration(runningElapsedMs)})`
+      : "";
   const durationLabel = durationMs !== undefined ? ` (${fmtDuration(durationMs)})` : "";
 
   const inputSummary =
@@ -117,7 +165,7 @@ function ToolCallRow({
         paddingLeft={1}
         paddingRight={1}
         onMouseDown={() => {
-          if (hasDetails) setExpanded((v) => !v);
+          if (hasDetails) setLocalExpanded(!expanded);
         }}
       >
         <text wrapMode="none">
@@ -127,7 +175,11 @@ function ToolCallRow({
           </span>
           {tc.kind ? <span fg={p.textMuted}>{` [${tc.kind}]`}</span> : null}
           {durationLabel ? <span fg={p.textMuted}>{durationLabel}</span> : null}
-          {!durationLabel ? <span fg={p.textMuted}>{` · ${tc.status}`}</span> : null}
+          {!durationLabel && ambientCharm ? (
+            <span fg={p.accent}>{ambientCharm}</span>
+          ) : !durationLabel ? (
+            <span fg={p.textMuted}>{` · ${tc.status}`}</span>
+          ) : null}
         </text>
         {hasDetails ? (
           <text wrapMode="none">
@@ -194,6 +246,8 @@ function MessageRow({
   syntaxStyle,
   showThoughtCloud,
   paneWidth,
+  density = "comfortable",
+  showDetails = false,
 }: {
   msg: ChatMessage;
   index: number;
@@ -202,11 +256,14 @@ function MessageRow({
   syntaxStyle: SyntaxStyle | null;
   showThoughtCloud: boolean;
   paneWidth: number;
+  density?: ChatDensity;
+  showDetails?: boolean;
 }) {
   const [thoughtExpanded, setThoughtExpanded] = useState(false);
   const p = theme.palette;
   const seq = String(index + 1).padStart(2, "0");
   const clock = fmtClockTime(msg.timestamp);
+  const rowGap = density === "compact" ? 0 : 1;
 
   if (msg.role === "system") {
     return (
@@ -217,7 +274,7 @@ function MessageRow({
         borderColor={p.info}
         paddingLeft={1}
         paddingRight={1}
-        marginBottom={1}
+        marginBottom={rowGap}
       >
         <text>
           <span fg={p.info}>{`· ${msg.content}`}</span>
@@ -229,7 +286,7 @@ function MessageRow({
   if (msg.role === "user") {
     const dividerWidth = Math.max(12, Math.min(44, paneWidth - 8));
     return (
-      <box flexDirection="column" marginBottom={1}>
+      <box flexDirection="column" marginBottom={rowGap}>
         {isSubsequentUserTurn ? (
           <box height={1} marginBottom={0}>
             <text wrapMode="none">
@@ -335,7 +392,7 @@ function MessageRow({
 
       {/* Tree-Rail Tool Calls */}
       {msg.toolCalls && msg.toolCalls.length > 0 ? (
-        <box flexDirection="column" gap={0} marginBottom={msg.content ? 1 : 0}>
+        <box flexDirection="column" gap={0} marginBottom={msg.content ? rowGap : 0}>
           {msg.toolCalls.map((tc, idx) => (
             <ToolCallRow
               key={tc.toolCallId}
@@ -344,6 +401,7 @@ function MessageRow({
               theme={theme}
               syntaxStyle={syntaxStyle}
               paneWidth={paneWidth}
+              defaultDetailsExpanded={showDetails}
             />
           ))}
         </box>
@@ -394,14 +452,30 @@ export function ChatView({
   slashMatches,
   slashSelectedIdx,
   slashTotalCount,
+  atMenuOpen = false,
+  atMatches = [],
+  atSelectedIdx = 0,
+  pasteChips = [],
+  pasteChipsExpanded = false,
+  attachedImages = [],
+  stashCount = 0,
   scrollRef,
   onDraftChange,
   onSubmit,
   onPickSlash,
+  onPickAtFile,
   onSelectTab,
   onOpenModelPicker,
   onOpenSessionSwitcher,
 }: ChatViewProps) {
+  const textareaRef = useRef<TextareaRenderable | null>(null);
+  useLayoutEffect(() => {
+    const ta = textareaRef.current;
+    if (ta && ta.plainText !== draft) {
+      ta.setText(draft);
+      ta.gotoBufferEnd();
+    }
+  }, [draft]);
   const [capsExpanded, setCapsExpanded] = useState(false);
   const p = theme.palette;
   const slashWindow = slashMenuOpen ? getVisibleSlashWindow(slashMatches, slashSelectedIdx, 8) : null;
@@ -576,8 +650,10 @@ export function ChatView({
                 isSubsequentUserTurn={msg.role === "user" && firstUserIdx >= 0 && i > firstUserIdx}
                 theme={theme}
                 syntaxStyle={syntaxStyle}
-                showThoughtCloud={state.showThoughtCloud}
+                showThoughtCloud={state.showThoughtCloud && !state.focusMode}
                 paneWidth={paneWidth}
+                density={state.density}
+                showDetails={state.showDetails}
               />
             ))}
           </box>
@@ -698,8 +774,120 @@ export function ChatView({
         </box>
       ) : null}
 
+      {/* @file Fuzzy Autocomplete Menu */}
+      {!slashMenuOpen && atMenuOpen && atMatches.length > 0 ? (
+        <box
+          flexDirection="column"
+          height={Math.min(6, atMatches.length) + 2}
+          flexShrink={0}
+          backgroundColor={p.bgElevated}
+          border={["top", "left"]}
+          borderStyle="single"
+          borderColor={p.accent}
+          paddingLeft={1}
+          paddingRight={1}
+        >
+          <box flexDirection="row" justifyContent="space-between" width="100%" height={1} flexShrink={0}>
+            <text wrapMode="none">
+              <span fg={p.accent}>
+                <strong>@FILE AUTOCOMPLETE</strong>
+              </span>
+              <span fg={p.textMuted}>{` · ${atMatches.length} matches`}</span>
+            </text>
+            <text wrapMode="none">
+              <span fg={p.textMuted}>↑↓ select · Tab/Enter insert · Esc hide</span>
+            </text>
+          </box>
+          {atMatches.slice(0, 6).map((file, idx) => {
+            const selected = idx === atSelectedIdx;
+            return (
+              <box
+                key={file}
+                flexDirection="row"
+                width="100%"
+                height={1}
+                flexShrink={0}
+                backgroundColor={selected ? p.bgElement : p.bgElevated}
+                onMouseDown={() => onPickAtFile?.(file)}
+              >
+                <text wrapMode="none">
+                  <span fg={selected ? p.accent : p.textMuted}>{selected ? "▸ " : "  "}</span>
+                  <span fg={selected ? p.textBright : p.text}>{file}</span>
+                </text>
+              </box>
+            );
+          })}
+        </box>
+      ) : null}
+
+      {/* Live Queued Prompts Strip (while busy) */}
+      {state.queuedPrompts.length > 0 ? (
+        <box
+          flexDirection="row"
+          justifyContent="space-between"
+          height={1}
+          flexShrink={0}
+          width="100%"
+          backgroundColor={p.bgElement}
+          paddingLeft={2}
+          paddingRight={2}
+        >
+          <text wrapMode="none">
+            <span fg={p.warning}>
+              <strong>{`⏳ QUEUED (${state.queuedPrompts.length}) `}</strong>
+            </span>
+            <span fg={p.text}>
+              {truncate(state.queuedPrompts[0].replace(/\s+/g, " "), Math.max(24, paneWidth - 36))}
+            </span>
+          </text>
+          <text wrapMode="none">
+            <span fg={p.textMuted}>/steer to interrupt</span>
+          </text>
+        </box>
+      ) : null}
+
+      {/* Paste Chips & Attached Images Strip */}
+      {pasteChips.length > 0 || attachedImages.length > 0 ? (
+        <box
+          flexDirection="column"
+          height={
+            (pasteChipsExpanded ? Math.min(4, pasteChips.length) + 1 : 1)
+          }
+          flexShrink={0}
+          width="100%"
+          backgroundColor={p.bgElement}
+          paddingLeft={2}
+          paddingRight={2}
+        >
+          <box flexDirection="row" justifyContent="space-between" height={1} flexShrink={0}>
+            <text wrapMode="none">
+              {pasteChips.length > 0 ? (
+                <span fg={p.accent}>
+                  {`📎 ${pasteChips.map((c) => c.token).join(" ")}`}
+                </span>
+              ) : null}
+              {attachedImages.length > 0 ? (
+                <span fg={p.secondary}>
+                  {`${pasteChips.length > 0 ? "  " : ""}🖼 ${attachedImages.map((img) => img.label).join(", ")}`}
+                </span>
+              ) : null}
+            </text>
+            <text wrapMode="none">
+              <span fg={p.textMuted}>Ctrl+P toggle chips</span>
+            </text>
+          </box>
+          {pasteChipsExpanded
+            ? pasteChips.slice(0, 4).map((chip) => (
+                <text key={chip.id} wrapMode="none">
+                  <span fg={p.textMuted}>{`  #${chip.id}: ${chip.preview}`}</span>
+                </text>
+              ))
+            : null}
+        </box>
+      ) : null}
+
       {/* Hermes-inspired 1-row Sticky Prompt / Composer Hint Row (explicit height=1 for Yoga safety) */}
-      {!slashMenuOpen ? (
+      {!slashMenuOpen && !atMenuOpen ? (
         <box
           flexDirection="row"
           justifyContent="space-between"
@@ -713,59 +901,94 @@ export function ChatView({
           <text wrapMode="none">
             {lastUserMsg ? (
               <span fg={p.textMuted}>
-                {`↳ ${truncate(lastUserMsg.content.replace(/\s+/g, " "), Math.max(24, paneWidth - 36))}`}
+                {`↳ ${truncate(lastUserMsg.content.replace(/\s+/g, " "), Math.max(24, paneWidth - 44))}`}
               </span>
             ) : (
-              <span fg={p.textMuted}>Type / for commands · Ctrl+O models · Ctrl+X sessions</span>
+              <span fg={p.textMuted}>
+                / cmds · @file · !sh · Shift+Enter newline · Ctrl+S stash · Ctrl+G editor
+              </span>
             )}
           </text>
           {paneWidth >= 72 ? (
             <text wrapMode="none">
               <span fg={p.borderMuted}>
+                {state.wakeActive ? "☕ wake · " : ""}
+                {state.focusMode ? "focus · " : ""}
+                {state.density === "compact" ? "compact · " : ""}
+                {stashCount > 0 ? `stash(${stashCount}) · ` : ""}
+                {state.approvalGuardianMode !== "off" ? `guard:${state.approvalGuardianMode} · ` : ""}
                 {state.effort ? `effort:${state.effort}` : ""}
-                {state.stderrLogs.length > 0 ? ` · Alt+L logs(${state.stderrLogs.length})` : ""}
+                {state.stderrLogs.length > 0 ? ` · Alt+L(${state.stderrLogs.length})` : ""}
               </span>
             </text>
           ) : null}
         </box>
       ) : null}
 
-      {/* Editorial Hairline Composer */}
-      <box
-        flexDirection="row"
-        alignItems="center"
-        height={3}
-        flexShrink={0}
-        backgroundColor={p.bgPanel}
-        border={["top", "bottom"]}
-        borderStyle="single"
-        borderColor={inputFocused ? p.borderActive : p.borderMuted}
-        paddingLeft={2}
-        paddingRight={2}
-        gap={1}
-      >
-        <text wrapMode="none">
-          <span fg={p.primary}>
-            <strong>{`${theme.elementBadge} ${theme.promptSymbol}`}</strong>
-          </span>
-        </text>
-        <input
-          flexGrow={1}
-          maxLength={32000}
-          value={draft}
-          focused={inputFocused}
-          placeholder={
-            state.activity === "idle"
-              ? "Prompt Antigravity, or type / for all commands..."
-              : `${state.statusNote} (Esc to cancel)`
-          }
-          backgroundColor={p.bgPanel}
-          textColor={p.textBright}
-          placeholderColor={p.textMuted}
-          onInput={onDraftChange}
-          onSubmit={onSubmit}
-        />
-      </box>
+      {/* Editorial Hairline Multiline Power Composer (1→6 lines auto-grow) */}
+      {(() => {
+        const lineCount = Math.max(1, Math.min(6, draft.split("\n").length));
+        return (
+          <box
+            flexDirection="row"
+            alignItems="flex-start"
+            height={lineCount + 2}
+            flexShrink={0}
+            backgroundColor={p.bgPanel}
+            border={["top", "bottom"]}
+            borderStyle="single"
+            borderColor={inputFocused ? p.borderActive : p.borderMuted}
+            paddingLeft={2}
+            paddingRight={2}
+            gap={1}
+          >
+            <text wrapMode="none">
+              <span fg={p.primary}>
+                <strong>{`${theme.elementBadge} ${theme.promptSymbol}`}</strong>
+              </span>
+            </text>
+            <textarea
+              ref={textareaRef}
+              flexGrow={1}
+              height={lineCount}
+              initialValue={draft}
+              focused={inputFocused}
+              keyBindings={COMPOSER_TEXTAREA_KEYBINDINGS}
+              placeholder={
+                state.activity === "idle"
+                  ? "Prompt Antigravity, / cmd, @file, !sh (Shift+Enter newline)..."
+                  : `${state.statusNote} (Enter queues · /steer interrupts · Esc cancels)`
+              }
+              backgroundColor={p.bgPanel}
+              focusedBackgroundColor={p.bgPanel}
+              textColor={p.textBright}
+              focusedTextColor={p.textBright}
+              placeholderColor={p.textMuted}
+              onKeyDown={(key) => {
+                if (
+                  (slashMenuOpen || atMenuOpen) &&
+                  (key.name === "tab" ||
+                    key.name === "up" ||
+                    key.name === "down" ||
+                    key.name === "escape")
+                ) {
+                  key.preventDefault();
+                }
+              }}
+              onContentChange={() => {
+                const next = textareaRef.current?.plainText ?? "";
+                if (next !== draft) {
+                  onDraftChange(next);
+                }
+              }}
+              onSubmit={() => {
+                const current = textareaRef.current?.plainText ?? draft;
+                onSubmit(current);
+              }}
+            />
+          </box>
+        );
+      })()}
     </box>
   );
 }

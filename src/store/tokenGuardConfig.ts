@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { join } from "node:path";
 import { AGY_TUI_DIR } from "./discovery.js";
 
+export type SecurityGuardAction = "ask" | "deny" | "warn";
+
 export interface TokenGuardConfig {
   enabled: boolean;
   maxUnboundedReadLines: number;
@@ -13,6 +15,20 @@ export interface TokenGuardConfig {
   coldCacheIdleSeconds: number;
   coldCacheCompactMinTokens: number;
   injectModelNudgeOnHardPin: boolean;
+  // Phase 2+ Unified Guardrails
+  securityGuardEnabled: boolean;
+  securityGuardAction: SecurityGuardAction;
+  credentialPathGuardEnabled: boolean;
+  postToolGuardEnabled: boolean;
+  loopDetectorEnabled: boolean;
+  loopRepeatThreshold: number;
+  duplicateStubEnabled: boolean;
+  duplicateStubMinChars: number;
+  tagInjectionScanEnabled: boolean;
+  subdirAgentsHintsEnabled: boolean;
+  lspCheckEnabled: boolean;
+  lspCheckTimeoutMs: number;
+  verifyOnStopEnabled: boolean;
 }
 
 export const TOKEN_GUARD_CONFIG_PATH = join(AGY_TUI_DIR, "token-guard.json");
@@ -28,6 +44,19 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   coldCacheIdleSeconds: 270,
   coldCacheCompactMinTokens: 100000,
   injectModelNudgeOnHardPin: true,
+  securityGuardEnabled: true,
+  securityGuardAction: "ask",
+  credentialPathGuardEnabled: true,
+  postToolGuardEnabled: true,
+  loopDetectorEnabled: true,
+  loopRepeatThreshold: 3,
+  duplicateStubEnabled: true,
+  duplicateStubMinChars: 512,
+  tagInjectionScanEnabled: true,
+  subdirAgentsHintsEnabled: true,
+  lspCheckEnabled: false,
+  lspCheckTimeoutMs: 80,
+  verifyOnStopEnabled: false,
 };
 
 export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): TokenGuardConfig {

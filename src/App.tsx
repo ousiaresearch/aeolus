@@ -6,8 +6,9 @@ import {
   useSelectionHandler,
   useTerminalDimensions,
 } from "@opentui/react";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgyAcpClient } from "./acp/client.js";
 import type { AcpSessionSummary } from "./acp/types.js";
@@ -17,9 +18,11 @@ import { ConfigView } from "./components/ConfigView.js";
 import { ContextView } from "./components/ContextView.js";
 import { CustomizationsView } from "./components/CustomizationsView.js";
 import { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
+import { DiffDrawer } from "./components/DiffDrawer.js";
 import { DoctorModal } from "./components/DoctorModal.js";
 import { EikonStudioView } from "./components/EikonStudioView.js";
 import { ModelPickerModal } from "./components/ModelPickerModal.js";
+import { PendingWritesModal } from "./components/PendingWritesModal.js";
 import { PermissionModal } from "./components/PermissionModal.js";
 import { RemoteControlModal } from "./components/RemoteControlModal.js";
 import { SessionSwitcherModal } from "./components/SessionSwitcherModal.js";
@@ -45,6 +48,43 @@ import {
   type ReasoningEffort,
 } from "./store/appStore.js";
 import { willBustWarmCache } from "./store/cacheClock.js";
+import {
+  captureCheckpoint,
+  listCheckpoints,
+  rollbackToCheckpoint,
+} from "./store/checkpoints.js";
+import {
+  createPasteChip,
+  expandPasteChips,
+  extractActiveAtMention,
+  fuzzyFilterFiles,
+  indexWorkspaceFiles,
+  interpolateInlineCommands,
+  loadPromptStash,
+  parseDirectShellCommand,
+  popPromptStash,
+  pushPromptStash,
+  readClipboardImage,
+  runLocalShellCommand,
+  savePromptStash,
+  shouldCollapseToPasteChip,
+  WakeLockController,
+  type ClipboardImageAttachment,
+  type PasteChip,
+} from "./store/composerUtils.js";
+import {
+  evaluatePermissionGuardian,
+  type ApprovalGuardianMode,
+  type GuardianVerdict,
+} from "./store/guardian.js";
+import {
+  approvePendingWrite,
+  clearResolvedPendingWrites,
+  listPendingWrites,
+  rejectPendingWrite,
+} from "./store/pendingWrites.js";
+import { runVerifySuite } from "./store/verify.js";
+import { createWorktree, listWorktrees, removeWorktree } from "./store/worktree.js";
 import {
   AGY_TUI_CONFIG_PATH,
   discoverLocalCustomizations,
@@ -133,6 +173,9 @@ export function App({
         showThoughtCloud: savedCfg.showThoughtCloud,
         soundEnabled: savedCfg.soundEnabled,
         effort: savedCfg.effort ?? "high",
+        density: savedCfg.density ?? "comfortable",
+        showDetails: savedCfg.detailsExpanded ?? false,
+        approvalGuardianMode: savedCfg.approvalGuardianMode ?? "off",
         tokenGuard: savedTokenGuard,
         customizations: discoverLocalCustomizations(cwd),
       }),
@@ -143,6 +186,15 @@ export function App({
   const [draft, setDraft] = useState(initialDraft ?? "");
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [atSelectedIdx, setAtSelectedIdx] = useState(0);
+  const [atDismissed, setAtDismissed] = useState(false);
+  const [pasteChips, setPasteChips] = useState<PasteChip[]>([]);
+  const [pasteChipsExpanded, setPasteChipsExpanded] = useState(false);
+  const [attachedImages, setAttachedImages] = useState<ClipboardImageAttachment[]>([]);
+  const [stashCount, setStashCount] = useState<number>(() =>
+    offlineTestState ? 0 : loadPromptStash().length,
+  );
+  const [guardianVerdict, setGuardianVerdict] = useState<GuardianVerdict | null>(null);
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
   const [setupLaunchOpts, setSetupLaunchOpts] = useState<{
     mode?: SetupMode;
@@ -151,6 +203,14 @@ export function App({
   }>({ mode: "reconfigure" });
   const clientRef = useRef<AgyAcpClient | null>(null);
   const bgJobsRef = useRef<BackgroundJobRegistry>(new BackgroundJobRegistry());
+  const wakeLockRef = useRef<WakeLockController>(new WakeLockController());
+  const nextChipIdRef = useRef(1);
+  const lastEscPressRef = useRef(0);
+  const workspaceFilesRef = useRef<string[] | null>(null);
+  const queuedPromptsRef = useRef<string[]>(state.queuedPrompts);
+  queuedPromptsRef.current = state.queuedPrompts;
+  const guardianModeRef = useRef<ApprovalGuardianMode>(state.approvalGuardianMode);
+  guardianModeRef.current = state.approvalGuardianMode;
   const ephemeralForkBuffersRef = useRef<Map<string, string>>(new Map());
   const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const soundRef = useRef(state.soundEnabled);
@@ -217,7 +277,113 @@ export function App({
     setDraft(val);
     setSlashSelectedIdx(0);
     setSlashDismissed(false);
+    setAtSelectedIdx(0);
+    setAtDismissed(false);
   }, []);
+
+  const activeAtMention = useMemo(() => {
+    if (slashMenuOpen || atDismissed || state.activeTab !== "chat") return null;
+    return extractActiveAtMention(draft);
+  }, [slashMenuOpen, atDismissed, state.activeTab, draft]);
+
+  const atMatches = useMemo(() => {
+    if (!activeAtMention) return [];
+    if (!workspaceFilesRef.current) {
+      workspaceFilesRef.current = indexWorkspaceFiles(cwd, 2000);
+    }
+    return fuzzyFilterFiles(workspaceFilesRef.current, activeAtMention.query, 6);
+  }, [activeAtMention, cwd]);
+
+  const atMenuOpen = Boolean(activeAtMention && atMatches.length > 0 && !slashMenuOpen);
+  const safeAtIdx = atMatches.length > 0 ? Math.min(atSelectedIdx, atMatches.length - 1) : 0;
+
+  const handlePickAtFile = useCallback(
+    (filePath: string) => {
+      if (!activeAtMention) return;
+      const before = draft.slice(0, activeAtMention.startIdx);
+      setDraft(`${before}@${filePath} `);
+      setAtSelectedIdx(0);
+      setAtDismissed(true);
+    },
+    [activeAtMention, draft],
+  );
+
+  const openExternalEditor = useCallback(async () => {
+    const tmpFile = join(tmpdir(), `agy-prompt-${process.pid}-${Date.now()}.md`);
+    const expanded = expandPasteChips(draft, pasteChips);
+    const editorCmd = process.env.VISUAL || process.env.EDITOR || "vi";
+    try {
+      writeFileSync(tmpFile, expanded, "utf8");
+      await renderer.suspend();
+      const proc = Bun.spawnSync(["/bin/sh", "-c", `${editorCmd} "$1"`, "_", tmpFile], {
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      await renderer.resume();
+      if (proc.exitCode === 0 && existsSync(tmpFile)) {
+        const edited = readFileSync(tmpFile, "utf8").replace(/\n+$/, "");
+        setDraft(edited);
+        setPasteChips([]);
+        showToast(`Loaded ${edited.length} chars from ${editorCmd}`, "success");
+      } else {
+        showToast(`Editor exited with code ${proc.exitCode}`, "warning");
+      }
+    } catch (err) {
+      try {
+        await renderer.resume();
+      } catch {
+        // ignore
+      }
+      showToast(
+        `Editor error: ${err instanceof Error ? err.message : String(err)}`,
+        "error",
+      );
+    } finally {
+      try {
+        if (existsSync(tmpFile)) unlinkSync(tmpFile);
+      } catch {
+        // ignore
+      }
+    }
+  }, [draft, pasteChips, renderer, showToast]);
+
+  const handleStashToggle = useCallback(() => {
+    const current = expandPasteChips(draft, pasteChips);
+    if (current.trim()) {
+      const next = pushPromptStash(current);
+      setStashCount(next.length);
+      setDraft("");
+      setPasteChips([]);
+      showToast(`Stashed draft (${next.length} saved · Ctrl+S to pop)`, "info");
+    } else {
+      const { popped, remaining } = popPromptStash();
+      setStashCount(remaining.length);
+      if (popped) {
+        setDraft(popped.text);
+        showToast("Restored stashed prompt", "success");
+      } else {
+        showToast("Prompt stash is empty", "info");
+      }
+    }
+  }, [draft, pasteChips, showToast]);
+
+  const handleRewindLastTurn = useCallback(() => {
+    const hasUserMsg = state.messages.some((m) => m.role === "user");
+    if (!hasUserMsg) {
+      showToast("Nothing to rewind yet", "info");
+      return;
+    }
+    dispatch({ type: "REWIND_LAST_TURN" });
+    if (!isOffline) {
+      const rb = rollbackToCheckpoint(cwd, "last");
+      if (rb.ok) {
+        showToast(`Rewound turn & restored checkpoint ${rb.restoredSha}`, "success");
+        return;
+      }
+    }
+    showToast("Rewound last conversation turn", "info");
+  }, [cwd, isOffline, showToast, state.messages]);
 
   const theme = useMemo(() => resolveTheme(state.themeId), [state.themeId]);
 
@@ -318,15 +484,33 @@ export function App({
 
   const pasteRawIntoDraft = useCallback(
     (raw: string) => {
-      const cleaned = normalizePastedTextForInput(raw, 32000);
-      if (!cleaned) return;
-      const lineCount = raw.split(/\r\n?|\n/).length;
-      setDraft((prev) => (prev ? `${prev}${cleaned}` : cleaned));
+      if (!raw) return;
+      if (shouldCollapseToPasteChip(raw)) {
+        const chip = createPasteChip(nextChipIdRef.current++, raw);
+        setPasteChips((prev) => [...prev, chip]);
+        setDraft((prev) => (prev ? `${prev} ${chip.token}` : chip.token));
+        setSlashSelectedIdx(0);
+        setSlashDismissed(false);
+        showToast(
+          `Collapsed paste (${chip.lineCount}L) → ${chip.token} (Ctrl+P preview)`,
+          "info",
+        );
+        return;
+      }
+      const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n").slice(0, 32000);
+      if (!normalized.trim()) {
+        const cleaned = normalizePastedTextForInput(raw, 32000);
+        if (!cleaned) return;
+        setDraft((prev) => (prev ? `${prev}${cleaned}` : cleaned));
+        return;
+      }
+      const lineCount = normalized.split("\n").length;
+      setDraft((prev) => (prev ? `${prev}${normalized}` : normalized));
       setSlashSelectedIdx(0);
       setSlashDismissed(false);
-      if (lineCount > 1 || cleaned.length >= 120) {
+      if (lineCount > 1 || normalized.length >= 120) {
         showToast(
-          `Pasted ${cleaned.length} chars${lineCount > 1 ? ` (${lineCount} lines)` : ""}`,
+          `Pasted ${normalized.length} chars${lineCount > 1 ? ` (${lineCount} lines)` : ""}`,
           "info",
         );
       }
@@ -407,6 +591,7 @@ export function App({
   const handleExit = useCallback(() => {
     clientRef.current?.close();
     bgJobsRef.current.stopAll();
+    wakeLockRef.current.stop();
     if (onQuit) {
       onQuit();
     } else {
@@ -446,8 +631,40 @@ export function App({
           client.respondPermission(req.rpcId, null);
           return;
         }
-        dispatch({ type: "SET_PERMISSION", req });
-        playChime("approve", soundRef.current);
+        const gMode = guardianModeRef.current;
+        if (gMode === "off") {
+          setGuardianVerdict(null);
+          dispatch({ type: "SET_PERMISSION", req });
+          playChime("approve", soundRef.current);
+          return;
+        }
+        void (async () => {
+          const verdict = await evaluatePermissionGuardian(req, gMode, cwd);
+          if (cancelled) return;
+          if (gMode === "smart" && verdict) {
+            if (verdict.decision === "allow" && verdict.risk === "low") {
+              const allowOpt =
+                req.options.find(
+                  (o) => o.kind?.includes("allow") || o.optionId.includes("allow"),
+                ) ?? req.options[0];
+              if (allowOpt) {
+                client.respondPermission(req.rpcId, allowOpt.optionId);
+                showToast(`◈ Guardian auto-approved: ${verdict.reason}`, "success");
+                return;
+              }
+            } else if (verdict.decision === "deny") {
+              const denyOpt = req.options.find(
+                (o) => o.kind?.includes("reject") || o.optionId.includes("reject"),
+              );
+              client.respondPermission(req.rpcId, denyOpt ? denyOpt.optionId : null);
+              showToast(`◈ Guardian blocked: ${verdict.reason}`, "warning");
+              return;
+            }
+          }
+          setGuardianVerdict(verdict);
+          dispatch({ type: "SET_PERMISSION", req });
+          playChime("approve", soundRef.current);
+        })();
       },
       onStderr: (line) => {
         if (!cancelled) dispatch({ type: "APPEND_STDERR", line });
@@ -784,7 +1001,14 @@ export function App({
 
   const handleSubmitPrompt = useCallback(
     async (rawText: string) => {
-      let text = rawText.trim();
+      if (atMenuOpen && atMatches.length > 0) {
+        const pickedFile = atMatches[safeAtIdx];
+        if (pickedFile) {
+          handlePickAtFile(pickedFile);
+          return;
+        }
+      }
+      let text = expandPasteChips(rawText, pasteChips).trim();
       if (slashMenuOpen && slashMatches.length > 0) {
         const picked = slashMatches[safeSlashIdx];
         if (picked) {
@@ -797,10 +1021,26 @@ export function App({
         }
       }
       setDraft("");
+      setPasteChips([]);
+      setPasteChipsExpanded(false);
       setSlashSelectedIdx(0);
       setSlashDismissed(false);
+      setAtSelectedIdx(0);
+      setAtDismissed(false);
       setHistoryIdx(null);
-      if (!text) return;
+      if (!text && attachedImages.length === 0) return;
+
+      // Direct local shell execution (`!cmd`) — zero LLM tokens
+      const directShell = parseDirectShellCommand(text);
+      if (directShell) {
+        showToast(`Running !${directShell.slice(0, 48)}…`, "info");
+        const res = await runLocalShellCommand(directShell, cwd);
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: `$ ${directShell} (exit ${res.exitCode} · ${res.durationMs}ms)\n${res.output || "(no output)"}`,
+        });
+        return;
+      }
 
       if (text.startsWith("/")) {
         const [cmd, ...rest] = text.split(/\s+/);
@@ -1230,6 +1470,228 @@ export function App({
           showToast(`macOS sound chimes ${!state.soundEnabled ? "ENABLED ♪" : "muted"}`, "info");
           return;
         }
+        if (lower === "/focus") {
+          const next = !state.focusMode;
+          dispatch({ type: "TOGGLE_FOCUS_MODE", value: next });
+          showToast(`Focus mode ${next ? "ON (chrome hidden)" : "OFF"}`, "info");
+          return;
+        }
+        if (lower === "/density") {
+          const next =
+            arg === "compact" || arg === "comfortable"
+              ? arg
+              : state.density === "compact"
+                ? "comfortable"
+                : "compact";
+          dispatch({ type: "SET_DENSITY", density: next });
+          saveTuiConfig({ density: next });
+          showToast(`Chat density: ${next}`, "info");
+          return;
+        }
+        if (lower === "/details") {
+          const next = !state.showDetails;
+          dispatch({ type: "TOGGLE_DETAILS", value: next });
+          saveTuiConfig({ detailsExpanded: next });
+          showToast(`Tool details ${next ? "EXPANDED" : "compact"}`, "info");
+          return;
+        }
+        if (lower === "/wake") {
+          const wantOn =
+            arg === "on" ? true : arg === "off" ? false : !wakeLockRef.current.active;
+          if (wantOn) {
+            const res = wakeLockRef.current.start();
+            if (res.ok) {
+              dispatch({ type: "SET_WAKE_ACTIVE", active: true });
+              showToast("☕ Wake lock active (caffeinate -i)", "success");
+            } else {
+              showToast(`Wake lock unavailable: ${res.reason ?? "unsupported"}`, "warning");
+            }
+          } else {
+            wakeLockRef.current.stop();
+            dispatch({ type: "SET_WAKE_ACTIVE", active: false });
+            showToast("Wake lock released", "info");
+          }
+          return;
+        }
+        if (lower === "/diff") {
+          dispatch({ type: "SET_OVERLAY", overlay: "diff_drawer" });
+          return;
+        }
+        if (lower === "/prompt") {
+          await openExternalEditor();
+          return;
+        }
+        if (lower === "/stash") {
+          const sub = arg.toLowerCase();
+          if (sub === "list") {
+            const items = loadPromptStash();
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                items.length === 0
+                  ? "Prompt stash is empty."
+                  : `Prompt Stash (${items.length}):\n${items
+                      .slice(0, 8)
+                      .map((s, idx) => `  [${idx + 1}] ${s.text.replace(/\s+/g, " ").slice(0, 80)}`)
+                      .join("\n")}`,
+            });
+          } else if (sub === "clear") {
+            savePromptStash([]);
+            setStashCount(0);
+            showToast("Cleared prompt stash", "info");
+          } else {
+            handleStashToggle();
+          }
+          return;
+        }
+        if (lower === "/guardian") {
+          const modeArg = arg.toLowerCase();
+          const next: ApprovalGuardianMode =
+            modeArg === "off" || modeArg === "advisory" || modeArg === "smart"
+              ? modeArg
+              : state.approvalGuardianMode === "off"
+                ? "advisory"
+                : state.approvalGuardianMode === "advisory"
+                  ? "smart"
+                  : "off";
+          dispatch({ type: "SET_GUARDIAN_MODE", mode: next });
+          saveTuiConfig({ approvalGuardianMode: next });
+          showToast(`Approval Guardian mode: ${next.toUpperCase()}`, "success");
+          return;
+        }
+        if (lower === "/pending") {
+          const parts = arg.split(/\s+/).filter(Boolean);
+          const sub = (parts[0] ?? "").toLowerCase();
+          if (sub === "approve" && parts[1]) {
+            const res = approvePendingWrite(parts[1]);
+            showToast(
+              res.ok ? `Approved ${parts[1]}` : `Approve failed: ${res.error}`,
+              res.ok ? "success" : "error",
+            );
+          } else if (sub === "reject" && parts[1]) {
+            const res = rejectPendingWrite(parts[1]);
+            showToast(
+              res.ok ? `Rejected ${parts[1]}` : `Reject failed: ${res.error}`,
+              res.ok ? "info" : "error",
+            );
+          } else if (sub === "clear") {
+            const n = clearResolvedPendingWrites();
+            showToast(`Cleared ${n} resolved pending record(s)`, "info");
+          } else {
+            const pending = listPendingWrites();
+            if (pending.length === 0 && sub === "list") {
+              showToast("No staged writes pending approval", "info");
+            } else {
+              dispatch({ type: "SET_OVERLAY", overlay: "pending_writes" });
+            }
+          }
+          return;
+        }
+        if (lower === "/verify") {
+          showToast(
+            arg ? `Running /verify: ${arg}…` : "Running zero-token /verify suite…",
+            "info",
+          );
+          const report = await runVerifySuite(cwd, arg || undefined);
+          const lines = report.steps.map(
+            (s) =>
+              `${s.ok ? "✔" : "✖"} ${s.name} (${s.durationMs}ms)${s.command ? ` — ${s.command}` : ""}\n${s.outputTail}`,
+          );
+          dispatch({
+            type: "PUSH_SYSTEM_NOTICE",
+            text: `Verification ${report.ok ? "PASSED" : "FAILED"} (${report.totalDurationMs}ms):\n${lines.join("\n\n")}`,
+          });
+          showToast(
+            report.ok
+              ? `✔ /verify passed (${report.totalDurationMs}ms) — ledger updated`
+              : `✖ /verify failed`,
+            report.ok ? "success" : "error",
+          );
+          return;
+        }
+        if (lower === "/rollback") {
+          const sub = arg.trim();
+          if (!sub || sub === "list") {
+            const cps = listCheckpoints(cwd, 10);
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                cps.length === 0
+                  ? "No shadow-git checkpoints recorded yet for this workspace."
+                  : `Shadow-Git Checkpoints (${cps.length}):\n${cps
+                      .map((c, idx) => `  [${idx + 1}] ${c.shortSha} · turn ${c.turnIndex} · ${c.label}`)
+                      .join("\n")}\nRun /rollback <index|sha> to restore.`,
+            });
+          } else {
+            const rb = rollbackToCheckpoint(cwd, sub);
+            if (rb.ok) {
+              showToast(`Restored workspace to checkpoint ${rb.restoredSha}`, "success");
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text: `Rolled back workspace files to shadow-git checkpoint ${rb.restoredSha} (${rb.label}).`,
+              });
+            } else {
+              showToast(rb.error ?? "Rollback failed", "error");
+            }
+          }
+          return;
+        }
+        if (lower === "/rewind" || lower === "/undo") {
+          handleRewindLastTurn();
+          return;
+        }
+        if (lower === "/worktree") {
+          const parts = arg.split(/\s+/).filter(Boolean);
+          const sub = (parts[0] ?? "list").toLowerCase();
+          if (sub === "create" || sub === "add") {
+            const created = createWorktree(cwd, parts[1]);
+            if (created.ok) {
+              showToast(`Worktree ready: ${created.branch}`, "success");
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text: `Created isolated worktree:\n  branch: ${created.branch}\n  path: ${created.path}\nLaunch directly next time with: agy-tui -w ${parts[1] ?? ""}`,
+              });
+            } else {
+              showToast(created.error ?? "Worktree create failed", "error");
+            }
+          } else if (sub === "remove" || sub === "rm") {
+            if (!parts[1]) {
+              showToast("Usage: /worktree remove <name|path>", "warning");
+            } else {
+              const removed = removeWorktree(cwd, parts[1], parts.includes("--force"));
+              showToast(
+                removed.ok ? `Removed worktree ${removed.removedPath}` : (removed.error ?? "Failed"),
+                removed.ok ? "success" : "error",
+              );
+            }
+          } else {
+            const wts = listWorktrees(cwd);
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                wts.length === 0
+                  ? "No git worktrees found (not a git repo)."
+                  : `Git Worktrees (${wts.length}):\n${wts
+                      .map((w) => `  ${w.isMain ? "★" : "·"} ${w.branch} (${w.head}) — ${w.path}`)
+                      .join("\n")}\nUse /worktree create <name> or /worktree remove <name>.`,
+            });
+          }
+          return;
+        }
+        if (lower === "/steer") {
+          if (!arg) {
+            showToast("Usage: /steer <new instruction>", "warning");
+            return;
+          }
+          if (state.sessionId && isBusy) {
+            clientRef.current?.cancel(state.sessionId);
+            dispatch({ type: "CLEAR_QUEUED_PROMPTS" });
+            dispatch({ type: "ENQUEUE_PROMPT", text: arg });
+            showToast("Interrupting active turn & steering AGY…", "info");
+            return;
+          }
+          text = arg;
+        }
       }
 
       if (
@@ -1237,8 +1699,11 @@ export function App({
         state.activity === "working" ||
         state.activity === "tool_use"
       ) {
-        showToast("Agent is busy — press Esc to cancel before sending another prompt.", "warning");
-        setDraft(text);
+        dispatch({ type: "ENQUEUE_PROMPT", text });
+        showToast(
+          `Queued prompt (#${state.queuedPrompts.length + 1}) — runs next (/steer interrupts)`,
+          "info",
+        );
         return;
       }
 
@@ -1246,6 +1711,15 @@ export function App({
         showToast("🛑 Global ESTOP /pause is active — run /pause off to resume.", "warning");
         setDraft(text);
         return;
+      }
+
+      // Inline `{!cmd}` shell interpolation before submitting
+      if (text.includes("{!")) {
+        const interp = await interpolateInlineCommands(text, cwd);
+        if (interp.interpolatedCount > 0) {
+          text = interp.text;
+          showToast(`Interpolated ${interp.interpolatedCount} inline {!cmd} expression(s)`, "info");
+        }
       }
 
       const client = clientRef.current;
@@ -1257,12 +1731,42 @@ export function App({
         return;
       }
 
-      dispatch({ type: "PUSH_USER_MESSAGE", text });
+      // Capture lightweight shadow-git checkpoint before mutating turn
+      if (!isOffline && !text.startsWith("/")) {
+        const turnNum = state.messages.filter((m) => m.role === "user").length + 1;
+        captureCheckpoint(cwd, text, turnNum);
+      }
+
+      const imagesToSend = attachedImages.map((img) => ({
+        mimeType: img.mimeType,
+        data: img.base64,
+      }));
+      if (attachedImages.length > 0) {
+        setAttachedImages([]);
+      }
+
+      const displayText =
+        imagesToSend.length > 0
+          ? `${text}${text ? "\n" : ""}[attached ${imagesToSend.length} clipboard image${imagesToSend.length > 1 ? "s" : ""}]`
+          : text;
+      dispatch({ type: "PUSH_USER_MESSAGE", text: displayText });
       try {
-        const res = await client.prompt(state.sessionId, text);
+        const res = await client.prompt(
+          state.sessionId,
+          text || "Inspect the attached image.",
+          imagesToSend.length > 0 ? imagesToSend : undefined,
+        );
         dispatch({ type: "TURN_FINISHED", stopReason: res?.stopReason, usage: res?.usage });
         playChime("done", soundRef.current);
         void refreshQuota(false);
+        // Auto-drain live prompt queue
+        const nextQueued = queuedPromptsRef.current[0];
+        if (nextQueued) {
+          dispatch({ type: "SHIFT_QUEUED_PROMPT" });
+          setTimeout(() => {
+            void handleSubmitPrompt(nextQueued);
+          }, 30);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         dispatch({ type: "TURN_FINISHED", stopReason: "error" });
@@ -1322,9 +1826,32 @@ export function App({
       const req = state.pendingPermission;
       if (!req) return;
       clientRef.current?.respondPermission(req.rpcId, optionId);
+      setGuardianVerdict(null);
       dispatch({ type: "SET_PERMISSION", req: null });
     },
     [state.pendingPermission],
+  );
+
+  const handlePermissionSteer = useCallback(
+    (instruction: string) => {
+      const req = state.pendingPermission;
+      if (!req) return;
+      const denyOpt = req.options.find(
+        (o) => o.kind?.includes("reject") || o.optionId.includes("reject"),
+      );
+      clientRef.current?.respondPermission(req.rpcId, denyOpt ? denyOpt.optionId : null);
+      setGuardianVerdict(null);
+      dispatch({ type: "SET_PERMISSION", req: null });
+      if (state.sessionId) {
+        clientRef.current?.cancel(state.sessionId);
+      }
+      dispatch({
+        type: "ENQUEUE_PROMPT",
+        text: `[Redirected tool call "${req.toolCall.title ?? req.toolCall.kind ?? "tool"}"] ${instruction}`,
+      });
+      showToast("Denied tool call & queued steering instruction", "info");
+    },
+    [showToast, state.pendingPermission, state.sessionId],
   );
 
   const handlePaletteAction = useCallback(
@@ -1453,7 +1980,7 @@ export function App({
       return;
     }
 
-    // Explicit Paste into Chat composer: Cmd+V, Ctrl+V, or Ctrl+Shift+V (via native pbpaste)
+    // Explicit Paste into Chat composer: Cmd+V, Ctrl+V, or Ctrl+Shift+V (native pbpaste + image paste)
     if (
       !isModalLayer(focusLayer) &&
       state.activeTab === "chat" &&
@@ -1463,7 +1990,13 @@ export function App({
       if (clip.ok && clip.text) {
         pasteRawIntoDraft(clip.text);
       } else {
-        showToast("Clipboard is empty or unreadable", "info");
+        const img = readClipboardImage();
+        if (img) {
+          setAttachedImages((prev) => [...prev, img]);
+          showToast(`Attached clipboard ${img.label}`, "success");
+        } else {
+          showToast("Clipboard is empty or unreadable", "info");
+        }
       }
       return;
     }
@@ -1503,6 +2036,22 @@ export function App({
     if (key.ctrl && key.name === "b") {
       dispatch({ type: "TOGGLE_SIDEBAR" });
       saveTuiConfig({ showSidebar: !state.showSidebar });
+      return;
+    }
+    if (state.activeTab === "chat" && key.ctrl && key.name === "s") {
+      handleStashToggle();
+      return;
+    }
+    if (state.activeTab === "chat" && key.ctrl && key.name === "g") {
+      void openExternalEditor();
+      return;
+    }
+    if (state.activeTab === "chat" && key.ctrl && key.name === "p") {
+      if (pasteChips.length > 0) {
+        setPasteChipsExpanded((v) => !v);
+      } else {
+        showToast("No paste chips in draft (paste ≥6 lines or ≥360 chars)", "info");
+      }
       return;
     }
 
@@ -1555,6 +2104,27 @@ export function App({
       }
     }
 
+    // @file autocomplete owns Esc, Up, Down, Tab
+    if (!slashMenuOpen && atMenuOpen) {
+      if (key.name === "escape") {
+        setAtDismissed(true);
+        return;
+      }
+      if (key.name === "down") {
+        setAtSelectedIdx((idx) => (idx + 1) % atMatches.length);
+        return;
+      }
+      if (key.name === "up") {
+        setAtSelectedIdx((idx) => (idx - 1 + atMatches.length) % atMatches.length);
+        return;
+      }
+      if (key.name === "tab") {
+        const picked = atMatches[safeAtIdx];
+        if (picked) handlePickAtFile(picked);
+        return;
+      }
+    }
+
     // Keyboard scroll for Chat stream (PgUp/PgDn / Ctrl+U / Ctrl+D)
     if (focusLayer === "composer") {
       if (key.name === "pageup" || (key.ctrl && key.name === "u")) {
@@ -1579,11 +2149,24 @@ export function App({
       }
       if (state.activeTab !== "chat") {
         dispatch({ type: "SET_TAB", tab: "chat" });
+        return;
+      }
+      // Double-Esc (`Esc Esc`) in idle chat rewinds last turn + shadow-git checkpoint
+      const now = Date.now();
+      if (now - lastEscPressRef.current <= 550) {
+        lastEscPressRef.current = 0;
+        handleRewindLastTurn();
+      } else {
+        lastEscPressRef.current = now;
+        if (state.messages.some((m) => m.role === "user")) {
+          showToast("Press Esc again to /rewind last turn", "info");
+        }
       }
       return;
     }
 
-    if (focusLayer === "composer" && state.inputHistory.length > 0) {
+    // Only cycle inputHistory when composer is single-line so multiline Up/Down moves cursor normally
+    if (focusLayer === "composer" && state.inputHistory.length > 0 && !draft.includes("\n")) {
       if (key.name === "up") {
         const nextIdx =
           historyIdx === null
@@ -1604,25 +2187,28 @@ export function App({
     }
   });
 
-  // Hide right Eikon rail inside Eikon Studio (Tab 6 already has its own full-size Eikon stage!)
-  const showRightSidebar = state.showSidebar && width >= 108 && state.activeTab !== "eikons";
+  // Hide right Eikon rail inside Eikon Studio or Focus Mode
+  const showRightSidebar =
+    state.showSidebar && !state.focusMode && width >= 108 && state.activeTab !== "eikons";
   const sidebarWidth = showRightSidebar ? (width >= 134 ? 52 : 38) : 0;
   const mainPaneWidth = Math.max(40, width - sidebarWidth);
   const p = theme.palette;
 
   return (
     <box flexDirection="column" width="100%" height="100%" backgroundColor={p.bg}>
-      <TopBar
-        state={state}
-        theme={theme}
-        width={width}
-        onSelectTab={(tab) => {
-          if (tab === "sessions") void refreshSessions();
-          dispatch({ type: "SET_TAB", tab });
-        }}
-        onOpenModelPicker={() => dispatch({ type: "SET_OVERLAY", overlay: "model_picker" })}
-        onCycleMode={cycleMode}
-      />
+      {!state.focusMode ? (
+        <TopBar
+          state={state}
+          theme={theme}
+          width={width}
+          onSelectTab={(tab) => {
+            if (tab === "sessions") void refreshSessions();
+            dispatch({ type: "SET_TAB", tab });
+          }}
+          onOpenModelPicker={() => dispatch({ type: "SET_OVERLAY", overlay: "model_picker" })}
+          onCycleMode={cycleMode}
+        />
+      ) : null}
 
       <box flexDirection="row" flexGrow={1} width="100%" gap={0}>
         <box flexDirection="column" flexGrow={1} height="100%">
@@ -1632,7 +2218,7 @@ export function App({
               theme={theme}
               eikonAsset={activeEikonAsset}
               paneWidth={mainPaneWidth}
-              showInlineWelcomeEikon={!showRightSidebar}
+              showInlineWelcomeEikon={!showRightSidebar && !state.focusMode}
               occluded={modalOpen}
               disableAnimation={isOffline}
               syntaxStyle={syntaxStyle}
@@ -1642,10 +2228,18 @@ export function App({
               slashMatches={slashMatches}
               slashSelectedIdx={safeSlashIdx}
               slashTotalCount={slashCatalog.length}
+              atMenuOpen={atMenuOpen}
+              atMatches={atMatches}
+              atSelectedIdx={safeAtIdx}
+              pasteChips={pasteChips}
+              pasteChipsExpanded={pasteChipsExpanded}
+              attachedImages={attachedImages}
+              stashCount={stashCount}
               scrollRef={chatScrollRef}
               onDraftChange={handleDraftChange}
               onSubmit={handleSubmitPrompt}
               onPickSlash={handlePickSlash}
+              onPickAtFile={handlePickAtFile}
               onSelectTab={(tab) => dispatch({ type: "SET_TAB", tab })}
               onOpenModelPicker={() => dispatch({ type: "SET_OVERLAY", overlay: "model_picker" })}
               onOpenSessionSwitcher={() => {
@@ -1792,7 +2386,9 @@ export function App({
           theme={theme}
           syntaxStyle={syntaxStyle}
           terminalWidth={width}
+          guardianVerdict={guardianVerdict}
           onRespond={handlePermissionRespond}
+          onSteer={handlePermissionSteer}
         />
       ) : null}
 
@@ -1851,6 +2447,33 @@ export function App({
           terminalWidth={width}
           onCopyReport={(reportText) => {
             copyPayload(reportText, "/doctor report", true);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "diff_drawer" && !state.pendingPermission ? (
+        <DiffDrawer
+          cwd={cwd}
+          theme={theme}
+          syntaxStyle={syntaxStyle}
+          terminalWidth={width}
+          terminalHeight={height}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "pending_writes" && !state.pendingPermission ? (
+        <PendingWritesModal
+          theme={theme}
+          terminalWidth={width}
+          onResolved={(action, rec) => {
+            showToast(
+              action === "approved"
+                ? `Approved & wrote ${rec.targetPath}`
+                : `Rejected staged write ${rec.id}`,
+              action === "approved" ? "success" : "info",
+            );
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />

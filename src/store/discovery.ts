@@ -32,6 +32,9 @@ export interface AgyTuiConfig {
   importSources?: Array<"hermes" | "claude" | "codex">;
   setupCompletedAt?: string;
   configVersion?: number;
+  density?: "comfortable" | "compact";
+  detailsExpanded?: boolean;
+  approvalGuardianMode?: "off" | "advisory" | "smart";
 }
 
 export const AGY_TUI_DIR = join(homedir(), ".gemini", "agy-tui");

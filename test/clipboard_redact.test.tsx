@@ -90,9 +90,11 @@ describe("Clipboard copy/paste & secret redaction", () => {
       renderer.keyInput.processPaste(new TextEncoder().encode(payload));
       await renderOnce();
       const frame = captureCharFrame();
-      expect(frame).toContain("first line second line");
+      expect(frame).toContain("first line");
+      expect(frame).toContain("second line");
       // Must NOT double-paste
-      expect(frame).not.toContain("first line second linefirst line");
+      expect(frame).not.toContain("first linefirst line");
+      expect(frame).not.toContain("second linesecond line");
       expect(frame).toContain("Pasted 22 chars (2 lines)");
     } finally {
       renderer.destroy();

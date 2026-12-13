@@ -61,8 +61,12 @@ export type ActiveOverlay =
   | "setup"
   | "remote"
   | "doctor"
+  | "diff_drawer"
+  | "pending_writes"
   | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ChatDensity = "comfortable" | "compact";
+export type ApprovalGuardianSetting = "off" | "advisory" | "smart";
 
 export interface AppState {
   activeTab: CockpitTab;
@@ -77,6 +81,12 @@ export interface AppState {
   toast: ToastNotice | null;
   soundEnabled: boolean;
   effort: ReasoningEffort;
+  focusMode: boolean;
+  density: ChatDensity;
+  showDetails: boolean;
+  wakeActive: boolean;
+  approvalGuardianMode: ApprovalGuardianSetting;
+  queuedPrompts: string[];
 
   // Connection & Session
   cwd: string;
@@ -162,7 +172,16 @@ export type AppAction =
   | { type: "TURN_FINISHED"; stopReason?: string; usage?: Partial<AcpTurnUsage> }
   | { type: "SET_PERMISSION"; req: AcpPermissionRequest | null }
   | { type: "APPEND_STDERR"; line: string }
-  | { type: "CLEAR_CHAT" };
+  | { type: "CLEAR_CHAT" }
+  | { type: "TOGGLE_FOCUS_MODE"; value?: boolean }
+  | { type: "SET_DENSITY"; density: ChatDensity }
+  | { type: "TOGGLE_DETAILS"; value?: boolean }
+  | { type: "SET_WAKE_ACTIVE"; active: boolean }
+  | { type: "SET_GUARDIAN_MODE"; mode: ApprovalGuardianSetting }
+  | { type: "ENQUEUE_PROMPT"; text: string }
+  | { type: "SHIFT_QUEUED_PROMPT" }
+  | { type: "CLEAR_QUEUED_PROMPTS" }
+  | { type: "REWIND_LAST_TURN" };
 
 export function createInitialAppState(init: {
   cwd: string;
@@ -177,6 +196,9 @@ export function createInitialAppState(init: {
   customizations: LocalCustomizations;
   effort?: ReasoningEffort;
   tokenGuard?: TokenGuardConfig;
+  density?: ChatDensity;
+  showDetails?: boolean;
+  approvalGuardianMode?: ApprovalGuardianSetting;
 }): AppState {
   const tokenGuard = init.tokenGuard ?? { ...DEFAULT_TOKEN_GUARD_CONFIG };
   return {
@@ -192,6 +214,12 @@ export function createInitialAppState(init: {
     toast: null,
     soundEnabled: init.soundEnabled,
     effort: init.effort ?? "high",
+    focusMode: false,
+    density: init.density ?? "comfortable",
+    showDetails: init.showDetails ?? false,
+    wakeActive: false,
+    approvalGuardianMode: init.approvalGuardianMode ?? "off",
+    queuedPrompts: [],
     cwd: init.cwd,
     gitBranch: init.gitBranch,
     agentInfo: "Antigravity ACP",
@@ -664,6 +692,43 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         };
       }
       return state;
+    }
+    case "TOGGLE_FOCUS_MODE":
+      return {
+        ...state,
+        focusMode: action.value !== undefined ? action.value : !state.focusMode,
+      };
+    case "SET_DENSITY":
+      return { ...state, density: action.density };
+    case "TOGGLE_DETAILS":
+      return {
+        ...state,
+        showDetails: action.value !== undefined ? action.value : !state.showDetails,
+      };
+    case "SET_WAKE_ACTIVE":
+      return { ...state, wakeActive: action.active };
+    case "SET_GUARDIAN_MODE":
+      return { ...state, approvalGuardianMode: action.mode };
+    case "ENQUEUE_PROMPT":
+      return { ...state, queuedPrompts: [...state.queuedPrompts, action.text] };
+    case "SHIFT_QUEUED_PROMPT":
+      return { ...state, queuedPrompts: state.queuedPrompts.slice(1) };
+    case "CLEAR_QUEUED_PROMPTS":
+      return { ...state, queuedPrompts: [] };
+    case "REWIND_LAST_TURN": {
+      let lastUserIdx = -1;
+      for (let i = state.messages.length - 1; i >= 0; i--) {
+        if (state.messages[i].role === "user") {
+          lastUserIdx = i;
+          break;
+        }
+      }
+      if (lastUserIdx < 0) return state;
+      return {
+        ...state,
+        messages: state.messages.slice(0, lastUserIdx),
+        activeThought: "",
+      };
     }
     default:
       return state;

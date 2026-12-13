@@ -264,13 +264,26 @@ export class AgyAcpClient {
     }
   }
 
-  async prompt(sessionId: string, text: string): Promise<AcpPromptResult> {
+  async prompt(
+    sessionId: string,
+    text: string,
+    images?: Array<{ mimeType: string; data: string }>,
+  ): Promise<AcpPromptResult> {
+    const blocks: Array<Record<string, unknown>> = [];
+    if (images && images.length > 0) {
+      for (const img of images) {
+        blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+      }
+    }
+    if (text) {
+      blocks.push({ type: "text", text });
+    }
     // Prompts can run for minutes when tools/subagents run, so give a generous 30m ceiling.
     return (await this.request(
       "session/prompt",
       {
         sessionId,
-        prompt: [{ type: "text", text }],
+        prompt: blocks.length > 0 ? blocks : [{ type: "text", text }],
       },
       30 * 60_000,
     )) as AcpPromptResult;

@@ -13,6 +13,7 @@ import {
 import { needsFirstRunSetup } from "./setup/configBackup.js";
 import { runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
+import { createWorktree } from "./store/worktree.js";
 import { getAllThemes } from "./themes/builtins.js";
 
 function printHelp() {
@@ -34,6 +35,7 @@ Options:
   --theme <id>          Pin initial theme (${themes})
   --preset <mode>       Eikon render preset: braille | d30 (default: braille)
   --resume, -r <id>     Resume an existing Antigravity session ID
+  -w, --worktree [name] Launch inside an isolated git worktree branch (agy/<name>)
   --sandbox             Launch agy acp with terminal sandbox enabled
   --yolo                Pass --dangerously-skip-permissions to agy acp
   --agent <name>        Start agy acp with a specific custom agent
@@ -159,6 +161,16 @@ async function main() {
   if (opts.command === "help") {
     printHelp();
     process.exit(0);
+  }
+
+  if (opts.worktree) {
+    const wtName = typeof opts.worktree === "string" ? opts.worktree : undefined;
+    const created = createWorktree(opts.cwd, wtName);
+    if (!created.ok || !created.path) {
+      console.error(`Failed to create worktree: ${created.error ?? "unknown error"}`);
+      process.exit(1);
+    }
+    opts.cwd = created.path;
   }
 
   if (opts.command === "remote" || opts.command === "gateway" || opts.command === "daemon") {

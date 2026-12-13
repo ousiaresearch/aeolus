@@ -1,15 +1,21 @@
+import { useState } from "react";
 import type { SelectOption, SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import type { AcpPermissionRequest } from "../acp/types.js";
+import type { GuardianVerdict } from "../store/guardian.js";
 import type { AgyTheme } from "../themes/types.js";
 import { ModalFrame } from "../ui/ModalFrame.js";
+
+const STEER_OPTION_ID = "__steer_tell_agy__";
 
 interface PermissionModalProps {
   request: AcpPermissionRequest;
   theme: AgyTheme;
   syntaxStyle?: SyntaxStyle | null;
   terminalWidth?: number;
+  guardianVerdict?: GuardianVerdict | null;
   onRespond: (optionId: string | null) => void;
+  onSteer?: (instruction: string) => void;
 }
 
 function classifyRisk(title?: string, kind?: string): {
@@ -62,9 +68,14 @@ export function PermissionModal({
   theme,
   syntaxStyle = null,
   terminalWidth = 100,
+  guardianVerdict = null,
   onRespond,
+  onSteer,
 }: PermissionModalProps) {
   const p = theme.palette;
+  const [steeringMode, setSteeringMode] = useState(false);
+  const [steerText, setSteerText] = useState("");
+  void syntaxStyle;
 
   const opts =
     request.options.length > 0
@@ -77,8 +88,25 @@ export function PermissionModal({
   const hasAlways = opts.some(
     (o) => o.kind === "allow_always" || o.optionId.includes("always"),
   );
+  const canSteer = typeof onSteer === "function";
+
+  const submitSteer = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      setSteeringMode(false);
+      return;
+    }
+    onSteer?.(trimmed);
+  };
 
   useKeyboard((key) => {
+    if (steeringMode) {
+      if (key.name === "escape") {
+        setSteeringMode(false);
+      }
+      return;
+    }
+
     if (key.name === "escape") {
       onRespond(null);
       return;
@@ -86,6 +114,10 @@ export function PermissionModal({
     const digit = Number.parseInt(key.name, 10);
     if (digit >= 1 && digit <= opts.length) {
       onRespond(opts[digit - 1].optionId);
+      return;
+    }
+    if (canSteer && (key.name === "t" || digit === opts.length + 1)) {
+      setSteeringMode(true);
       return;
     }
     if (key.name === "y") {
@@ -110,12 +142,26 @@ export function PermissionModal({
     description: o.kind ?? o.optionId,
     value: o.optionId,
   }));
+  if (canSteer) {
+    selectOptions.push({
+      name: `[${opts.length + 1}] No, and tell AGY…`,
+      description: "Deny this tool call and steer AGY with an inline instruction (shortcut: t)",
+      value: STEER_OPTION_ID,
+    });
+  }
 
   const risk = classifyRisk(request.toolCall.title, request.toolCall.kind);
   const borderColor =
     risk.level === "high" ? p.error : risk.level === "medium" ? p.warning : p.info;
   const payload = formatPermissionPayload(request.toolCall.rawInput);
   const modalW = Math.min(76, Math.max(50, terminalWidth - 8));
+
+  const guardianColor =
+    guardianVerdict?.risk === "high"
+      ? p.error
+      : guardianVerdict?.risk === "medium"
+        ? p.warning
+        : p.success;
 
   return (
     <ModalFrame
@@ -124,7 +170,11 @@ export function PermissionModal({
       borderStyle="double"
       borderColor={borderColor}
       title=" ▲ TOOL PERMISSION REQUIRED "
-      bottomTitle={` ${risk.label} · 1-${opts.length} pick · y allow${hasAlways ? " · a always" : ""} · n/Esc deny `}
+      bottomTitle={
+        steeringMode
+          ? " STEER MODE · Enter send instruction · Esc back to options "
+          : ` ${risk.label} · 1-${selectOptions.length} pick · y allow${hasAlways ? " · a always" : ""}${canSteer ? " · t tell AGY" : ""} · n/Esc deny `
+      }
     >
       <box flexDirection="row" justifyContent="space-between" width="100%">
         <text>
@@ -141,6 +191,24 @@ export function PermissionModal({
           </span>
         </text>
       </box>
+
+      {guardianVerdict ? (
+        <box
+          flexDirection="row"
+          width="100%"
+          backgroundColor={p.bgElement}
+          paddingLeft={1}
+          paddingRight={1}
+          flexShrink={0}
+        >
+          <text>
+            <span fg={guardianColor}>
+              <strong>{`◈ GUARDIAN (${guardianVerdict.decision.toUpperCase()} · ${guardianVerdict.risk}) `}</strong>
+            </span>
+            <span fg={p.text}>{guardianVerdict.reason}</span>
+          </text>
+        </box>
+      ) : null}
 
       {/* Full, scrollable payload — never silently truncates risky tail args */}
       {payload.body ? (
@@ -174,45 +242,92 @@ export function PermissionModal({
         </box>
       ) : null}
 
-      <box
-        height={Math.min(10, selectOptions.length * 2 + 2)}
-        flexShrink={0}
-        backgroundColor={p.bgPanel}
-      >
-        <select
-          flexGrow={1}
-          focused
-          options={selectOptions}
-          showDescription
-          wrapSelection
+      {steeringMode ? (
+        <box
+          flexDirection="column"
+          border
+          borderStyle="rounded"
+          borderColor={p.primary}
+          backgroundColor={p.bg}
+          paddingLeft={1}
+          paddingRight={1}
+          height={4}
+          flexShrink={0}
+          title=" No, and tell AGY what to do instead "
+          titleColor={p.primary}
+        >
+          <input
+            focused
+            value={steerText}
+            placeholder="e.g., Use dry-run first, or edit src/foo.ts instead…"
+            textColor={p.textBright}
+            placeholderColor={p.textMuted}
+            backgroundColor={p.bg}
+            onInput={(v) => setSteerText(v)}
+            onSubmit={(v) => submitSteer(typeof v === "string" ? v : steerText)}
+          />
+          <text wrapMode="none">
+            <span fg={p.primary}>Enter</span>
+            <span fg={p.textMuted}> Deny &amp; steer  ·  </span>
+            <span fg={p.warning}>Esc</span>
+            <span fg={p.textMuted}> Back to options</span>
+          </text>
+        </box>
+      ) : (
+        <box
+          height={Math.min(12, selectOptions.length * 2 + 2)}
+          flexShrink={0}
           backgroundColor={p.bgPanel}
-          textColor={p.text}
-          selectedBackgroundColor={p.bgElement}
-          selectedTextColor={p.primary}
-          descriptionColor={p.textMuted}
-          selectedDescriptionColor={p.accent}
-          onSelect={(_, opt) => {
-            onRespond(opt?.value ? String(opt.value) : null);
-          }}
-        />
-      </box>
+        >
+          <select
+            flexGrow={1}
+            focused
+            options={selectOptions}
+            showDescription
+            wrapSelection
+            backgroundColor={p.bgPanel}
+            textColor={p.text}
+            selectedBackgroundColor={p.bgElement}
+            selectedTextColor={p.primary}
+            descriptionColor={p.textMuted}
+            selectedDescriptionColor={p.accent}
+            onSelect={(_, opt) => {
+              const val = opt?.value ? String(opt.value) : null;
+              if (val === STEER_OPTION_ID) {
+                setSteeringMode(true);
+                return;
+              }
+              onRespond(val);
+            }}
+          />
+        </box>
+      )}
 
-      <text wrapMode="none">
-        <span fg={p.primary}>{`1-${opts.length}`}</span>
-        <span fg={p.textMuted}> Quick pick  ·  </span>
-        <span fg={p.success}>y</span>
-        <span fg={p.textMuted}> Allow</span>
-        {hasAlways ? (
-          <span fg={p.textMuted}>
-            {"  ·  "}
-            <span fg={p.warning}>a</span>
-            {" Allow always"}
-          </span>
-        ) : null}
-        <span fg={p.textMuted}>{"  ·  "}</span>
-        <span fg={p.error}>n / Esc</span>
-        <span fg={p.textMuted}> Deny</span>
-      </text>
+      {!steeringMode ? (
+        <text wrapMode="none">
+          <span fg={p.primary}>{`1-${selectOptions.length}`}</span>
+          <span fg={p.textMuted}> Pick · </span>
+          <span fg={p.success}>y</span>
+          <span fg={p.textMuted}> Allow</span>
+          {hasAlways ? (
+            <span fg={p.textMuted}>
+              {" · "}
+              <span fg={p.warning}>a</span>
+              {" Always"}
+            </span>
+          ) : null}
+          {canSteer ? (
+            <span fg={p.textMuted}>
+              {" · "}
+              <span fg={p.accent}>t</span>
+              {" Tell AGY"}
+            </span>
+          ) : null}
+          <span fg={p.textMuted}>{" · "}</span>
+          <span fg={p.error}>n/Esc</span>
+          <span fg={p.textMuted}> Deny</span>
+        </text>
+      ) : null}
     </ModalFrame>
   );
 }

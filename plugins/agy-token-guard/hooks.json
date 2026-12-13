@@ -11,12 +11,41 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "read_file|view_file|write_file|edit_file|replace_file_content|multi_replace_file_content|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/security_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/post_tool_guard.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
         "command": "python3 ./hooks/context_governor.py",
+        "timeout": 5
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/verify_stop_guard.py",
         "timeout": 5
       }
     ]

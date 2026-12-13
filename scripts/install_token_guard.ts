@@ -8,23 +8,14 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { DEFAULT_TOKEN_GUARD_CONFIG } from "../src/store/tokenGuardConfig.js";
+
 const repoRoot = resolve(dirname(import.meta.path), "..");
 const pluginDir = join(repoRoot, "plugins", "agy-token-guard");
 const configDir = join(homedir(), ".gemini", "agy-tui");
 const configPath = join(configDir, "token-guard.json");
 
-const DEFAULT_CONFIG = {
-  enabled: true,
-  maxUnboundedReadLines: 220,
-  maxExplicitReadSpan: 400,
-  smallFileLineThreshold: 260,
-  smallFileByteThreshold: 16384,
-  softContextPinTokens: 160000,
-  hardContextPinTokens: 240000,
-  coldCacheIdleSeconds: 270,
-  coldCacheCompactMinTokens: 100000,
-  injectModelNudgeOnHardPin: true,
-};
+const DEFAULT_CONFIG = DEFAULT_TOKEN_GUARD_CONFIG;
 
 function run(cmd: string[]): { code: number; stdout: string; stderr: string } {
   const proc = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });

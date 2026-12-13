@@ -1,7 +1,7 @@
 {
   "name": "agy-token-guard",
-  "version": "0.1.0",
-  "description": "First-party token & context optimizer for Antigravity CLI: caps unbounded large file reads, flags cold-cache /compact windows, and enforces lean tool discipline.",
+  "version": "0.2.0",
+  "description": "Unified first-party token, context & security guardrail plugin for Antigravity CLI: caps large reads, enforces 25 static security rules & credential-path blocks, detects tool loops/cycles, stubs duplicate outputs, scans TAG smuggling/prompt injection, surfaces subdir AGENTS.md hints, and supports verify-on-stop.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Ousia Research"

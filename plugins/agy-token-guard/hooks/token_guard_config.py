@@ -16,6 +16,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "coldCacheIdleSeconds": 270,
     "coldCacheCompactMinTokens": 100000,
     "injectModelNudgeOnHardPin": True,
+    # Phase 2+ Unified Guardrails
+    "securityGuardEnabled": True,
+    "securityGuardAction": "ask",  # "ask" | "deny" | "warn"
+    "credentialPathGuardEnabled": True,
+    "postToolGuardEnabled": True,
+    "loopDetectorEnabled": True,
+    "loopRepeatThreshold": 3,
+    "duplicateStubEnabled": True,
+    "duplicateStubMinChars": 512,
+    "tagInjectionScanEnabled": True,
+    "subdirAgentsHintsEnabled": True,
+    "lspCheckEnabled": False,
+    "lspCheckTimeoutMs": 80,
+    "verifyOnStopEnabled": False,
     "skipExtensions": [
         ".png",
         ".jpg",
@@ -43,14 +57,45 @@ def config_path() -> Path:
     return Path.home() / ".gemini" / "agy-tui" / "token-guard.json"
 
 
+def verify_ledger_path() -> Path:
+    override = os.environ.get("AGY_VERIFY_LEDGER_PATH", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return Path.home() / ".gemini" / "agy-tui" / "verify-ledger.json"
+
+
+def guardrail_state_path(payload: dict[str, Any]) -> Path:
+    art_dir = payload.get("artifactDirectoryPath")
+    if isinstance(art_dir, str) and art_dir.strip():
+        return Path(art_dir).expanduser() / "scratch" / ".guardrail_state.json"
+    return Path.home() / ".gemini" / "agy-tui" / ".guardrail_state.json"
+
+
+def load_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def save_json_dict(path: Path, data: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
 def load_config() -> dict[str, Any]:
     cfg = dict(DEFAULT_CONFIG)
     path = config_path()
-    try:
-        if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(raw, dict):
-                cfg.update(raw)
-    except Exception:
-        pass
+    raw = load_json_dict(path)
+    if raw:
+        cfg.update(raw)
     return cfg

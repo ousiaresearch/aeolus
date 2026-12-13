@@ -42,6 +42,7 @@ export interface ParsedCliArgs {
   theme?: string;
   preset?: "braille" | "d30";
   resumeSessionId?: string;
+  worktree?: string | true;
   extraAcpArgs: string[];
   setup: {
     section?: SetupSectionId;
@@ -74,6 +75,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
   let theme: string | undefined;
   let preset: "braille" | "d30" | undefined;
   let resumeSessionId: string | undefined;
+  let worktree: string | true | undefined;
   const extraAcpArgs: string[] = [];
   const setup: ParsedCliArgs["setup"] = {
     reset: false,
@@ -141,9 +143,15 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       command = "help";
-      return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup, remote };
+      return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, setup, remote };
     } else if (a === "--cwd" && argv[i + 1]) {
       cwd = resolve(argv[++i]);
+    } else if (a === "-w" || a === "--worktree") {
+      if (argv[i + 1] && !argv[i + 1].startsWith("-")) {
+        worktree = argv[++i];
+      } else {
+        worktree = true;
+      }
     } else if (a === "--theme" && argv[i + 1]) {
       theme = argv[++i];
     } else if (a === "--preset" && argv[i + 1]) {
@@ -203,7 +211,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     }
   }
 
-  return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup, remote };
+  return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, setup, remote };
 }
 
 export function isNonInteractiveSetup(
