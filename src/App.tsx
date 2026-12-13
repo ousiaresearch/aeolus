@@ -17,6 +17,7 @@ import { ConfigView } from "./components/ConfigView.js";
 import { ContextView } from "./components/ContextView.js";
 import { CustomizationsView } from "./components/CustomizationsView.js";
 import { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
+import { DoctorModal } from "./components/DoctorModal.js";
 import { EikonStudioView } from "./components/EikonStudioView.js";
 import { ModelPickerModal } from "./components/ModelPickerModal.js";
 import { PermissionModal } from "./components/PermissionModal.js";
@@ -51,14 +52,31 @@ import {
   readGitBranchFast,
   saveTuiConfig,
 } from "./store/discovery.js";
+import {
+  appendMemoryFact,
+  buildIdentitySystemPromptAppend,
+  distillSessionFacts,
+  readIdentityFileText,
+  writeSessionHandoff,
+} from "./store/memory.js";
 import { fetchFirstPartyQuota, suggestPivotModel } from "./store/quota.js";
 import {
   buildSlashCommandCatalog,
   filterSlashCommands,
+  getRetiredCommandHint,
+  getSlashBusyPolicy,
+  loadSkillBundles,
   type SlashCommandEntry,
 } from "./store/slashCommands.js";
 import { loadTokenGuardConfig, updateContextPin } from "./store/tokenGuardConfig.js";
 import { redactSecrets } from "./store/redact.js";
+import {
+  BackgroundJobRegistry,
+  buildInitWorkflowPrompt,
+  buildPlanWorkflowPrompt,
+  runColdBtwQuestion,
+  runHeadlessReview,
+} from "./store/workflows.js";
 import { getAllThemes, invalidateThemeCache, resolveTheme } from "./themes/builtins.js";
 import { buildSyntaxStyle } from "./themes/types.js";
 import { ToastHost, type ToastLevel } from "./ui/ToastHost.js";
@@ -132,6 +150,8 @@ export function App({
     reset?: boolean;
   }>({ mode: "reconfigure" });
   const clientRef = useRef<AgyAcpClient | null>(null);
+  const bgJobsRef = useRef<BackgroundJobRegistry>(new BackgroundJobRegistry());
+  const ephemeralForkBuffersRef = useRef<Map<string, string>>(new Map());
   const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const soundRef = useRef(state.soundEnabled);
   soundRef.current = state.soundEnabled;
@@ -386,6 +406,7 @@ export function App({
 
   const handleExit = useCallback(() => {
     clientRef.current?.close();
+    bgJobsRef.current.stopAll();
     if (onQuit) {
       onQuit();
     } else {
@@ -401,14 +422,32 @@ export function App({
     const client = new AgyAcpClient({
       cwd,
       extraArgs: extraAcpArgs,
-      onSessionUpdate: (_sid, update) => {
-        if (!cancelled) dispatch({ type: "ACP_SESSION_UPDATE", update });
+      onSessionUpdate: (sid, update) => {
+        if (cancelled) return;
+        // Isolate ephemeral `/btw` ACP fork streams so they never pollute main chat history
+        if (ephemeralForkBuffersRef.current.has(sid)) {
+          if (update.sessionUpdate === "agent_message_chunk") {
+            const c = update.content as { text?: string } | undefined;
+            if (typeof c?.text === "string") {
+              ephemeralForkBuffersRef.current.set(
+                sid,
+                (ephemeralForkBuffersRef.current.get(sid) ?? "") + c.text,
+              );
+            }
+          }
+          return;
+        }
+        dispatch({ type: "ACP_SESSION_UPDATE", update });
       },
       onPermissionRequest: (req) => {
-        if (!cancelled) {
-          dispatch({ type: "SET_PERMISSION", req });
-          playChime("approve", soundRef.current);
+        if (cancelled) return;
+        // Auto-deny any tool call attempted inside an ephemeral `/btw` side-question fork
+        if (ephemeralForkBuffersRef.current.has(req.sessionId)) {
+          client.respondPermission(req.rpcId, null);
+          return;
         }
+        dispatch({ type: "SET_PERMISSION", req });
+        playChime("approve", soundRef.current);
       },
       onStderr: (line) => {
         if (!cancelled) dispatch({ type: "APPEND_STDERR", line });
@@ -443,7 +482,8 @@ export function App({
           sess = await client.resumeSession(resumeSessionId, cwd);
         } else {
           dispatch({ type: "SET_ACTIVITY", activity: "connecting", note: "Opening session..." });
-          sess = await client.newSession(cwd);
+          const identity = buildIdentitySystemPromptAppend();
+          sess = await client.newSession(cwd, identity.append);
         }
         if (cancelled) return;
 
@@ -554,7 +594,8 @@ export function App({
     }
     try {
       dispatch({ type: "SET_ACTIVITY", activity: "connecting", note: "Creating session..." });
-      const sess = await client.newSession(cwd);
+      const identity = buildIdentitySystemPromptAppend();
+      const sess = await client.newSession(cwd, identity.append);
       dispatch({
         type: "SESSION_READY",
         sessionId: sess.sessionId,
@@ -766,8 +807,212 @@ export function App({
         const arg = rest.join(" ").trim();
         const lower = cmd.toLowerCase();
 
+        // Declarative busyPolicy check while AGY is mid-turn
+        const isBusy =
+          state.activity === "thinking" ||
+          state.activity === "working" ||
+          state.activity === "tool_use";
+        if (isBusy) {
+          const policy = getSlashBusyPolicy(lower, slashCatalog);
+          if (policy === "reject") {
+            showToast(
+              `${lower} cannot run mid-turn (busyPolicy: reject) — press Esc to cancel first, or use /btw`,
+              "warning",
+            );
+            return;
+          }
+          if (policy === "interrupt_then_dispatch" && state.sessionId) {
+            clientRef.current?.cancel(state.sessionId);
+          }
+        }
+
+        // Retired / cross-harness alias hints
+        const retiredHint = getRetiredCommandHint(lower);
+        if (retiredHint) {
+          showToast(retiredHint, "info");
+          return;
+        }
+
+        // Skill bundles (`/bundle:<name>` from ~/.gemini/agy-tui/bundles.json)
+        if (lower.startsWith("/bundle:")) {
+          const bundleName = lower.slice("/bundle:".length);
+          const bundles = loadSkillBundles();
+          const steps = bundles[bundleName];
+          if (!steps) {
+            showToast(`No skill bundle '${bundleName}' found in ~/.gemini/agy-tui/bundles.json`, "warning");
+            return;
+          }
+          showToast(`Running bundle '${bundleName}' (${steps.length} step(s))`, "info");
+          for (const step of steps) {
+            await handleSubmitPrompt(step);
+          }
+          return;
+        }
+
         if (lower === "/quit" || lower === "/exit") {
           handleExit();
+          return;
+        }
+        if (lower === "/doctor") {
+          dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+          return;
+        }
+        if (lower === "/remember") {
+          const res = appendMemoryFact(arg);
+          showToast(res.message, res.ok ? (res.overBudget ? "warning" : "success") : "info");
+          return;
+        }
+        if (lower === "/soul") {
+          const idSummary = buildIdentitySystemPromptAppend();
+          const soul = readIdentityFileText("SOUL.md");
+          dispatch({
+            type: "PUSH_SYSTEM_NOTICE",
+            text: soul
+              ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
+              : "No ~/.gemini/agy-tui/SOUL.md found yet. Run `/setup identity` to seed one.",
+          });
+          return;
+        }
+        if (lower === "/handoff") {
+          const res = writeSessionHandoff({
+            cwd,
+            sessionTitle: state.sessionTitle,
+            gitBranch: state.gitBranch,
+            modelId: state.currentModelId,
+            messages: state.messages.map((m) => ({ role: m.role, content: m.content })),
+            planItems: state.plan.map((pl) => ({ content: pl.content, status: pl.status })),
+            note: arg || undefined,
+          });
+          showToast(`Handoff saved to ${res.filePath}`, "success");
+          dispatch({
+            type: "PUSH_SYSTEM_NOTICE",
+            text: `Saved session handoff: ${res.filePath}`,
+          });
+          return;
+        }
+        if (lower === "/distill") {
+          showToast("Distilling durable facts via Gemini 4 Hydrogen…", "info");
+          void distillSessionFacts(
+            state.messages.map((m) => ({ role: m.role, content: m.content })),
+          ).then((res) => {
+            showToast(res.message, res.ok ? "success" : "warning");
+            if (res.ok && res.facts.length > 0) {
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text: `Distilled into MEMORY.md:\n${res.facts.map((f) => `- ${f}`).join("\n")}`,
+              });
+            }
+          });
+          return;
+        }
+        if (lower === "/btw") {
+          if (!arg) {
+            showToast("Usage: /btw <ephemeral side-question>", "info");
+            return;
+          }
+          showToast("Running ephemeral /btw side-question…", "info");
+          const client = clientRef.current;
+          const sid = state.sessionId;
+          void (async () => {
+            // Try prefix-cache-sharing ACP session/fork first (tool-free + auto-deny permissions)
+            if (client && sid) {
+              let forkId: string | null = null;
+              try {
+                const forked = await client.forkSession(sid, cwd);
+                forkId = forked.sessionId;
+                ephemeralForkBuffersRef.current.set(forkId, "");
+                await client.prompt(
+                  forkId,
+                  `Answer this ephemeral side-question concisely in 2-6 lines without invoking any tools:\n${arg}`,
+                );
+                const answer = (ephemeralForkBuffersRef.current.get(forkId) ?? "").trim();
+                ephemeralForkBuffersRef.current.delete(forkId);
+                if (answer) {
+                  dispatch({
+                    type: "PUSH_SYSTEM_NOTICE",
+                    text: `[BTW · forked cache] ${redactSecrets(answer)}`,
+                  });
+                  return;
+                }
+              } catch {
+                if (forkId) ephemeralForkBuffersRef.current.delete(forkId);
+                // fall back to cold headless agy -p
+              }
+            }
+            const recent = state.messages
+              .slice(-4)
+              .map((m) => `${m.role}: ${m.content.slice(0, 260)}`)
+              .join("\n");
+            const cold = await runColdBtwQuestion(arg, recent);
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: `[BTW] ${cold.answer}`,
+            });
+          })();
+          return;
+        }
+        if (lower === "/plan") {
+          if (!arg) {
+            showToast("Usage: /plan <task to plan>", "info");
+            return;
+          }
+          const hasPlanMode = state.modes.some((m) => m.id === "plan");
+          if (hasPlanMode && state.currentModeId !== "plan") {
+            await selectMode("plan");
+          }
+          const built = buildPlanWorkflowPrompt(arg, cwd);
+          showToast(`Plan mode engaged · target ${built.planPath}`, "info");
+          text = built.prompt;
+        } else if (lower === "/init") {
+          showToast("Generating concise verified AGENTS.md…", "info");
+          text = buildInitWorkflowPrompt(cwd);
+        } else if (lower === "/review") {
+          showToast("Running headless /review over git diff…", "info");
+          void runHeadlessReview({
+            cwd,
+            arg,
+            currentModelId: state.currentModelId,
+            models: state.models,
+          }).then((res) => {
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: `[REVIEW · ${res.reviewerModel}]\n${res.output}`,
+            });
+            showToast(
+              res.ok ? `Review complete (${res.reviewerModel})` : "Review finished with warning",
+              res.ok ? "success" : "warning",
+            );
+          });
+          return;
+        } else if (lower === "/bg") {
+          if (!arg || arg === "list") {
+            const jobs = bgJobsRef.current.list();
+            if (jobs.length === 0) {
+              showToast("No background jobs. Run `/bg <shell command>` to start one.", "info");
+            } else {
+              const summary = jobs
+                .map(
+                  (j) =>
+                    `${j.id} [${j.status}${j.exitCode !== undefined ? ` exit=${j.exitCode}` : ""}] pid=${j.pid} · ${j.command}${j.tailLines.length > 0 ? `\n  ↳ ${j.tailLines[j.tailLines.length - 1]}` : ""}`,
+                )
+                .join("\n");
+              dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Background Jobs:\n${summary}` });
+            }
+            return;
+          }
+          if (arg.startsWith("stop ")) {
+            const targetId = arg.slice(5).trim();
+            const ok = bgJobsRef.current.stop(targetId);
+            showToast(ok ? `Stopped ${targetId}` : `No running job '${targetId}'`, ok ? "success" : "warning");
+            return;
+          }
+          const job = bgJobsRef.current.start(arg, cwd, (finished) => {
+            showToast(
+              `${finished.id} ${finished.status} (exit=${finished.exitCode ?? "?"}): ${finished.command.slice(0, 42)}`,
+              finished.status === "done" ? "success" : "warning",
+            );
+          });
+          showToast(`Started ${job.id} (pid ${job.pid}): ${arg.slice(0, 48)}`, "info");
           return;
         }
         if (lower === "/help") {
@@ -1095,6 +1340,12 @@ export function App({
         dispatch({ type: "SET_OVERLAY", overlay: "setup" });
       } else if (actionId === "overlay:remote") {
         dispatch({ type: "SET_OVERLAY", overlay: "remote" });
+      } else if (actionId === "overlay:doctor") {
+        dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+      } else if (actionId === "cmd:handoff") {
+        void handleSubmitPrompt("/handoff");
+      } else if (actionId === "cmd:review_cross") {
+        void handleSubmitPrompt("/review cross");
       } else if (actionId === "overlay:diagnostics") {
         dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
       } else if (actionId === "cmd:pivot") {
@@ -1588,6 +1839,18 @@ export function App({
           onCopyLogs={() => {
             const payload = state.stderrLogs.join("\n");
             copyPayload(payload, `${state.stderrLogs.length} log lines`, true);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "doctor" && !state.pendingPermission ? (
+        <DoctorModal
+          cwd={cwd}
+          theme={theme}
+          terminalWidth={width}
+          onCopyReport={(reportText) => {
+            copyPayload(reportText, "/doctor report", true);
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />

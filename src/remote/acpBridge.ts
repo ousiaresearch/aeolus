@@ -11,6 +11,7 @@ import type {
   AgentActivityState,
 } from "../acp/types.js";
 import { fetchFirstPartyQuota, suggestPivotModel, type FirstPartyQuotaSnapshot } from "../store/quota.js";
+import { buildIdentitySystemPromptAppend } from "../store/memory.js";
 import { redactSecrets } from "../store/redact.js";
 import { buildUnifiedDiff } from "../utils/format.js";
 import { ESTOP_PATH, isEstopActive, setEstopState } from "./remoteConfig.js";
@@ -215,7 +216,9 @@ export class RemoteAcpBridge {
       ? `${init.agentInfo.name || "Antigravity ACP"} ${init.agentInfo.version || ""}`.trim()
       : "Antigravity ACP";
 
-    const sess = await client.newSession(this.opts.cwd, this.opts.systemPromptAppend);
+    const appendPrompt =
+      this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
+    const sess = await client.newSession(this.opts.cwd, appendPrompt);
     this.applySessionResult(sess);
 
     await Promise.allSettled([this.refreshSessions(), this.refreshQuota()]);

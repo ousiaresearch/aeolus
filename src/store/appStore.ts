@@ -54,7 +54,14 @@ export interface TurnUsageSnapshot {
   usage: AcpTurnUsage;
 }
 
-export type ActiveOverlay = "model_picker" | "session_switcher" | "diagnostics" | "setup" | "remote" | null;
+export type ActiveOverlay =
+  | "model_picker"
+  | "session_switcher"
+  | "diagnostics"
+  | "setup"
+  | "remote"
+  | "doctor"
+  | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface AppState {

@@ -1,17 +1,61 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AcpAvailableCommand } from "../acp/types.js";
-import type { DiscoveredItem } from "./discovery.js";
+import { AGY_TUI_DIR, type DiscoveredItem } from "./discovery.js";
 
 export type SlashCommandSource = "cockpit" | "agy" | "skill";
+export type SlashBusyPolicy = "dispatch" | "reject" | "interrupt_then_dispatch";
 
 export interface SlashCommandEntry {
   cmd: string;
   usage?: string;
   desc: string;
   source: SlashCommandSource;
+  /** Behavior when invoked while AGY is mid-turn (thinking/working/tool_use). */
+  busyPolicy?: SlashBusyPolicy;
   /** When true, pressing Tab inserts a trailing space ready for an argument. */
   insertSpace?: boolean;
   /** When true, pressing Enter on the bare command inserts a space instead of firing an error. */
   requiresArg?: boolean;
+}
+
+export const BUNDLES_CONFIG_PATH = join(AGY_TUI_DIR, "bundles.json");
+
+export interface SkillBundleMap {
+  [bundleName: string]: string[];
+}
+
+/**
+ * Retired or cross-harness alias hints (inspired by Hermes `RETIRED_COMMANDS`).
+ */
+export const RETIRED_COMMANDS: Record<string, string> = {
+  "/reset": "Use `/new` (fresh session) or `/clear` (clear transcript).",
+  "/memory": "Use `/remember <fact>` to append to MEMORY.md or `/distill` to auto-extract facts.",
+  "/usage": "Use `/context` (Alt+2) for live dual-pool quota & cache telemetry, or `/doctor`.",
+  "/status": "Use `/doctor` for a full diagnostic audit or `/context` for token/quota status.",
+  "/telegram": "Use `/remote` to manage Telegram Gateway & iPhone PWA, or run `agy-tui gateway`.",
+  "/stop": "Press `Esc` (or `Ctrl+C` with nothing selected) to cancel the active turn, or `/pause` for ESTOP.",
+};
+
+export function getRetiredCommandHint(cmd: string): string | null {
+  return RETIRED_COMMANDS[cmd.trim().toLowerCase()] ?? null;
+}
+
+export function loadSkillBundles(bundlesPath = BUNDLES_CONFIG_PATH): SkillBundleMap {
+  if (!existsSync(bundlesPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(bundlesPath, "utf8")) as Record<string, unknown>;
+    const out: SkillBundleMap = {};
+    for (const [name, steps] of Object.entries(parsed)) {
+      if (Array.isArray(steps)) {
+        const clean = steps.map((s) => String(s).trim()).filter(Boolean);
+        if (clean.length > 0) out[name.toLowerCase()] = clean;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
@@ -156,6 +200,75 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     usage: "[on|off]",
     desc: "Toggle global ESTOP across TUI, Telegram & Mobile PWA (halts prompts & tool approvals)",
     source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/doctor",
+    desc: "Audit CLI, quota pools, plugin hook SHA-256 drift, MCP security & configs",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+  },
+  {
+    cmd: "/remember",
+    usage: "<fact>",
+    desc: "Append a durable secret-redacted fact to ~/.gemini/agy-tui/MEMORY.md",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+    requiresArg: true,
+  },
+  {
+    cmd: "/soul",
+    usage: "[show|edit]",
+    desc: "Inspect ~/.gemini/agy-tui/SOUL.md identity & cached token budget",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/handoff",
+    usage: "[note]",
+    desc: "Write a secret-redacted .agy/handoffs/ checkpoint for seamless continuation",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/distill",
+    desc: "Extract durable facts from recent turns into MEMORY.md (headless Gemini Hydrogen)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+  },
+  {
+    cmd: "/btw",
+    usage: "<question>",
+    desc: "Ephemeral side-question via prefix-sharing ACP fork (never pollutes history)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+    requiresArg: true,
+  },
+  {
+    cmd: "/init",
+    desc: "Generate or tighten a cache-frugal AGENTS.md (<80 lines) for this workspace",
+    source: "cockpit",
+    busyPolicy: "reject",
+  },
+  {
+    cmd: "/review",
+    usage: "[cross|staged|<focus>]",
+    desc: "Headless code review over git diff (use `cross` for Gemini ↔ Claude/GPT pool)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/bg",
+    usage: "[<cmd>|stop <id>]",
+    desc: "Run, list, or stop background shell commands in this workspace",
+    source: "cockpit",
+    busyPolicy: "dispatch",
     insertSpace: true,
   },
   {
@@ -242,9 +355,42 @@ function normalizeSlashName(name: string): string {
   return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
 }
 
+const DEFAULT_BUSY_REJECT_COMMANDS = new Set([
+  "/new",
+  "/clear",
+  "/fork",
+  "/model",
+  "/mode",
+  "/pivot",
+  "/compact",
+  "/plan",
+  "/init",
+  "/goal",
+  "/boost",
+  "/grill-me",
+  "/teamwork",
+]);
+
+/**
+ * Resolve the declarative busy-state policy for any slash command while AGY is mid-turn.
+ */
+export function getSlashBusyPolicy(
+  cmd: string,
+  catalog: SlashCommandEntry[],
+): SlashBusyPolicy {
+  const lower = cmd.trim().toLowerCase();
+  if (lower === "/quit" || lower === "/exit") return "interrupt_then_dispatch";
+  const match = catalog.find((c) => c.cmd.toLowerCase() === lower);
+  if (match?.busyPolicy) return match.busyPolicy;
+  if (DEFAULT_BUSY_REJECT_COMMANDS.has(lower)) return "reject";
+  if (match?.source === "cockpit") return "dispatch";
+  return "reject";
+}
+
 export function buildSlashCommandCatalog(
   availableCommands: AcpAvailableCommand[],
   skills: DiscoveredItem[],
+  bundles: SkillBundleMap = loadSkillBundles(),
 ): SlashCommandEntry[] {
   const catalog: SlashCommandEntry[] = [];
   const seen = new Set<string>();
@@ -294,6 +440,16 @@ export function buildSlashCommandCatalog(
       desc: skill.description?.trim() || `Invoke ${skill.name} skill`,
       source: "skill",
       insertSpace: true,
+    });
+  }
+
+  // 5. User-defined Skill Bundles (~/.gemini/agy-tui/bundles.json)
+  for (const [name, steps] of Object.entries(bundles)) {
+    pushUnique({
+      cmd: `/bundle:${name}`,
+      desc: `Run bundle (${steps.join(" → ")})`,
+      source: "skill",
+      busyPolicy: "dispatch",
     });
   }
 

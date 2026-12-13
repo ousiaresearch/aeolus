@@ -15,7 +15,7 @@ export type FocusLayer =
 
 export interface FocusLayerInput {
   hasPendingPermission: boolean;
-  activeOverlay: "model_picker" | "session_switcher" | "diagnostics" | "setup" | "remote" | null;
+  activeOverlay: "model_picker" | "session_switcher" | "diagnostics" | "setup" | "remote" | "doctor" | null;
   commandPaletteOpen: boolean;
   activeTab: CockpitTab;
   slashMenuOpen: boolean;
