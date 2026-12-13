@@ -242,6 +242,9 @@ function formatInlineTelegramHtml(raw: string): string {
       const display = lineAnchor && !label.includes("#") ? `${label}#${lineAnchor}` : label;
       return stash(`<code>${escapeTelegramHtml(display)}</code>`);
     }
+    if (/^conversation:\/\//i.test(url)) {
+      return stash(`<code>${escapeTelegramHtml(label)}</code>`);
+    }
     return `${label} (${url})`;
   });
 
@@ -714,12 +717,14 @@ export class TelegramGateway {
 
   // Live streaming preview state for active turn
   private streamMessageId: number | null = null;
+  private streamBuried = false;
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
   private streamTools: Array<{ title: string; count: number; status: string }> = [];
   private streamHasProse = false;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
+  private bridgeEventQueue: Promise<void> = Promise.resolve();
 
   // Active approval cards mapped by approvalId (preserves full audited prompt text on resolve!)
   private approvalMessages = new Map<
@@ -820,7 +825,15 @@ export class TelegramGateway {
     if (this.running) return;
     this.running = true;
     this.unsubscribeBridge = this.opts.bridge.subscribe((ev) => {
-      void this.handleBridgeEvent(ev);
+      // Serialize bridge events strictly in FIFO order so in-flight tool_call / delta edits
+      // can NEVER race with permission_request cards or overwrite a finalized turn_done reply.
+      this.bridgeEventQueue = this.bridgeEventQueue
+        .then(() => this.handleBridgeEvent(ev))
+        .catch((err) => {
+          this.log(
+            `[telegram] bridge event error (${ev.type}): ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
     });
 
     // Clear any stale webhook and register native iPhone Telegram slash menu cleanly (non-fatal)
@@ -861,6 +874,7 @@ export class TelegramGateway {
     while (this.activeTurnPromise) {
       await this.activeTurnPromise;
     }
+    await this.bridgeEventQueue;
   }
 
   private async pollLoop(): Promise<void> {
@@ -955,6 +969,7 @@ export class TelegramGateway {
       disableHtml?: boolean;
       replyToMessageId?: number;
       enableLinkPreview?: boolean;
+      isStreamBubble?: boolean;
     },
   ): Promise<number | null> {
     const clean = this.scrub(rawText);
@@ -982,7 +997,11 @@ export class TelegramGateway {
 
       let res = await this.api<{ message_id: number }>("sendMessage", body);
 
-      if (!res.ok && res.description?.toLowerCase().includes("parse entities")) {
+      if (
+        !res.ok &&
+        useHtml &&
+        (res.error_code === 400 || res.description?.toLowerCase().includes("parse entities"))
+      ) {
         res = await this.api<{ message_id: number }>("sendMessage", {
           chat_id: chatId,
           text: sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
@@ -1003,10 +1022,42 @@ export class TelegramGateway {
 
       if (res.ok && res.result?.message_id) {
         lastMsgId = res.result.message_id;
+        if (!extra?.isStreamBubble && chatId === this.activeChatId && this.streamMessageId !== null) {
+          this.streamBuried = true;
+        }
+      } else if (!res.ok) {
+        this.log(
+          `[telegram] sendMessage failed (${res.error_code ?? "?"}): ${res.description ?? "unknown error"}`,
+        );
       }
     }
 
     return lastMsgId;
+  }
+
+  private async deleteMessageSafe(chatId: number, messageId: number): Promise<void> {
+    try {
+      await this.api("deleteMessage", {
+        chat_id: chatId,
+        message_id: messageId,
+      });
+    } catch {
+      // Best-effort cleanup for transient progress bubbles
+    }
+  }
+
+  private async detachBuriedStream(chatId: number): Promise<void> {
+    if (this.streamMessageId === null) return;
+    if (!this.streamHasProse) {
+      const oldId = this.streamMessageId;
+      this.streamMessageId = null;
+      this.streamBuried = false;
+      this.streamLastSentAt = 0;
+      this.streamLastSentLen = 0;
+      await this.deleteMessageSafe(chatId, oldId);
+    } else {
+      this.streamBuried = true;
+    }
   }
 
   private async editMessageSafe(
@@ -1030,7 +1081,7 @@ export class TelegramGateway {
     if (res.ok) return true;
     const desc = (res.description ?? "").toLowerCase();
     if (desc.includes("message is not modified")) return true;
-    if (desc.includes("parse entities")) {
+    if (useHtml && (res.error_code === 400 || desc.includes("parse entities"))) {
       const plain = await this.api("editMessageText", {
         chat_id: chatId,
         message_id: messageId,
@@ -1038,11 +1089,20 @@ export class TelegramGateway {
         link_preview_options: { is_disabled: true },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       });
-      return Boolean(plain.ok);
+      if (plain.ok) return true;
+      const plainDesc = (plain.description ?? "").toLowerCase();
+      if (plainDesc.includes("message is not modified")) return true;
+      this.log(
+        `[telegram] editMessageText fallback failed (${plain.error_code ?? "?"}): ${plain.description ?? "unknown error"}`,
+      );
+      return false;
     }
     if (res.error_code === 429) {
       this.streamFloodStrikes++;
     }
+    this.log(
+      `[telegram] editMessageText failed (${res.error_code ?? "?"}): ${res.description ?? "unknown error"}`,
+    );
     return false;
   }
 
@@ -1087,12 +1147,22 @@ export class TelegramGateway {
       this.startTyping(chatId);
       try {
         const res = await this.opts.bridge.sendPrompt(text);
+        await this.bridgeEventQueue;
         this.stopTyping();
         if (!res.ok && res.error) {
+          if (this.streamMessageId !== null && !this.streamHasProse) {
+            await this.deleteMessageSafe(chatId, this.streamMessageId);
+          }
+          this.resetStreamState();
           await this.sendTextSafe(chatId, `⚠ ${res.error}`, { disableHtml: true });
         }
       } catch (err) {
+        await this.bridgeEventQueue;
         this.stopTyping();
+        if (this.streamMessageId !== null && !this.streamHasProse) {
+          await this.deleteMessageSafe(chatId, this.streamMessageId);
+        }
+        this.resetStreamState();
         await this.sendTextSafe(
           chatId,
           `⚠ Turn failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -1173,6 +1243,9 @@ export class TelegramGateway {
 
     if (!text) return;
 
+    if (this.activeChatId === msg.chat.id && this.streamMessageId !== null) {
+      this.streamBuried = true;
+    }
     this.activeChatId = msg.chat.id;
 
     // Quick text-based approval shortcuts while a permission card is pending (`y`, `n`, `always`)
@@ -1479,6 +1552,7 @@ export class TelegramGateway {
 
   private resetStreamState(): void {
     this.streamMessageId = null;
+    this.streamBuried = false;
     this.streamLastSentAt = 0;
     this.streamLastSentLen = 0;
     this.streamFloodStrikes = 0;
@@ -1514,14 +1588,18 @@ export class TelegramGateway {
         this.streamTools.push({ title, count: 1, status });
       }
       const now = Date.now();
-      if (this.streamMessageId !== null && now - this.streamLastSentAt < this.opts.streamDebounceMs) {
+      if (this.streamMessageId === null) {
+        // Don't open a brand-new "Working…" bubble purely for an already-finished tool
+        if (status === "completed" || status === "failed") return;
+      } else if (now - this.streamLastSentAt < this.opts.streamDebounceMs) {
         return;
       }
       this.streamLastSentAt = now;
       const preview = this.renderToolProgressPreview();
       if (this.streamMessageId === null) {
-        this.streamMessageId = await this.sendTextSafe(chatId, preview);
-      } else {
+        this.streamBuried = false;
+        this.streamMessageId = await this.sendTextSafe(chatId, preview, { isStreamBubble: true });
+      } else if (!this.streamBuried) {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
       }
       return;
@@ -1534,7 +1612,7 @@ export class TelegramGateway {
       const deltaChars = event.fullText.length - this.streamLastSentLen;
       if (
         now - this.streamLastSentAt < this.opts.streamDebounceMs ||
-        (this.streamMessageId !== null && deltaChars < 24)
+        (this.streamMessageId !== null && !this.streamBuried && deltaChars < 24)
       ) {
         return;
       }
@@ -1546,8 +1624,15 @@ export class TelegramGateway {
           ? `${sliceUtf16Safe(event.fullText, 3200)}… ▍`
           : `${event.fullText} ▍`;
 
+      if (this.streamBuried && this.streamMessageId !== null) {
+        const staleId = this.streamMessageId;
+        this.streamMessageId = null;
+        this.streamBuried = false;
+        await this.deleteMessageSafe(chatId, staleId);
+      }
+
       if (this.streamMessageId === null) {
-        this.streamMessageId = await this.sendTextSafe(chatId, preview);
+        this.streamMessageId = await this.sendTextSafe(chatId, preview, { isStreamBubble: true });
       } else {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
       }
@@ -1558,16 +1643,27 @@ export class TelegramGateway {
       this.stopTyping();
       const finalText = event.assistantText.trim();
       if (!finalText) {
+        if (this.streamMessageId !== null && !this.streamHasProse) {
+          await this.deleteMessageSafe(chatId, this.streamMessageId);
+        }
         this.resetStreamState();
         return;
       }
 
       const scrubbed = this.scrub(finalText);
       const chunks = chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN);
+      if (this.streamBuried && this.streamMessageId !== null) {
+        // A newer message (approval card, user message, or command reply) sits below the old
+        // preview bubble: clean up the stale preview and deliver the final reply fresh at the bottom!
+        const staleId = this.streamMessageId;
+        this.streamMessageId = null;
+        this.streamBuried = false;
+        await this.deleteMessageSafe(chatId, staleId);
+      }
       if (this.streamMessageId !== null && chunks.length === 1) {
         const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
         if (!edited) {
-          await this.sendTextSafe(chatId, chunks[0]!);
+          await this.sendTextSafe(chatId, chunks[0]!, { isStreamBubble: true });
         }
       } else if (this.streamMessageId !== null && chunks.length > 1) {
         // Hermes overflow edit-in-place: update chunk 1 in the streaming bubble, chain chunks 2..N as replies (zero chat jump)
@@ -1577,17 +1673,19 @@ export class TelegramGateway {
         for (let idx = startIdx; idx < chunks.length; idx++) {
           const sentId = await this.sendTextSafe(chatId, chunks[idx]!, {
             replyToMessageId: prevId,
+            isStreamBubble: true,
           });
           if (sentId) prevId = sentId;
         }
       } else {
-        await this.sendTextSafe(chatId, finalText);
+        await this.sendTextSafe(chatId, finalText, { isStreamBubble: true });
       }
       this.resetStreamState();
       return;
     }
 
     if (event.type === "permission_request") {
+      await this.detachBuriedStream(chatId);
       await this.sendApprovalCard(chatId, event.approval);
       return;
     }

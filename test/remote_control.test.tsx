@@ -374,6 +374,9 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
     expect(inlineTriple).toContain("<code>~~~</code>");
     expect(inlineTriple).toContain("<code>``code with `tick` ``</code>");
     expect(inlineTriple).toContain("<b>bold</b> after.");
+    expect(markdownToTelegramHtml("See [9e7fbb7a](conversation://9e7fbb7a-1234)")).toBe(
+      "See <code>9e7fbb7a</code>",
+    );
 
     // Entity-heavy content stays within 4096 HTML chars per chunk via chunkTelegramHtmlAware
     const entityHeavy = Array.from({ length: 180 }, (_, idx) => `Item ${idx}: <tag_${idx}> & **bold_${idx}**`).join("\n");
@@ -870,6 +873,147 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
     expect(sentTexts.some((t) => t.includes("Cellular HTTPS"))).toBe(true);
     // Duplicate update_id 10 was dropped cleanly by receipts
     expect(sentTexts.some((t) => t.includes("DUPLICATE_SHOULD_NOT_RUN"))).toBe(false);
+  });
+
+  test("TelegramGateway un-buries final reply after approval cards and serializes slow bridge events", async () => {
+    const dir = makeTempDir("agy-tg-order-");
+    const mock = createMockAcpController();
+    let resolvePrompt!: (r: { stopReason: string }) => void;
+
+    mock.client.prompt = async () => {
+      // 1. First tool starts -> creates transient "Working…" bubble
+      mock.opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "tool_call",
+        toolCallId: "tc-1",
+        title: "Run deploy check",
+        kind: "execute",
+        status: "in_progress",
+      });
+      // 2. Permission card is emitted below it
+      const approved = new Promise<void>((res) => {
+        const origRespond = mock.client.respondPermission.bind(mock.client);
+        mock.client.respondPermission = (rpcId: number, optionId: string | null) => {
+          origRespond(rpcId, optionId);
+          res();
+        };
+      });
+      mock.opts.onPermissionRequest?.({
+        rpcId: 808,
+        sessionId: "sess-remote-001",
+        toolCall: { title: "Run deploy check", kind: "execute", rawInput: { CommandLine: "bun test" } },
+        options: [{ optionId: "allow_once", name: "Allow Once", kind: "allow_once" }],
+      });
+      await approved;
+      // 3. Tool finishes + prose streams + turn completes
+      mock.opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "tc-1",
+        title: "Run deploy check",
+        status: "completed",
+      });
+      mock.opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Partial streaming text that is longer than twenty-four characters." },
+      });
+      mock.opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: " Final verified answer!" },
+      });
+      return await new Promise<{ stopReason: string }>((res) => {
+        resolvePrompt = res;
+        queueMicrotask(() => resolvePrompt({ stopReason: "end_turn" }));
+      });
+    };
+
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath: join(dir, "ESTOP"),
+      fetchQuota: async () => SAMPLE_USAGE,
+      createClient: (opts) => {
+        mock.opts = opts;
+        return mock.client;
+      },
+    });
+    await bridge.start();
+
+    let nextMsgId = 200;
+    const ops: Array<{ method: string; messageId?: number; text?: string }> = [];
+    let approvalCardMsgId = 0;
+
+    const gateway = new TelegramGateway({
+      token: "12345:ORDER_TEST",
+      allowedUsers: ["777"],
+      bridge,
+      streamDebounceMs: 0,
+      apiCall: async <T,>(method: string, body?: Record<string, unknown>): Promise<TelegramApiResponse<T>> => {
+        // Introduce artificial latency on early Working… / streaming edits to prove FIFO serialization
+        const txt = String(body?.text ?? "");
+        if (txt.includes("Working…") || txt.includes("▍")) {
+          await new Promise((r) => setTimeout(r, 35));
+        }
+        if (method === "sendMessage") {
+          const mid = ++nextMsgId;
+          ops.push({ method, messageId: mid, text: txt });
+          if (txt.includes("Permission Required")) {
+            approvalCardMsgId = mid;
+          }
+          return { ok: true, result: { message_id: mid } as T };
+        }
+        if (method === "editMessageText") {
+          ops.push({ method, messageId: Number(body?.message_id), text: txt });
+          return { ok: true, result: true as T };
+        }
+        if (method === "deleteMessage") {
+          ops.push({ method, messageId: Number(body?.message_id) });
+          return { ok: true, result: true as T };
+        }
+        return { ok: true, result: true as T };
+      },
+    });
+    gateway.start();
+
+    await gateway.handleUpdate({
+      update_id: 90,
+      message: { message_id: 90, from: { id: 777 }, chat: { id: 777, type: "private" }, text: "deploy" },
+    });
+
+    // Wait for approval card, then tap approve
+    for (let i = 0; i < 60 && !approvalCardMsgId; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(approvalCardMsgId).toBeGreaterThan(200);
+    const apId = bridge.getSnapshot().pendingApproval!.approvalId;
+    await gateway.handleUpdate({
+      update_id: 91,
+      callback_query: {
+        id: "cb-order-ok",
+        from: { id: 777 },
+        message: { message_id: approvalCardMsgId, chat: { id: 777, type: "private" } },
+        data: `ap:${apId}:0`,
+      },
+    });
+    await gateway.waitForIdle();
+    gateway.stop();
+    bridge.close();
+
+    // 1. Transient "Working…" bubble (msg 201) was deleted before/when approval card posted
+    const workingSend = ops.find((o) => o.method === "sendMessage" && o.text?.includes("Working…"));
+    expect(workingSend).toBeDefined();
+    expect(
+      ops.some((o) => o.method === "deleteMessage" && o.messageId === workingSend!.messageId),
+    ).toBe(true);
+
+    // 2. Final answer was delivered in a message NEWER than the approval card (never buried above it!)
+    const finalOp = [...ops].reverse().find((o) => o.text?.includes("Final verified answer!"));
+    expect(finalOp).toBeDefined();
+    expect(finalOp!.messageId!).toBeGreaterThan(approvalCardMsgId);
+
+    // 3. No stale "Working…" or "▍" edit landed AFTER the final answer on that message
+    const finalIdx = ops.lastIndexOf(finalOp!);
+    const trailingOverwrite = ops
+      .slice(finalIdx + 1)
+      .find((o) => o.messageId === finalOp!.messageId && (o.text?.includes("Working…") || o.text?.includes("▍")));
+    expect(trailingOverwrite).toBeUndefined();
   });
 
   test("Cellular tunnel URL parser & macOS launchd daemon plist/lockfile/lifecycle work cleanly", async () => {
