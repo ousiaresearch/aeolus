@@ -6,7 +6,7 @@ import {
   type SyntaxStyle,
   type TextareaRenderable,
 } from "@opentui/core";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AcpToolCall } from "../acp/types.js";
 import type { EikonAsset } from "../eikon/types.js";
 import type { AppState, ChatDensity, ChatMessage, CockpitTab } from "../store/appStore.js";
@@ -87,6 +87,183 @@ function sourceBadge(source: SlashCommandSource): string {
   return "[skl]";
 }
 
+export function formatToolInputSummary(rawInput: unknown, maxLen: number): string {
+  if (!rawInput) return "";
+  if (typeof rawInput === "string") return truncate(rawInput.replace(/\s+/g, " ").trim(), maxLen);
+  if (typeof rawInput !== "object" || Array.isArray(rawInput)) {
+    return truncate(JSON.stringify(rawInput), maxLen);
+  }
+  const obj = rawInput as Record<string, unknown>;
+  const priorityKeys = ["CommandLine", "command", "cmd", "Path", "path", "file", "query", "pattern", "url"];
+  const orderedKeys = [
+    ...priorityKeys.filter((k) => k in obj),
+    ...Object.keys(obj).filter((k) => !priorityKeys.includes(k)),
+  ];
+  const parts: string[] = [];
+  for (const key of orderedKeys.slice(0, 4)) {
+    const val = obj[key];
+    if (val === undefined || val === null || val === "") continue;
+    let rendered: string;
+    if (typeof val === "string") {
+      const compact = val.replace(/\s+/g, " ").trim();
+      rendered =
+        (key === "Path" || key === "path") && compact.includes("/")
+          ? compact.split("/").slice(-2).join("/")
+          : compact;
+    } else if (typeof val === "number" || typeof val === "boolean") {
+      rendered = String(val);
+    } else {
+      rendered = JSON.stringify(val);
+    }
+    parts.push(`${key}=${truncate(rendered, 48)}`);
+  }
+  return truncate(parts.join(" · ") || JSON.stringify(rawInput), maxLen);
+}
+
+/**
+ * Splits streaming Markdown into immutable settled blocks + trailing live block
+ * (modeled on Hermes `streamingMarkdown.tsx`) so completed paragraphs/fences stay
+ * memoized while only the active trailing block re-renders per token delta.
+ */
+export function splitSettledMarkdownBlocks(content: string): { settled: string[]; tail: string } {
+  if (!content) return { settled: [], tail: "" };
+  const lines = content.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence: { char: string; len: number } | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!inFence) {
+      const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+      if (open) {
+        inFence = { char: open[1]![0]!, len: open[1]!.length };
+        current.push(line);
+        continue;
+      }
+      if (line.trim() === "" && current.length > 0) {
+        // Peek ahead: only seal if there is another non-empty line after this blank line
+        if (i + 1 < lines.length) {
+          blocks.push(current.join("\n"));
+          current = [];
+          continue;
+        }
+      }
+      current.push(line);
+    } else {
+      current.push(line);
+      const closeRe = new RegExp(`^[ \\t]{0,3}${inFence.char}{${inFence.len},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        inFence = null;
+      }
+    }
+  }
+
+  const tail = current.join("\n");
+  return { settled: blocks, tail };
+}
+
+const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
+  content,
+  syntaxStyle,
+  tableOptions,
+}: {
+  content: string;
+  syntaxStyle: SyntaxStyle;
+  tableOptions: {
+    style: "grid" | "columns";
+    borderStyle: AgyTheme["borderStyle"];
+    borderColor: string;
+    cellPaddingX: number;
+    outerBorder: boolean;
+    wrapMode: "word";
+  };
+}) {
+  return (
+    <markdown
+      content={content}
+      syntaxStyle={syntaxStyle}
+      streaming={false}
+      conceal
+      tableOptions={tableOptions}
+    />
+  );
+});
+
+function StreamingMarkdownView({
+  content,
+  streaming,
+  syntaxStyle,
+  theme,
+  paneWidth,
+}: {
+  content: string;
+  streaming: boolean;
+  syntaxStyle: SyntaxStyle;
+  theme: AgyTheme;
+  paneWidth: number;
+}) {
+  const p = theme.palette;
+  const tableOptions = useMemo(
+    () => ({
+      style: (paneWidth < 96 ? "columns" : "grid") as "grid" | "columns",
+      borderStyle: theme.borderStyle,
+      borderColor: p.borderMuted,
+      cellPaddingX: 1,
+      outerBorder: false,
+      wrapMode: "word" as const,
+    }),
+    [paneWidth, theme.borderStyle, p.borderMuted],
+  );
+
+  if (!streaming) {
+    return (
+      <markdown
+        content={content}
+        syntaxStyle={syntaxStyle}
+        streaming={false}
+        conceal
+        tableOptions={tableOptions}
+      />
+    );
+  }
+
+  const { settled, tail } = splitSettledMarkdownBlocks(content);
+  if (settled.length === 0) {
+    return (
+      <markdown
+        content={content}
+        syntaxStyle={syntaxStyle}
+        streaming
+        conceal
+        tableOptions={tableOptions}
+      />
+    );
+  }
+
+  return (
+    <box flexDirection="column" gap={1} width="100%">
+      {settled.map((block, idx) => (
+        <SettledMarkdownBlock
+          key={`${idx}:${block.length}`}
+          content={block}
+          syntaxStyle={syntaxStyle}
+          tableOptions={tableOptions}
+        />
+      ))}
+      {tail ? (
+        <markdown
+          content={tail}
+          syntaxStyle={syntaxStyle}
+          streaming
+          conceal
+          tableOptions={tableOptions}
+        />
+      ) : null}
+    </box>
+  );
+}
+
 function ToolCallRow({
   tc,
   isLast,
@@ -136,12 +313,7 @@ function ToolCallRow({
       : "";
   const durationLabel = durationMs !== undefined ? ` (${fmtDuration(durationMs)})` : "";
 
-  const inputSummary =
-    tc.rawInput && typeof tc.rawInput === "object"
-      ? truncate(JSON.stringify(tc.rawInput), Math.max(48, paneWidth - 16))
-      : tc.rawInput
-        ? truncate(String(tc.rawInput), Math.max(48, paneWidth - 16))
-        : "";
+  const inputSummary = formatToolInputSummary(tc.rawInput, Math.max(48, paneWidth - 16));
 
   const locSummary =
     tc.locations && tc.locations.length > 0
@@ -264,12 +436,19 @@ function MessageRow({
   showDetails?: boolean;
 }) {
   const [thoughtExpanded, setThoughtExpanded] = useState(false);
+  const [systemExpanded, setSystemExpanded] = useState(false);
   const p = theme.palette;
   const seq = String(index + 1).padStart(2, "0");
   const clock = fmtClockTime(msg.timestamp);
   const rowGap = density === "compact" ? 0 : 1;
 
   if (msg.role === "system") {
+    const sysLines = msg.content.split("\n");
+    const isLongSystem = msg.content.length > 400 || sysLines.length > 6;
+    const displaySystem =
+      isLongSystem && !systemExpanded
+        ? `${truncate(sysLines.slice(0, 3).join("\n"), 280)}  ▸ click to expand (${msg.content.length} chars)`
+        : msg.content;
     return (
       <box
         backgroundColor={p.bgPanel}
@@ -279,9 +458,12 @@ function MessageRow({
         paddingLeft={1}
         paddingRight={1}
         marginBottom={rowGap}
+        onMouseDown={() => {
+          if (isLongSystem) setSystemExpanded((v) => !v);
+        }}
       >
         <text>
-          <span fg={p.info}>{`· ${msg.content}`}</span>
+          <span fg={p.info}>{`· ${displaySystem}`}</span>
         </text>
       </box>
     );
@@ -413,17 +595,12 @@ function MessageRow({
 
       {msg.content ? (
         syntaxStyle ? (
-          <markdown
+          <StreamingMarkdownView
             content={msg.content}
-            syntaxStyle={syntaxStyle}
             streaming={Boolean(msg.streaming)}
-            conceal
-            tableOptions={{
-              style: "grid",
-              borderStyle: theme.borderStyle,
-              borderColor: p.borderMuted,
-              cellPaddingX: 1,
-            }}
+            syntaxStyle={syntaxStyle}
+            theme={theme}
+            paneWidth={paneWidth}
           />
         ) : (
           <text>

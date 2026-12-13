@@ -119,7 +119,48 @@ function escapeHtmlAttr(text: string): string {
   return escapeTelegramHtml(text).replace(/"/g, "&quot;");
 }
 
-const LEADING_EMOJI_RE = /^[\p{Extended_Pictographic}\u2600-\u27BF▸▹◆◇✦★☆•●○]/u;
+const LATEX_UNICODE_MAP: Array<[RegExp, string]> = [
+  [/\\rightarrow\b|\\to\b/g, "→"],
+  [/\\leftarrow\b/g, "←"],
+  [/\\leftrightarrow\b/g, "↔"],
+  [/\\Rightarrow\b/g, "⇒"],
+  [/\\Leftarrow\b/g, "⇐"],
+  [/\\Leftrightarrow\b/g, "⇔"],
+  [/\\leq\b|\\le\b/g, "≤"],
+  [/\\geq\b|\\ge\b/g, "≥"],
+  [/\\neq\b|\\ne\b/g, "≠"],
+  [/\\approx\b/g, "≈"],
+  [/\\times\b/g, "×"],
+  [/\\pm\b/g, "±"],
+  [/\\infty\b/g, "∞"],
+  [/\\cdot\b/g, "·"],
+];
+
+function normalizeLatexUnicode(text: string): string {
+  if (!text.includes("\\")) return text;
+  let out = text;
+  for (const [re, sym] of LATEX_UNICODE_MAP) {
+    out = out.replace(re, sym);
+  }
+  return out;
+}
+
+function sliceUtf16Safe(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff && end > 1) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+/**
+ * Matches Markdown links `[label](url)` allowing one level of balanced parentheses in URLs
+ * (e.g. Wikipedia links like `https://en.wikipedia.org/wiki/Foo_(bar)`).
+ */
+const MD_LINK_RE = /\[([^\]\n]+)\]\(((?:[^()\s\n]+|\([^()\s\n]*\))+)\)/g;
+const BARE_URL_RE = /(^|[\s([{"'—–-])(https?:\/\/[^\s<>)\]"']+)/gi;
 
 function formatInlineTelegramHtml(raw: string): string {
   const tokens: string[] = [];
@@ -129,15 +170,19 @@ function formatInlineTelegramHtml(raw: string): string {
     return `\x00INL_${idx}\x00`;
   };
 
-  // 1. Protect inline `code` spans FIRST so markdown chars inside code never create invalid nested tags
-  let work = raw.replace(/`([^`\n]+)`/g, (_, code: string) =>
-    stash(`<code>${escapeTelegramHtml(code)}</code>`),
-  );
+  // 1. Protect multi-backtick & single-backtick inline code spans FIRST
+  let work = raw.replace(/(`+)([^\n]+?)\1/g, (_, ticks: string, code: string) => {
+    let trimmed = code;
+    if (trimmed.startsWith(" ") && trimmed.endsWith(" ") && trimmed.trim().length > 0) {
+      trimmed = trimmed.slice(1, -1);
+    } else if (ticks.length > 1) {
+      trimmed = trimmed.replace(/^ (?=`)/, "").replace(/(?<=`) $/, "");
+    }
+    return stash(`<code>${escapeTelegramHtml(trimmed)}</code>`);
+  });
 
-  // 2. Convert Markdown links [label](url)
-  //    - https:// / http:// / tg:// -> clickable <a href="...">label</a>
-  //    - file://... -> clean 📄 <code>label</code> (Telegram rejects non-web file:// links)
-  work = work.replace(/\[([^\]\n]+)\]\(([^)\s\n]+)\)/g, (_, label: string, url: string) => {
+  // 2. Convert Markdown links [label](url) (supports balanced parens in URLs)
+  work = work.replace(MD_LINK_RE, (_, label: string, url: string) => {
     if (/^(?:https?|tg):\/\//i.test(url)) {
       const innerLabel = formatInlineEmphasis(escapeTelegramHtml(label));
       return stash(`<a href="${escapeHtmlAttr(url)}">${innerLabel}</a>`);
@@ -145,20 +190,36 @@ function formatInlineTelegramHtml(raw: string): string {
     if (/^file:\/\//i.test(url)) {
       const lineAnchor = url.match(/#(L\d+(?:-L?\d+)?)$/i)?.[1];
       const display = lineAnchor && !label.includes("#") ? `${label}#${lineAnchor}` : label;
-      return stash(`📄 <code>${escapeTelegramHtml(display)}</code>`);
+      return stash(`<code>${escapeTelegramHtml(display)}</code>`);
     }
     return `${label} (${url})`;
   });
 
-  // 3. Escape remaining HTML entities, then apply bold / italic / strikethrough cleanly
+  // 3. Stash bare http(s) URLs BEFORE emphasis so `_` / `*` in URLs never become <i>
+  work = work.replace(BARE_URL_RE, (_, lead: string, rawUrl: string) => {
+    let url = rawUrl;
+    let trailing = "";
+    while (/[.,;:!?]$/.test(url)) {
+      trailing = url.slice(-1) + trailing;
+      url = url.slice(0, -1);
+    }
+    return `${lead}${stash(`<a href="${escapeHtmlAttr(url)}">${escapeTelegramHtml(url)}</a>`)}${trailing}`;
+  });
+
+  // 4. Normalize lightweight LaTeX arrows/operators to clean Unicode outside code/URLs
+  work = normalizeLatexUnicode(work);
+
+  // 5. Escape remaining HTML entities, then apply bold / italic / strike / spoiler cleanly
   work = formatInlineEmphasis(escapeTelegramHtml(work));
 
-  // 4. Restore stashed inline code & links
+  // 6. Restore stashed inline code & links
   return work.replace(/\x00INL_(\d+)\x00/g, (_, idx: string) => tokens[Number(idx)] ?? "");
 }
 
 function formatInlineEmphasis(escaped: string): string {
   let out = escaped;
+  // ||spoiler||
+  out = out.replace(/\|\|([^|\n]+?)\|\|/g, "<tg-spoiler>$1</tg-spoiler>");
   // ***bold italic***
   out = out.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<b><i>$1</i></b>");
   // **bold**
@@ -174,67 +235,101 @@ function formatInlineEmphasis(escaped: string): string {
   return out;
 }
 
-function formatMarkdownTableToPre(tableLines: string[]): string {
-  const parseCells = (line: string): string[] =>
-    line
-      .trim()
-      .replace(/^\|/, "")
-      .replace(/\|$/, "")
-      .split("|")
-      .map((c) => c.trim().replace(/\*\*/g, "").replace(/`/g, ""));
+const TABLE_SEP_RE = /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/;
 
+function splitTableCells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+/**
+ * Mobile-first Markdown table formatter (inspired by Hermes `convert_table_to_bullets`):
+ * - Compact 2-column short tables (fits <= 34 chars wide) stay as a crisp `<pre>` key/value table.
+ * - Wider or 3+ column tables convert into clean mobile-friendly bold row headings + `• Col: Val` bullets
+ *   preserving full inline formatting (code, links, bold) with zero horizontal scrolling on iPhone.
+ */
+function formatMarkdownTable(tableLines: string[]): string {
   const rows: string[][] = [];
-  for (let i = 0; i < tableLines.length; i++) {
-    const trimmed = tableLines[i].trim();
-    // Skip separator row like | :--- | :---: | ---: |
-    if (/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(trimmed)) continue;
-    rows.push(parseCells(trimmed));
+  for (const line of tableLines) {
+    const trimmed = line.trim();
+    if (TABLE_SEP_RE.test(trimmed)) continue;
+    rows.push(splitTableCells(trimmed));
   }
   if (rows.length === 0) {
     return `<pre>${escapeTelegramHtml(tableLines.join("\n"))}</pre>`;
   }
 
   const colCount = Math.max(...rows.map((r) => r.length));
-  const widths = Array.from({ length: colCount }, (_, col) =>
-    Math.min(
-      28,
-      Math.max(...rows.map((r) => (r[col] ?? "").length), 1),
-    ),
+  const plainRows = rows.map((row) =>
+    row.map((c) => c.replace(/\*\*/g, "").replace(/`/g, "").trim()),
   );
+  const widths = Array.from({ length: colCount }, (_, col) =>
+    Math.max(...plainRows.map((r) => (r[col] ?? "").length), 1),
+  );
+  const totalCompactWidth = widths.reduce((a, b) => a + b, 0) + (colCount - 1) * 3;
 
-  const rendered = rows.map((row, rowIdx) => {
-    const line = Array.from({ length: colCount }, (_, col) => {
-      const cell = row[col] ?? "";
-      const clipped = cell.length > widths[col] ? `${cell.slice(0, widths[col] - 1)}…` : cell;
-      return clipped.padEnd(widths[col]);
-    })
-      .join(" │ ")
-      .trimEnd();
-    if (rowIdx === 0 && rows.length > 1) {
-      const sep = widths.map((w) => "─".repeat(w)).join("─┼─");
-      return `${line}\n${sep}`;
+  // Compact 2-column table fits comfortably on narrow mobile screens
+  if (colCount <= 2 && totalCompactWidth <= 34) {
+    const rendered = plainRows.map((row, rowIdx) => {
+      const line = Array.from({ length: colCount }, (_, col) => {
+        const cell = row[col] ?? "";
+        return cell.padEnd(widths[col]!);
+      })
+        .join(" │ ")
+        .trimEnd();
+      if (rowIdx === 0 && plainRows.length > 1) {
+        const sep = widths.map((w) => "─".repeat(w)).join("─┼─");
+        return `${line}\n${sep}`;
+      }
+      return line;
+    });
+    return `<pre>${escapeTelegramHtml(rendered.join("\n"))}</pre>`;
+  }
+
+  // Multi-column / wide table -> mobile-first structured cards (bold lead + bullets)
+  const headers = plainRows[0] ?? [];
+  const dataRows = rows.slice(1);
+  if (dataRows.length === 0) {
+    return rows[0]!.map((c) => `<b>${formatInlineTelegramHtml(c)}</b>`).join(" · ");
+  }
+
+  const cards = dataRows.map((row) => {
+    const firstRaw = (row[0] ?? "").trim();
+    const cleanFirst = firstRaw.replace(/^\*\*(.*)\*\*$/, "$1").replace(/^__(.*)__$/, "$1");
+    const lines: string[] = [];
+    if (cleanFirst) {
+      lines.push(`<b>${formatInlineTelegramHtml(cleanFirst)}</b>`);
     }
-    return line;
+    for (let col = 1; col < colCount; col++) {
+      const val = (row[col] ?? "").trim();
+      if (!val) continue;
+      const hdr = (headers[col] ?? "").trim();
+      lines.push(
+        hdr
+          ? `• ${escapeTelegramHtml(hdr)}: ${formatInlineTelegramHtml(val)}`
+          : `• ${formatInlineTelegramHtml(val)}`,
+      );
+    }
+    return lines.join("\n");
   });
 
-  return `<pre>${escapeTelegramHtml(rendered.join("\n"))}</pre>`;
+  return cards.filter(Boolean).join("\n\n");
 }
 
 /**
  * Convert rich Markdown (fenced code blocks with language tags, inline code, **bold**, *italic*,
- * ~~strike~~, headings, bullet/checkbox lists, blockquotes, links, local file links, tables)
+ * ~~strike~~, ||spoiler||, headings, multi-depth lists, checkboxes, blockquotes, links,
+ * local file links, LaTeX arrows/operators, and mobile-first tables)
  * into clean, entity-safe Telegram Bot API HTML.
  * Never throws; if Telegram rejects entities, callers automatically fall back to plain text.
  */
 export function markdownToTelegramHtml(raw: string): string {
   if (!raw) return "";
-  let normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-
-  // Auto-close an unclosed trailing code fence (common during live streaming previews)
-  const fenceMatches = normalized.match(/^```/gm);
-  if (fenceMatches && fenceMatches.length % 2 === 1) {
-    normalized = `${normalized}\n\`\`\``;
-  }
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 
   const blockTokens: string[] = [];
   const stashBlock = (html: string): string => {
@@ -243,23 +338,52 @@ export function markdownToTelegramHtml(raw: string): string {
     return `\x00BLK_${idx}\x00`;
   };
 
-  // 1. Extract fenced code blocks into immutable placeholders with language class for Telegram highlighting
-  normalized = normalized.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (_, lang: string, body: string) => {
-    const cleanCode = body.replace(/\n$/, "");
-    const safeLang = lang.trim().toLowerCase().replace(/[^a-z0-9_+-]/g, "");
-    const codeTag = safeLang
-      ? `<pre><code class="language-${safeLang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
-      : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
-    return stashBlock(codeTag);
-  });
+  // 1. Line-by-line fenced code block extraction (supports indented fences, ``` and ~~~, and auto-closes streaming fences)
+  const rawLines = normalized.split("\n");
+  const lines: string[] = [];
+  let inFence: { char: string; len: number; lang: string; buf: string[] } | null = null;
 
-  // 2. Process lines for blockquotes, tables, headings, checkboxes, lists, horizontal rules
-  const lines = normalized.split("\n");
+  for (const line of rawLines) {
+    if (!inFence) {
+      const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([a-zA-Z0-9_+-]*)[ \t]*$/);
+      if (open) {
+        inFence = {
+          char: open[1]![0]!,
+          len: open[1]!.length,
+          lang: (open[2] ?? "").trim().toLowerCase().replace(/[^a-z0-9_+-]/g, ""),
+          buf: [],
+        };
+        continue;
+      }
+      lines.push(line);
+    } else {
+      const closeRe = new RegExp(`^[ \\t]{0,3}${inFence.char}{${inFence.len},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        const cleanCode = inFence.buf.join("\n");
+        const codeTag = inFence.lang
+          ? `<pre><code class="language-${inFence.lang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
+          : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
+        lines.push(stashBlock(codeTag));
+        inFence = null;
+      } else {
+        inFence.buf.push(line);
+      }
+    }
+  }
+  if (inFence) {
+    const cleanCode = inFence.buf.join("\n");
+    const codeTag = inFence.lang
+      ? `<pre><code class="language-${inFence.lang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
+      : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
+    lines.push(stashBlock(codeTag));
+  }
+
+  // 2. Process lines for blockquotes, tables, headings, checkboxes, nested lists, horizontal rules
   const outLines: string[] = [];
   let i = 0;
 
   while (i < lines.length) {
-    const line = lines[i];
+    const line = lines[i]!;
 
     // Block placeholder line
     if (/^\s*\x00BLK_\d+\x00\s*$/.test(line)) {
@@ -268,33 +392,32 @@ export function markdownToTelegramHtml(raw: string): string {
       continue;
     }
 
-    // Markdown table block (header + |---| separator + rows)
+    // Markdown table block (piped OR outer-pipe-free header + |---| separator + rows)
     if (
-      line.trim().startsWith("|") &&
+      line.includes("|") &&
       i + 1 < lines.length &&
-      /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(lines[i + 1].trim())
+      TABLE_SEP_RE.test(lines[i + 1]!.trim())
     ) {
       const tableLines: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith("|")) {
-        tableLines.push(lines[i]);
+      while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim().length > 0) {
+        tableLines.push(lines[i]!);
         i += 1;
       }
-      outLines.push(stashBlock(formatMarkdownTableToPre(tableLines)));
+      outLines.push(stashBlock(formatMarkdownTable(tableLines)));
       continue;
     }
 
     // Consecutive blockquote lines (> ...) -> native Telegram <blockquote>
     if (/^\s*>\s?/.test(line)) {
       const quoteLines: string[] = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
-        const stripped = lines[i].replace(/^\s*>\s?/, "");
-        // Clean GitHub alert tags like [!NOTE], [!WARNING], [!IMPORTANT], [!TIP], [!CAUTION]
+      while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) {
+        const stripped = lines[i]!.replace(/^\s*>\s?/, "");
         const alertFormatted = stripped
-          .replace(/^\[!NOTE\]\s*/i, "ℹ️ <b>Note:</b> ")
-          .replace(/^\[!TIP\]\s*/i, "💡 <b>Tip:</b> ")
-          .replace(/^\[!IMPORTANT\]\s*/i, "📌 <b>Important:</b> ")
-          .replace(/^\[!WARNING\]\s*/i, "⚠️ <b>Warning:</b> ")
-          .replace(/^\[!CAUTION\]\s*/i, "🚨 <b>Caution:</b> ");
+          .replace(/^\[!NOTE\]\s*/i, "<b>Note:</b> ")
+          .replace(/^\[!TIP\]\s*/i, "<b>Tip:</b> ")
+          .replace(/^\[!IMPORTANT\]\s*/i, "<b>Important:</b> ")
+          .replace(/^\[!WARNING\]\s*/i, "<b>Warning:</b> ")
+          .replace(/^\[!CAUTION\]\s*/i, "<b>Caution:</b> ");
         if (alertFormatted !== stripped) {
           const prefixEnd = alertFormatted.indexOf("</b> ") + 5;
           quoteLines.push(
@@ -323,20 +446,18 @@ export function markdownToTelegramHtml(raw: string): string {
       continue;
     }
 
-    // Headings (# .. ####)
-    const headingMatch = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
+    // Headings (# .. ######) — clean bold typography, no redundant <b><b>, breathing room above
+    const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
     if (headingMatch) {
-      const level = headingMatch[1].length;
-      const content = headingMatch[2].trim();
-      const formatted = formatInlineTelegramHtml(content);
-      const hasEmoji = LEADING_EMOJI_RE.test(content);
-      if (level === 1) {
-        outLines.push(hasEmoji ? `<b>${formatted}</b>` : `🔷 <b>${formatted}</b>`);
-      } else if (level === 2) {
-        outLines.push(hasEmoji ? `<b>${formatted}</b>` : `▸ <b>${formatted}</b>`);
-      } else {
-        outLines.push(`<b>${formatted}</b>`);
+      const rawHeading = headingMatch[2]!
+        .trim()
+        .replace(/^\*\*(.+)\*\*$/, "$1")
+        .replace(/^__(.+)__$/, "$1");
+      if (outLines.length > 0 && outLines[outLines.length - 1] !== "") {
+        outLines.push("");
       }
+      const formatted = formatInlineTelegramHtml(rawHeading).replace(/<\/?b>/g, "");
+      outLines.push(`<b>${formatted}</b>`);
       i += 1;
       continue;
     }
@@ -344,19 +465,20 @@ export function markdownToTelegramHtml(raw: string): string {
     // Task checkboxes (- [x] / - [ ])
     const checkboxMatch = line.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
     if (checkboxMatch) {
-      const indent = checkboxMatch[1].length >= 2 ? "  " : "";
-      const checked = checkboxMatch[2].toLowerCase() === "x";
-      outLines.push(`${indent}${checked ? "✅" : "⬜"} ${formatInlineTelegramHtml(checkboxMatch[3])}`);
+      const depth = Math.min(2, Math.floor(checkboxMatch[1]!.length / 2));
+      const indent = "  ".repeat(depth);
+      const checked = checkboxMatch[2]!.toLowerCase() === "x";
+      outLines.push(`${indent}${checked ? "☑" : "☐"} ${formatInlineTelegramHtml(checkboxMatch[3]!)}`);
       i += 1;
       continue;
     }
 
-    // Bullet lists (- item / * item)
+    // Bullet lists (- item / * item) with multi-depth indentation
     const bulletMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
     if (bulletMatch) {
-      const nested = bulletMatch[1].length >= 2;
-      const glyph = nested ? "  ◦" : "•";
-      outLines.push(`${glyph} ${formatInlineTelegramHtml(bulletMatch[2])}`);
+      const depth = Math.min(2, Math.floor(bulletMatch[1]!.length / 2));
+      const glyph = depth === 0 ? "•" : depth === 1 ? "  ◦" : "    ▪";
+      outLines.push(`${glyph} ${formatInlineTelegramHtml(bulletMatch[2]!)}`);
       i += 1;
       continue;
     }
@@ -372,23 +494,32 @@ export function markdownToTelegramHtml(raw: string): string {
 }
 
 /**
- * UTF-16 aware Telegram message chunker (4096 code units max, modeled on Hermes `base_chunking.py`).
- * - Preserves fenced code blocks cleanly across chunk boundaries (closes & reopens with language tag).
- * - Splits preferentially on newline, then whitespace, and appends `(i/N)` pagination when multi-part.
+ * UTF-16 aware Telegram message chunker (4096 code units max, modeled on Hermes `telegram_chunking.py`).
+ * - Tracks line-start code fences (``` / ~~~) cleanly across chunk boundaries (closes & reopens with language tag).
+ * - Carries unbalanced `**` / `~~` inline delimiters cleanly across forced splits.
+ * - Splits preferentially on paragraph break, newline, then whitespace, and appends `(i/N)` pagination.
  */
 export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): string[] {
   if (!text) return [];
   if (text.length <= maxLen) return [text];
 
-  const reserve = 18;
+  const reserve = 24;
   const budget = Math.max(200, maxLen - reserve);
   const rawChunks: string[] = [];
 
   let remaining = text;
-  let openFenceLang: string | null = null;
+  let openFence: { marker: string; lang: string } | null = null;
+  let openBold = false;
+  let openStrike = false;
 
   while (remaining.length > 0) {
-    const prefix = openFenceLang !== null ? `\`\`\`${openFenceLang}\n` : "";
+    let prefix = "";
+    if (openFence !== null) {
+      prefix = `${openFence.marker}${openFence.lang}\n`;
+    } else {
+      if (openBold) prefix += "**";
+      if (openStrike) prefix += "~~";
+    }
     const avail = Math.max(100, budget - prefix.length);
 
     if (remaining.length <= avail) {
@@ -396,7 +527,11 @@ export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): s
       break;
     }
 
-    let splitAt = remaining.lastIndexOf("\n", avail);
+    // Prefer paragraph boundary -> newline -> whitespace -> hard cut
+    let splitAt = remaining.lastIndexOf("\n\n", avail);
+    if (splitAt < Math.floor(avail * 0.45)) {
+      splitAt = remaining.lastIndexOf("\n", avail);
+    }
     if (splitAt < Math.floor(avail * 0.45)) {
       splitAt = remaining.lastIndexOf(" ", avail);
     }
@@ -410,28 +545,61 @@ export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): s
     }
 
     let piece = remaining.slice(0, splitAt);
-    remaining = remaining.slice(splitAt).replace(/^\n/, "");
+    remaining = remaining.slice(splitAt).replace(/^\n+/, "");
 
-    const fenceRegex = /```([a-zA-Z0-9_+-]*)/g;
-    let fenceState: string | null = openFenceLang;
-    let match: RegExpExecArray | null;
-    while ((match = fenceRegex.exec(piece)) !== null) {
+    // Track line-start fences only (prevents inline backticks from corrupting fence state)
+    let fenceState: { marker: string; lang: string } | null = openFence;
+    for (const line of piece.split("\n")) {
       if (fenceState === null) {
-        fenceState = match[1] ?? "";
+        const m = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([a-zA-Z0-9_+-]*)[ \t]*$/);
+        if (m) fenceState = { marker: m[1]!, lang: m[2] ?? "" };
       } else {
-        fenceState = null;
+        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceState.marker[0]}{${fenceState.marker.length},}[ \\t]*$`);
+        if (closeRe.test(line)) fenceState = null;
       }
     }
 
     if (fenceState !== null) {
-      piece = `${piece}\n\`\`\``;
+      piece = `${piece}\n${fenceState.marker}`;
+      openBold = false;
+      openStrike = false;
+    } else {
+      // Carry unbalanced ** or ~~ outside inline code across chunk splits
+      const stripped = piece.replace(/`[^`\n]+`/g, "");
+      const boldCount: number = (stripped.match(/\*\*/g) ?? []).length + (openBold ? 1 : 0);
+      const strikeCount: number = (stripped.match(/~~/g) ?? []).length + (openStrike ? 1 : 0);
+      openBold = boldCount % 2 === 1;
+      openStrike = strikeCount % 2 === 1;
+      if (openStrike) piece += "~~";
+      if (openBold) piece += "**";
     }
-    openFenceLang = fenceState;
+
+    openFence = fenceState;
     rawChunks.push(prefix + piece);
   }
 
   if (rawChunks.length <= 1) return rawChunks;
   return rawChunks.map((c, idx) => `${c}\n(${idx + 1}/${rawChunks.length})`);
+}
+
+/**
+ * Formatted-length-aware chunking: ensures EVERY chunk's `markdownToTelegramHtml(chunk)` fits
+ * under Telegram's 4096-char HTML limit so entity-heavy content never degrades to raw markdown.
+ */
+export function chunkTelegramHtmlAware(text: string, maxHtmlLen = TELEGRAM_MAX_LEN): string[] {
+  if (!text) return [];
+  if (markdownToTelegramHtml(text).length <= maxHtmlLen) return [text];
+
+  let rawBudget = Math.min(3400, maxHtmlLen - 400);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const chunks = chunkTelegramMessage(text, rawBudget);
+    const maxObserved = Math.max(...chunks.map((c) => markdownToTelegramHtml(c).length));
+    if (maxObserved <= maxHtmlLen) return chunks;
+    // Scale budget down proportionally to actual HTML expansion ratio
+    const ratio = (maxHtmlLen - 64) / Math.max(maxHtmlLen, maxObserved);
+    rawBudget = Math.max(400, Math.floor(rawBudget * ratio * 0.92));
+  }
+  return chunkTelegramMessage(text, rawBudget);
 }
 
 /**
@@ -499,6 +667,8 @@ export class TelegramGateway {
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
+  private streamTools: Array<{ title: string; count: number; status: string }> = [];
+  private streamHasProse = false;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
 
   // Active approval cards mapped by approvalId (preserves full audited prompt text on resolve!)
@@ -730,25 +900,33 @@ export class TelegramGateway {
   async sendTextSafe(
     chatId: number,
     rawText: string,
-    extra?: { reply_markup?: Record<string, unknown>; disableHtml?: boolean },
+    extra?: {
+      reply_markup?: Record<string, unknown>;
+      disableHtml?: boolean;
+      replyToMessageId?: number;
+      enableLinkPreview?: boolean;
+    },
   ): Promise<number | null> {
     const clean = this.scrub(rawText);
-    // Reserve ~800 chars of headroom for HTML tags & entity escaping so we never trip MESSAGE_TOO_LONG
-    const chunkBudget = extra?.disableHtml ? TELEGRAM_MAX_LEN : 3300;
-    const chunks = chunkTelegramMessage(clean, chunkBudget);
+    const chunks = extra?.disableHtml
+      ? chunkTelegramMessage(clean, TELEGRAM_MAX_LEN)
+      : chunkTelegramHtmlAware(clean, TELEGRAM_MAX_LEN);
     let lastMsgId: number | null = null;
 
     for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
+      const chunk = chunks[i]!;
       const isLast = i === chunks.length - 1;
       const markup = isLast ? extra?.reply_markup : undefined;
+      const replyId = i === 0 ? extra?.replyToMessageId : lastMsgId ?? undefined;
 
       const htmlText = extra?.disableHtml ? chunk : markdownToTelegramHtml(chunk);
       const useHtml = !extra?.disableHtml && htmlText.length <= TELEGRAM_MAX_LEN;
       const body: Record<string, unknown> = {
         chat_id: chatId,
-        text: useHtml ? htmlText : chunk.slice(0, TELEGRAM_MAX_LEN),
+        text: useHtml ? htmlText : sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
         ...(useHtml ? { parse_mode: "HTML" } : {}),
+        ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+        ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
         ...(markup ? { reply_markup: markup } : {}),
       };
 
@@ -757,7 +935,9 @@ export class TelegramGateway {
       if (!res.ok && res.description?.toLowerCase().includes("parse entities")) {
         res = await this.api<{ message_id: number }>("sendMessage", {
           chat_id: chatId,
-          text: chunk.slice(0, TELEGRAM_MAX_LEN),
+          text: sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
+          ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+          ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
           ...(markup ? { reply_markup: markup } : {}),
         });
       }
@@ -785,13 +965,14 @@ export class TelegramGateway {
     rawText: string,
     replyMarkup?: Record<string, unknown>,
   ): Promise<boolean> {
-    const clean = this.scrub(rawText).slice(0, 3400);
+    const clean = sliceUtf16Safe(this.scrub(rawText), 3600);
     const html = markdownToTelegramHtml(clean);
     const useHtml = html.length <= TELEGRAM_MAX_LEN;
     const res = await this.api("editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text: useHtml ? html : clean.slice(0, TELEGRAM_MAX_LEN),
+      text: useHtml ? html : sliceUtf16Safe(clean, TELEGRAM_MAX_LEN),
+      link_preview_options: { is_disabled: true },
       ...(useHtml ? { parse_mode: "HTML" } : {}),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
@@ -803,7 +984,8 @@ export class TelegramGateway {
       const plain = await this.api("editMessageText", {
         chat_id: chatId,
         message_id: messageId,
-        text: clean,
+        text: sliceUtf16Safe(clean, TELEGRAM_MAX_LEN),
+        link_preview_options: { is_disabled: true },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       });
       return Boolean(plain.ok);
@@ -1048,14 +1230,13 @@ export class TelegramGateway {
       const snap = this.opts.bridge.getSnapshot();
       const webUrl = this.opts.getPublicWebUrl?.();
       const lines = [
-        `**Antigravity Status**`,
-        `Session: \`${snap.sessionId?.slice(0, 10) ?? "none"}\` (${snap.sessionTitle})`,
-        `Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\``,
-        `State: \`${snap.activity}\` — ${snap.statusNote}`,
-        `Queued prompts: \`${this.promptQueue.length}\` · Pending approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
-        `ESTOP: ${snap.paused ? "**PAUSED**" : "active (normal)"}`,
-        `Mobile Web Tunnel: ${webUrl ? "**ONLINE** (send `/web`)" : "inactive"}`,
-        `Workspace: \`${snap.cwd}\``,
+        "**Antigravity Status**",
+        `> Session: \`${snap.sessionId?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
+        `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\``,
+        `> State: \`${snap.activity}\` — ${snap.statusNote}`,
+        `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
+        `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
+        `> Workspace: \`${snap.cwd}\``,
       ];
       await this.sendTextSafe(chatId, lines.join("\n"));
       return;
@@ -1066,15 +1247,15 @@ export class TelegramGateway {
       if (!quota || quota.error) {
         await this.sendTextSafe(
           chatId,
-          `⚠ Quota unavailable: ${quota?.error ?? "run agy acp --login"}`,
+          `Quota unavailable: ${quota?.error ?? "run agy acp --login"}`,
           { disableHtml: true },
         );
         return;
       }
       const lines = [
         "**First-Party Quota Headroom**",
-        `Gemini 5h: \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.gemini?.weekly)}\``,
-        `Claude/GPT 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
+        `> Gemini — 5h: \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.gemini?.weekly)}\``,
+        `> Claude/GPT — 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
       ];
       await this.sendTextSafe(chatId, lines.join("\n"));
       return;
@@ -1251,14 +1432,54 @@ export class TelegramGateway {
     this.streamLastSentAt = 0;
     this.streamLastSentLen = 0;
     this.streamFloodStrikes = 0;
+    this.streamTools = [];
+    this.streamHasProse = false;
+  }
+
+  private renderToolProgressPreview(): string {
+    const recent = this.streamTools.slice(-6);
+    const rows = recent.map((t) => {
+      const glyph = t.status === "completed" ? "✓" : t.status === "failed" ? "✕" : "▸";
+      const mult = t.count > 1 ? ` (×${t.count})` : "";
+      return `> ${glyph} \`${t.title}\`${mult}`;
+    });
+    return `_Working…_\n${rows.join("\n")}`;
   }
 
   private async handleBridgeEvent(event: BridgeEvent): Promise<void> {
     const chatId = this.activeChatId;
     if (!chatId) return;
 
+    if (event.type === "tool_call") {
+      if (this.streamHasProse || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+      const title = (event.toolCall.title || event.toolCall.kind || "tool").trim().slice(0, 48);
+      const status = event.toolCall.status || "in_progress";
+      const last = this.streamTools[this.streamTools.length - 1];
+      if (last && last.title === title) {
+        if (status === "in_progress" && last.status !== "in_progress") {
+          last.count += 1;
+        }
+        last.status = status;
+      } else {
+        this.streamTools.push({ title, count: 1, status });
+      }
+      const now = Date.now();
+      if (this.streamMessageId !== null && now - this.streamLastSentAt < this.opts.streamDebounceMs) {
+        return;
+      }
+      this.streamLastSentAt = now;
+      const preview = this.renderToolProgressPreview();
+      if (this.streamMessageId === null) {
+        this.streamMessageId = await this.sendTextSafe(chatId, preview);
+      } else {
+        await this.editMessageSafe(chatId, this.streamMessageId, preview);
+      }
+      return;
+    }
+
     if (event.type === "delta") {
       if (this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+      this.streamHasProse = true;
       const now = Date.now();
       const deltaChars = event.fullText.length - this.streamLastSentLen;
       if (
@@ -1272,8 +1493,8 @@ export class TelegramGateway {
 
       const preview =
         event.fullText.length > 3200
-          ? `${event.fullText.slice(0, 3200)}… ▉`
-          : `${event.fullText} ▉`;
+          ? `${sliceUtf16Safe(event.fullText, 3200)}… ▍`
+          : `${event.fullText} ▍`;
 
       if (this.streamMessageId === null) {
         this.streamMessageId = await this.sendTextSafe(chatId, preview);
@@ -1291,19 +1512,25 @@ export class TelegramGateway {
         return;
       }
 
-      const finalHtml = markdownToTelegramHtml(this.scrub(finalText));
-      if (this.streamMessageId !== null && finalHtml.length <= TELEGRAM_MAX_LEN - 20) {
-        const edited = await this.editMessageSafe(chatId, this.streamMessageId, finalText);
+      const scrubbed = this.scrub(finalText);
+      const chunks = chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN);
+      if (this.streamMessageId !== null && chunks.length === 1) {
+        const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
         if (!edited) {
-          await this.sendTextSafe(chatId, finalText);
+          await this.sendTextSafe(chatId, chunks[0]!);
+        }
+      } else if (this.streamMessageId !== null && chunks.length > 1) {
+        // Hermes overflow edit-in-place: update chunk 1 in the streaming bubble, chain chunks 2..N as replies (zero chat jump)
+        const editedFirst = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
+        let prevId: number | undefined = editedFirst ? this.streamMessageId : undefined;
+        const startIdx = editedFirst ? 1 : 0;
+        for (let idx = startIdx; idx < chunks.length; idx++) {
+          const sentId = await this.sendTextSafe(chatId, chunks[idx]!, {
+            replyToMessageId: prevId,
+          });
+          if (sentId) prevId = sentId;
         }
       } else {
-        if (this.streamMessageId !== null) {
-          await this.api("deleteMessage", {
-            chat_id: chatId,
-            message_id: this.streamMessageId,
-          }).catch(() => {});
-        }
         await this.sendTextSafe(chatId, finalText);
       }
       this.resetStreamState();
@@ -1355,11 +1582,11 @@ export class TelegramGateway {
     if (scrubbedPayload.length > 1800) {
       await this.sendTextSafe(
         chatId,
-        `🔐 Full payload for **${approval.title}**:\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\``,
+        `**Full payload — \`${approval.title}\`**\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\``,
       );
-      cardText = `⚠️ **Permission Required**\n🔧 Tool: \`${approval.title}\`\n_Full payload shown above — tap a button or reply \`y\` / \`always\` / \`n\`._`;
+      cardText = `**Permission Required** · \`${approval.title}\`\n> Full payload shown above — tap a button or reply \`y\` / \`always\` / \`n\`.`;
     } else {
-      cardText = `⚠️ **Permission Required**\n🔧 Tool: \`${approval.title}\`\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
+      cardText = `**Permission Required** · \`${approval.title}\`\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
     }
 
     const row: Array<{ text: string; callback_data: string }> = approval.options.map((opt, idx) => ({

@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AcpClientOptions } from "../src/acp/client.js";
 import type { AcpNewSessionResult, AcpPromptResult } from "../src/acp/types.js";
+import {
+  formatToolInputSummary,
+  splitSettledMarkdownBlocks,
+} from "../src/components/ChatView.js";
 import { RemoteControlModal } from "../src/components/RemoteControlModal.js";
 import { isModalLayer, resolveActiveFocusLayer } from "../src/keys/focusLayers.js";
 import { RemoteAcpBridge, type AcpClientLike } from "../src/remote/acpBridge.js";
@@ -34,6 +38,7 @@ import {
   setEstopState,
 } from "../src/remote/remoteConfig.js";
 import {
+  chunkTelegramHtmlAware,
   chunkTelegramMessage,
   isAuthorizedTelegramUser,
   markdownToTelegramHtml,
@@ -319,11 +324,13 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
 
     const rich = markdownToTelegramHtml(
       [
-        "# Release Summary",
+        "# **Release Summary**",
         "## Changes",
-        "- [x] Added *italic* and _underscore_ with `snake_case_id` and **bold** and ~~old~~",
+        "##### Deep Section",
+        "- [x] Added *italic*, _underscore_, ||secret||, and a \\rightarrow b with ``code with `tick` ``",
         "- [ ] Keep `**stars_inside_code**` literal and snake_case_var untouched",
-        "  - Nested bullet with [Docs](https://example.com) and [App.tsx](file:///src/App.tsx#L10)",
+        "  - Nested bullet with [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)), bare https://example.com/my_path_here. and [App.tsx](file:///src/App.tsx#L10)",
+        "    - Deep third-level bullet",
         "",
         "> [!TIP] Tap buttons directly in Telegram.",
         "",
@@ -331,19 +338,54 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
         "| :--- | :--- |",
         "| Gemini | 92% |",
         "",
-        "```ts",
+        "Model | Pool | Latency | Notes",
+        "--- | --- | --- | ---",
+        "**Gemini 4 Neon** | Gemini | 1.2s | Primary `acp` default",
+        "Claude Opus | 3P | 2.1s | Cross-pool review",
+        "",
+        "~~~ts",
         "const unclosed_streaming = true;",
       ].join("\n"),
     );
-    expect(rich).toContain("🔷 <b>Release Summary</b>");
-    expect(rich).toContain("▸ <b>Changes</b>");
-    expect(rich).toContain("✅ Added <i>italic</i> and <i>underscore</i>");
-    expect(rich).toContain("<s>old</s>");
-    expect(rich).toContain("⬜ Keep <code>**stars_inside_code**</code> literal and snake_case_var untouched");
-    expect(rich).toContain('◦ Nested bullet with <a href="https://example.com">Docs</a> and 📄 <code>App.tsx#L10</code>');
-    expect(rich).toContain("<blockquote>💡 <b>Tip:</b> Tap buttons directly in Telegram.</blockquote>");
+    expect(rich).toContain("<b>Release Summary</b>");
+    expect(rich).not.toContain("🔷");
+    expect(rich).not.toContain("<b><b>");
+    expect(rich).toContain("\n\n<b>Changes</b>");
+    expect(rich).toContain("<b>Deep Section</b>");
+    expect(rich).toContain("☑ Added <i>italic</i>, <i>underscore</i>, <tg-spoiler>secret</tg-spoiler>, and a → b with <code>code with `tick`</code>");
+    expect(rich).toContain("☐ Keep <code>**stars_inside_code**</code> literal and snake_case_var untouched");
+    expect(rich).toContain('<a href="https://en.wikipedia.org/wiki/Foo_(bar)">Wiki</a>');
+    expect(rich).toContain('<a href="https://example.com/my_path_here">https://example.com/my_path_here</a>.');
+    expect(rich).toContain("<code>App.tsx#L10</code>");
+    expect(rich).toContain("    ▪ Deep third-level bullet");
+    expect(rich).toContain("<blockquote><b>Tip:</b> Tap buttons directly in Telegram.</blockquote>");
+    // Compact 2-col table stays crisp <pre>
     expect(rich).toContain("<pre>Pool   │ Left");
+    // Wide 4-col outer-pipe-free table converts to mobile-friendly bold card + bullets
+    expect(rich).toContain("<b>Gemini 4 Neon</b>\n• Pool: Gemini\n• Latency: 1.2s\n• Notes: Primary <code>acp</code> default");
     expect(rich).toContain('<pre><code class="language-ts">const unclosed_streaming = true;</code></pre>');
+
+    // Entity-heavy content stays within 4096 HTML chars per chunk via chunkTelegramHtmlAware
+    const entityHeavy = Array.from({ length: 180 }, (_, idx) => `Item ${idx}: <tag_${idx}> & **bold_${idx}**`).join("\n");
+    const htmlChunks = chunkTelegramHtmlAware(entityHeavy);
+    expect(htmlChunks.length).toBeGreaterThan(1);
+    for (const c of htmlChunks) {
+      expect(markdownToTelegramHtml(c).length).toBeLessThanOrEqual(4096);
+    }
+
+    // Desktop StreamingMarkdown settled-block splitter & tool summary
+    const split = splitSettledMarkdownBlocks(
+      "Intro paragraph.\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nTrailing live block",
+    );
+    expect(split.settled.length).toBe(2);
+    expect(split.settled[1]).toContain("const b = 2;");
+    expect(split.tail).toBe("Trailing live block");
+
+    const toolSummary = formatToolInputSummary(
+      { Path: "/Users/johannross/Projects/agy-tui/src/App.tsx", StartLine: 10, EndLine: 50 },
+      80,
+    );
+    expect(toolSummary).toBe("Path=src/App.tsx · StartLine=10 · EndLine=50");
   });
 
   test("TelegramGateway enforces fail-closed authz, inline approvals, anti-truncation & HTML fallback", async () => {
