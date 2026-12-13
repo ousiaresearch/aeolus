@@ -537,6 +537,21 @@ export function createMobileWebFetchHandler(opts: {
 }
 
 /**
+ * Serializes a BridgeEvent for PWA WebSocket delivery, converting `tool_call` events into
+ * compact delta-only `tool_call_delta` frames so unchanged inputs/outputs are never resent.
+ */
+export function serializeBridgeEventForWs(event: BridgeEvent): string {
+  if (event.type === "tool_call" && event.delta) {
+    return JSON.stringify({
+      type: "tool_call_delta",
+      messageId: event.messageId,
+      delta: event.delta,
+    });
+  }
+  return JSON.stringify(event);
+}
+
+/**
  * Starts the zero-dependency Bun HTTP + WebSocket server for the iPhone Mobile Web Companion PWA.
  * Every API/WS call is gated with constant-time bearer token verification, Origin checks, and security headers.
  */
@@ -552,7 +567,7 @@ export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebSer
   const sockets = new Set<ServerWebSocket<WsData>>();
 
   const unsubscribe = opts.bridge.subscribe((event: BridgeEvent) => {
-    const serialized = JSON.stringify(event);
+    const serialized = serializeBridgeEventForWs(event);
     for (const ws of sockets) {
       try {
         ws.send(serialized);

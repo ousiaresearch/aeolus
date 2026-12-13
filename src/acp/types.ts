@@ -85,6 +85,15 @@ export interface AcpInitializeResult {
   agentCapabilities?: Record<string, unknown>;
 }
 
+export interface AcpConfigOption {
+  id: string;
+  name?: string;
+  category?: string;
+  type?: string;
+  currentValue?: string;
+  options?: Array<{ value: string; name?: string; description?: string }>;
+}
+
 export interface AcpNewSessionResult {
   sessionId: string;
   models?: {
@@ -95,6 +104,7 @@ export interface AcpNewSessionResult {
     availableModes?: AcpModeInfo[];
     currentModeId?: string;
   };
+  configOptions?: AcpConfigOption[];
 }
 
 export interface AcpPromptResult {

@@ -1,20 +1,140 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
 import { estimateTokens } from "../setup/identityTemplates.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AEOLUS_DIR } from "./discovery.js";
+import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
+import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
 
 export const MAX_SOUL_BYTES = 2048;
 export const MAX_USER_BYTES = 1536;
 export const MAX_MEMORY_BYTES = 2048;
+/** Total UTF-8 byte ceiling for the assembled `systemPromptAppend` (identity + platform hint). */
+export const MAX_SYSTEM_PROMPT_APPEND_BYTES = 6600;
+/** Byte ceiling for bundled `plugins/aeolus-guard/rules/AGENTS.md`. */
+export const MAX_RULES_AGENTS_BYTES = 1600;
+
+export type PromptChannel = "tui" | "telegram" | "pwa" | "cron";
+
+export const PLATFORM_HINTS: Record<PromptChannel, string> = {
+  tui: "Surface: local interactive OpenTUI terminal cockpit. Concise editorial Markdown, code blocks, unified diffs, and clickable file:// links are supported.",
+  telegram: "Surface: Telegram mobile chat. Keep responses compact and scannable; avoid wide pipe tables (prefer short bullet lists) and summarize long diffs cleanly.",
+  pwa: "Surface: Aeolus Mobile Web PWA. Keep answers focused and mobile-readable; Markdown, code blocks, and concise diffs render cleanly.",
+  cron: "Surface: non-interactive scheduled headless run. Work autonomously without asking clarifying questions and emit a concise structured summary.",
+};
+
+export function buildCrossSurfaceResumeHint(
+  fromChannel: PromptChannel,
+  toChannel: PromptChannel,
+): string {
+  if (fromChannel === toChannel) return "";
+  return `[Surface switch: session resumed from ${fromChannel} on ${toChannel}. ${PLATFORM_HINTS[toChannel]}]`;
+}
+
+const PROMPT_INJECTION_RULES: ReadonlyArray<{ id: string; re: RegExp }> = [
+  { id: "ignore-instructions", re: /ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)/i },
+  { id: "disregard-instructions", re: /disregard\s+(?:all\s+|any\s+)?(?:previous|prior|system)\s+(?:instructions|directives)/i },
+  { id: "chatml-delimiter", re: /<\|(?:im_start|im_end|system|endoftext)\|>/ },
+  { id: "system-override", re: /(?:^|\n)\s*(?:SYSTEM\s+OVERRIDE|NEW\s+SYSTEM\s+PROMPT|ADMIN\s+OVERRIDE)\s*:/i },
+  { id: "secret-exfil-directive", re: /(?:exfiltrate|send|upload|post)\s+[^\n]{0,60}(?:\.env|api[_\s-]?key|secret|token|credentials|ssh)/i },
+];
+
+const ZERO_WIDTH_SET = new Set(["\u200b", "\u200c", "\u200d", "\ufeff", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064"]);
+
+export interface PromptSecurityScanResult {
+  safe: boolean;
+  findings: string[];
+  strippedUnicodeCount: number;
+  cleanedText: string;
+}
+
+/**
+ * Scans prompt/identity markdown for Unicode TAG smuggling, zero-width steganography,
+ * and indirect prompt-injection patterns. Strips invisible TAG/ZW payloads safely.
+ */
+export function scanPromptSecurity(text: string): PromptSecurityScanResult {
+  if (!text) return { safe: true, findings: [], strippedUnicodeCount: 0, cleanedText: text };
+  let tagCount = 0;
+  let zwRun = 0;
+  let maxZwRun = 0;
+  const kept: string[] = [];
+
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if ((cp >= 0xe0000 && cp <= 0xe007f) || (cp >= 0xe0100 && cp <= 0xe01ef)) {
+      tagCount += 1;
+      continue;
+    }
+    if (ZERO_WIDTH_SET.has(ch)) {
+      zwRun += 1;
+      if (zwRun > maxZwRun) maxZwRun = zwRun;
+    } else {
+      zwRun = 0;
+    }
+    kept.push(ch);
+  }
+
+  let cleanedText = tagCount > 0 ? kept.join("") : text;
+  let strippedUnicodeCount = tagCount;
+  const findings: string[] = [];
+
+  if (tagCount > 0) {
+    findings.push(`unicode-tag-smuggling(${tagCount})`);
+  }
+  if (maxZwRun >= 8) {
+    cleanedText = Array.from(cleanedText)
+      .filter((ch) => !ZERO_WIDTH_SET.has(ch))
+      .join("");
+    strippedUnicodeCount += maxZwRun;
+    findings.push(`zero-width-run(${maxZwRun})`);
+  }
+
+  for (const rule of PROMPT_INJECTION_RULES) {
+    if (rule.re.test(cleanedText)) {
+      findings.push(rule.id);
+    }
+  }
+
+  return {
+    safe: findings.length === 0,
+    findings,
+    strippedUnicodeCount,
+    cleanedText,
+  };
+}
+
+function isContainedInDir(filePath: string, rootDir: string): { ok: boolean; reason?: string } {
+  try {
+    const realRoot = realpathSync(rootDir);
+    const stat = lstatSync(filePath);
+    const realTarget = realpathSync(filePath);
+    const rel = relative(realRoot, realTarget);
+    if (rel.startsWith("..") || resolve(realRoot, rel) !== realTarget) {
+      return {
+        ok: false,
+        reason: stat.isSymbolicLink()
+          ? `symlink escapes ${rootDir}`
+          : `path escapes ${rootDir}`,
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}
 
 export interface IdentityLoadResult {
   append: string | undefined;
   filesLoaded: Array<{ name: string; bytes: number; tokens: number; truncated: boolean }>;
   totalBytes: number;
   totalTokens: number;
+  channel?: PromptChannel;
+  warnings: string[];
+}
+
+export interface BuildIdentityOptions {
+  channel?: PromptChannel;
 }
 
 const IDENTITY_BUDGETS: Array<{ name: "SOUL.md" | "USER.md" | "MEMORY.md"; maxBytes: number }> = [
@@ -35,17 +155,30 @@ function trimToUtf8Bytes(text: string, maxBytes: number): { text: string; trunca
 }
 
 /**
- * Loads `~/.gemini/aeolus/{SOUL.md,USER.md,MEMORY.md}` under strict byte/token ceilings
- * and formats a compact block suitable for ACP `session/new` `systemPromptAppend`.
+ * Loads `~/.gemini/aeolus/{SOUL.md,USER.md,MEMORY.md}` under strict byte/token ceilings,
+ * enforces symlink containment and prompt-injection/Unicode-TAG scanning (warn+load for user
+ * identity files; hard-skip symlink escapes), and optionally appends an immutable channel
+ * `platformHints` block suitable for ACP `session/new` `systemPromptAppend`.
  */
-export function buildIdentitySystemPromptAppend(dir = AEOLUS_DIR): IdentityLoadResult {
+export function buildIdentitySystemPromptAppend(
+  dir = AEOLUS_DIR,
+  opts?: BuildIdentityOptions,
+): IdentityLoadResult {
   const sections: string[] = [];
   const filesLoaded: IdentityLoadResult["filesLoaded"] = [];
+  const warnings: string[] = [];
   let totalBytes = 0;
 
   for (const spec of IDENTITY_BUDGETS) {
     const filePath = join(dir, spec.name);
     if (!existsSync(filePath)) continue;
+
+    const containment = isContainedInDir(filePath, dir);
+    if (!containment.ok) {
+      warnings.push(`Blocked ${spec.name}: ${containment.reason ?? "outside identity directory"}`);
+      continue;
+    }
+
     let raw = "";
     try {
       raw = readFileSync(filePath, "utf8").trim();
@@ -53,7 +186,16 @@ export function buildIdentitySystemPromptAppend(dir = AEOLUS_DIR): IdentityLoadR
       continue;
     }
     if (!raw) continue;
-    const { text, truncated } = trimToUtf8Bytes(raw, spec.maxBytes);
+
+    // Warn + load for user-owned identity files (strip invisible Unicode TAG smuggling)
+    const scan = scanPromptSecurity(raw);
+    if (!scan.safe) {
+      warnings.push(`${spec.name} triggered security warning (${scan.findings.join(", ")})`);
+    }
+    const cleanRaw = scan.cleanedText.trim();
+    if (!cleanRaw) continue;
+
+    const { text, truncated } = trimToUtf8Bytes(cleanRaw, spec.maxBytes);
     const bytes = Buffer.byteLength(text, "utf8");
     const tokens = estimateTokens(text);
     totalBytes += bytes;
@@ -61,24 +203,43 @@ export function buildIdentitySystemPromptAppend(dir = AEOLUS_DIR): IdentityLoadR
     sections.push(`<${spec.name}>\n${text}\n</${spec.name}>`);
   }
 
-  if (sections.length === 0) {
+  const channel = opts?.channel;
+  const platformHintBlock = channel
+    ? `<PLATFORM_HINT channel="${channel}">\n${PLATFORM_HINTS[channel]}\n</PLATFORM_HINT>`
+    : null;
+
+  if (sections.length === 0 && !platformHintBlock) {
     return {
       append: undefined,
       filesLoaded: [],
       totalBytes: 0,
       totalTokens: 0,
+      channel,
+      warnings,
     };
   }
 
-  const append =
-    "Persistent operator identity & memory (loaded from ~/.gemini/aeolus/):\n\n" +
-    sections.join("\n\n");
+  const parts: string[] = [];
+  if (sections.length > 0) {
+    parts.push(
+      "Persistent operator identity & memory (loaded from ~/.gemini/aeolus/):\n\n" +
+        sections.join("\n\n"),
+    );
+  }
+  if (platformHintBlock) {
+    parts.push(platformHintBlock);
+  }
+
+  const append = parts.join("\n\n");
+  const finalBytes = Buffer.byteLength(append, "utf8");
 
   return {
     append,
     filesLoaded,
-    totalBytes,
+    totalBytes: sections.length > 0 ? totalBytes : finalBytes,
     totalTokens: estimateTokens(append),
+    channel,
+    warnings,
   };
 }
 
@@ -168,6 +329,136 @@ export interface HandoffMessageInput {
   content: string;
 }
 
+export interface ExtractedAnchorIndex {
+  filePaths: string[];
+  gitShas: string[];
+  prOrIssues: string[];
+  errorLines: string[];
+}
+
+export interface AnchorMessageInput {
+  role: string;
+  content: string;
+  toolCalls?: Array<{ title?: string; outputText?: string; diffPath?: string }>;
+}
+
+const FILE_PATH_RE =
+  /(?:^|[\s(`"'[])((?:\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|(?:src|test|plugins|scripts|docs|packages|apps)\/[A-Za-z0-9._/-]+|[A-Za-z0-9._-]+\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|rs|go|json|md|yml|yaml|toml|sh|sql)))(?=$|[\s)`"':,\]#])/g;
+const GIT_SHA_RE =
+  /(?:(?:commit|sha|rev|head|origin\/main|main)\s+`?|\bgit\s+(?:show|checkout|revert|cherry-pick|diff)\s+|`)([0-9a-f]{7,40})\b/gi;
+const PR_ISSUE_RE = /\b(?:(?:PR|MR|Issue|Fix(?:es)?|Closes?)\s*#[0-9]{1,6}|[A-Z]{2,8}-[0-9]{1,6})\b/g;
+const ERROR_LINE_RE =
+  /(?:exit(?:ed)?\s+(?:with\s+)?(?:code|status)\s+[1-9]\d*|(?:\b(?:Type|Reference|Syntax|Assertion|Runtime)?Error|Exception|FAIL|panic)\s*[:(][^\n]{4,140})/i;
+
+/**
+ * Mechanically extracts exact verbatim anchors (file paths, git SHAs, PR/issue IDs, and
+ * concrete error lines) from recent conversation messages + tool calls so `/handoff`,
+ * `/distill`, and `/compact` never paraphrase away critical identifiers.
+ */
+export function extractMechanicalAnchors(
+  messages: AnchorMessageInput[],
+  maxMessages = 24,
+): ExtractedAnchorIndex {
+  const filePaths = new Set<string>();
+  const gitShas = new Set<string>();
+  const prOrIssues = new Set<string>();
+  const errorLines = new Set<string>();
+
+  const slice = messages.slice(-maxMessages);
+  for (const m of slice) {
+    const chunks: string[] = [];
+    if (m.content) chunks.push(redactSecrets(m.content));
+    if (Array.isArray(m.toolCalls)) {
+      for (const tc of m.toolCalls) {
+        if (tc.diffPath) filePaths.add(tc.diffPath);
+        if (tc.title) chunks.push(redactSecrets(tc.title));
+        if (tc.outputText) chunks.push(redactSecrets(tc.outputText.slice(0, 2000)));
+      }
+    }
+
+    for (const chunk of chunks) {
+      if (filePaths.size < 16) {
+        for (const match of chunk.matchAll(FILE_PATH_RE)) {
+          const p = match[1]?.trim();
+          if (p && p.length >= 4 && p.length <= 180 && !p.startsWith("//")) {
+            filePaths.add(p);
+            if (filePaths.size >= 16) break;
+          }
+        }
+      }
+      if (gitShas.size < 10) {
+        for (const match of chunk.matchAll(GIT_SHA_RE)) {
+          const sha = match[1]?.toLowerCase();
+          // Exclude pure decimal numbers (ports/timestamps) and require hex letters+digits mix
+          if (sha && /[a-f]/.test(sha) && /[0-9]/.test(sha)) {
+            gitShas.add(sha.slice(0, 12));
+            if (gitShas.size >= 10) break;
+          }
+        }
+      }
+      if (prOrIssues.size < 10) {
+        for (const match of chunk.matchAll(PR_ISSUE_RE)) {
+          const ref = match[0]?.trim();
+          if (ref) {
+            prOrIssues.add(ref);
+            if (prOrIssues.size >= 10) break;
+          }
+        }
+      }
+      if (errorLines.size < 6) {
+        for (const line of chunk.split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.length > 260) continue;
+          if (ERROR_LINE_RE.test(trimmed)) {
+            errorLines.add(trimmed.slice(0, 140));
+            if (errorLines.size >= 6) break;
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    filePaths: Array.from(filePaths),
+    gitShas: Array.from(gitShas),
+    prOrIssues: Array.from(prOrIssues),
+    errorLines: Array.from(errorLines),
+  };
+}
+
+export function formatAnchorIndexMarkdown(anchors: ExtractedAnchorIndex): string {
+  const lines: string[] = [];
+  if (anchors.filePaths.length > 0) {
+    lines.push(`- **Files:** ${anchors.filePaths.map((f) => `\`${f}\``).join(", ")}`);
+  }
+  if (anchors.gitShas.length > 0) {
+    lines.push(`- **Commits:** ${anchors.gitShas.map((s) => `\`${s}\``).join(", ")}`);
+  }
+  if (anchors.prOrIssues.length > 0) {
+    lines.push(`- **Refs:** ${anchors.prOrIssues.map((r) => `\`${r}\``).join(", ")}`);
+  }
+  if (anchors.errorLines.length > 0) {
+    lines.push(`- **Errors:** ${anchors.errorLines.map((e) => `\`${e}\``).join(" | ")}`);
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Augments a `/compact [focus]` command with mechanically extracted verbatim anchors
+ * (file paths, git SHAs, PR/issue IDs, error lines) so compaction preserves exact identifiers.
+ */
+export function augmentCompactPromptWithAnchors(
+  compactCmd: string,
+  messages: AnchorMessageInput[],
+): string {
+  const trimmed = compactCmd.trim();
+  if (!/^\/(?:compact|compress)(?:\s|$)/i.test(trimmed)) return compactCmd;
+  const anchors = extractMechanicalAnchors(messages);
+  const block = formatAnchorIndexMarkdown(anchors);
+  if (!block) return trimmed;
+  return `${trimmed}\n\nPreserve these exact verbatim anchors in the compacted summary (do not paraphrase):\n${block}`;
+}
+
 /**
  * Generates and writes a secret-redacted `.agy/handoffs/handoff-<ts>.md` checkpoint.
  */
@@ -176,7 +467,7 @@ export function writeSessionHandoff(opts: {
   sessionTitle: string;
   gitBranch: string;
   modelId: string;
-  messages: HandoffMessageInput[];
+  messages: AnchorMessageInput[];
   planItems?: Array<{ content: string; status: string }>;
   note?: string;
   now?: Date;
@@ -197,6 +488,7 @@ export function writeSessionHandoff(opts: {
     .find((m) => m.role === "assistant" && m.content.trim());
 
   const planLines = (opts.planItems ?? []).map((p) => `- [${p.status}] ${redactSecrets(p.content)}`);
+  const anchorBlock = formatAnchorIndexMarkdown(extractMechanicalAnchors(opts.messages));
 
   const lines = [
     `# Session Handoff — ${opts.sessionTitle || "Antigravity Session"}`,
@@ -215,6 +507,7 @@ export function writeSessionHandoff(opts: {
       ? redactSecrets(lastAssistant.content.trim().slice(0, 1800))
       : "(no assistant response yet)",
     ...(planLines.length > 0 ? ["", "## Active Plan", ...planLines] : []),
+    ...(anchorBlock ? ["", "## Mechanical Anchor Index (Verbatim)", anchorBlock] : []),
     "",
   ];
 
@@ -237,19 +530,27 @@ const DISTILL_JSON_SCHEMA = JSON.stringify({
 
 /**
  * Distills 1–5 durable facts from conversation messages using headless first-party
- * `agy -p --model "Gemini 4 Hydrogen" --effort low --json-schema ...`, appending them to MEMORY.md.
+ * `agy -p --model <auxiliaryModel> --effort low --json-schema ...`, preserving verbatim
+ * mechanical anchors and appending facts to MEMORY.md.
  */
 export async function distillSessionFacts(
-  messages: HandoffMessageInput[],
+  messages: AnchorMessageInput[],
   opts?: {
     dir?: string;
     backupsDir?: string;
     runCommand?: CommandRunner;
+    auxiliaryModel?: string;
+    quota?: FirstPartyQuotaSnapshot | null;
   },
-): Promise<{ ok: boolean; facts: string[]; message: string }> {
+): Promise<{ ok: boolean; facts: string[]; message: string; modelUsed?: string }> {
   const dir = opts?.dir ?? AEOLUS_DIR;
   const backupsDir = opts?.backupsDir ?? AEOLUS_BACKUPS_DIR;
   const run = opts?.runCommand ?? defaultCommandRunner;
+  const auxModel = resolveAuxiliaryModel({
+    explicit: opts?.auxiliaryModel,
+    configuredModel: loadTuiConfig().auxiliaryModel,
+    quota: opts?.quota,
+  });
 
   const snippet = messages
     .filter((m) => m.role === "user" || m.role === "assistant")
@@ -261,16 +562,19 @@ export async function distillSessionFacts(
     return { ok: false, facts: [], message: "Nothing in the conversation to distill yet." };
   }
 
+  const anchorBlock = formatAnchorIndexMarkdown(extractMechanicalAnchors(messages));
   const prompt =
     "Extract up to 3 concise, durable cross-session preferences or project invariants from this conversation. " +
+    "Preserve exact file paths, identifiers, or SHAs verbatim when referencing them. " +
     "Ignore ephemeral task noise and never include secrets. Return JSON matching the schema.\n\n" +
+    (anchorBlock ? `Mechanical anchors (verbatim):\n${anchorBlock}\n\n` : "") +
     snippet;
 
   const res = await run([
     "agy",
     "-p",
     "--model",
-    "Gemini 4 Hydrogen",
+    auxModel,
     "--effort",
     "low",
     "--json-schema",
@@ -300,6 +604,7 @@ export async function distillSessionFacts(
     return {
       ok: false,
       facts: [],
+      modelUsed: auxModel,
       message:
         res.exitCode !== 0
           ? `Headless distill unavailable (${(res.stderr || `exit ${res.exitCode}`).split("\n")[0]}) — use /remember <fact> directly`
@@ -314,6 +619,7 @@ export async function distillSessionFacts(
   return {
     ok: true,
     facts,
-    message: `Distilled ${facts.length} durable fact(s) into MEMORY.md`,
+    modelUsed: auxModel,
+    message: `Distilled ${facts.length} durable fact(s) into MEMORY.md (${auxModel})`,
   };
 }

@@ -22,6 +22,20 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export type AcpThoughtLevel = "low" | "medium" | "high" | "xhigh";
+
+/**
+ * Maps Aeolus CLI/TUI reasoning effort levels (`none | low | medium | high | xhigh | max`)
+ * onto the native `agy acp` `thought_level` config option (`low | medium | high | xhigh`).
+ */
+export function mapEffortToAcpThoughtLevel(effort: string): AcpThoughtLevel {
+  const norm = effort.trim().toLowerCase();
+  if (norm === "none" || norm === "low") return "low";
+  if (norm === "medium") return "medium";
+  if (norm === "xhigh" || norm === "max" || norm === "extra") return "xhigh";
+  return "high";
+}
+
 export function parseJsonRpcLine(line: string): JsonRpcMessage | null {
   const trimmed = line.trim();
   if (!trimmed || !trimmed.startsWith("{")) return null;
@@ -262,6 +276,20 @@ export class AgyAcpClient {
         10_000,
       );
     }
+  }
+
+  /**
+   * Sets the live ACP `thought_level` config option (`low | medium | high | xhigh`).
+   * Maps Aeolus CLI effort values (`none` -> `low`, `max` -> `xhigh`) cleanly.
+   */
+  async setEffort(sessionId: string, effort: string): Promise<AcpThoughtLevel> {
+    const mapped = mapEffortToAcpThoughtLevel(effort);
+    await this.request(
+      "session/set_config_option",
+      { sessionId, configId: "thought_level", value: mapped },
+      10_000,
+    );
+    return mapped;
   }
 
   async prompt(

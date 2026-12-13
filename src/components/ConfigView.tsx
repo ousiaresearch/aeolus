@@ -27,6 +27,12 @@ const SECTION_ORDER: ConfigSection[] = ["appearance", "models", "cli", "guardrai
 const EFFORT_ORDER: ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
 const PIVOT_ORDER: Array<"auto" | "gemini" | "claude"> = ["auto", "gemini", "claude"];
 const GUARDIAN_ORDER: ApprovalGuardianSetting[] = ["off", "advisory", "smart"];
+const AUX_MODEL_ORDER: string[] = [
+  "auto",
+  "Gemini 4 Hydrogen",
+  "Gemini 4 Carbon",
+  "Claude Sonnet 5.5",
+];
 const SECURITY_ACTION_ORDER: SecurityGuardAction[] = ["ask", "deny", "warn"];
 const TUNNEL_MODE_ORDER: RemoteTunnelMode[] = [
   "auto",
@@ -318,11 +324,17 @@ export function ConfigView({
   );
 
   const pivotPref = tuiConfig.pivotPreference ?? "auto";
+  const auxModelPref = tuiConfig.auxiliaryModel?.trim() || "auto";
   const policyOptions: SelectOption[] = [
     {
       name: `Reasoning Effort      [${state.effort}]`,
-      description: "CLI --effort none|low|medium|high|xhigh|max (e)",
+      description: "Live ACP thought_level + CLI --effort none|low|medium|high|xhigh|max (e)",
       value: "effort",
+    },
+    {
+      name: `Auxiliary Model       [${auxModelPref}]`,
+      description: "Background helper model for guardian, /distill, /refine, /btw & cron",
+      value: "auxModel",
     },
     {
       name: `Low-Quota Pivot       [${pivotPref}]`,
@@ -340,6 +352,13 @@ export function ConfigView({
     if (key === "effort") {
       const idx = EFFORT_ORDER.indexOf(state.effort);
       onSetEffort(EFFORT_ORDER[(idx + 1) % EFFORT_ORDER.length]);
+    } else if (key === "auxModel") {
+      const idx = AUX_MODEL_ORDER.indexOf(auxModelPref);
+      const next = AUX_MODEL_ORDER[(idx + 1) % AUX_MODEL_ORDER.length];
+      onUpdateTuiConfig?.(
+        { auxiliaryModel: next === "auto" ? undefined : next },
+        `Auxiliary model → ${next === "auto" ? "auto (pool-aware Gemini 4 Hydrogen)" : next}`,
+      );
     } else if (key === "pivot") {
       const idx = PIVOT_ORDER.indexOf(pivotPref);
       const next = PIVOT_ORDER[(idx + 1) % PIVOT_ORDER.length];

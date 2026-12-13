@@ -11,7 +11,8 @@ import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import type { ChatMessage } from "./appStore.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AEOLUS_DIR } from "./discovery.js";
+import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
+import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import {
   PENDING_WRITES_DIR,
   stagePendingWrite,
@@ -804,15 +805,22 @@ export async function runHeadlessRefine(opts: {
   skillsDir?: string;
   pendingDir?: string;
   runner?: CommandRunner;
+  auxiliaryModel?: string;
+  quota?: FirstPartyQuotaSnapshot | null;
 }): Promise<RefineProposalResult> {
   const runner = opts.runner ?? defaultCommandRunner;
+  const auxModel = resolveAuxiliaryModel({
+    explicit: opts.auxiliaryModel,
+    configuredModel: loadTuiConfig().auxiliaryModel,
+    quota: opts.quota,
+  });
   const prompt = buildRefinePrompt(opts.messages, opts.focus);
   const res = await runner([
     "agy",
     "-p",
     prompt,
     "--model",
-    "Gemini 4 Hydrogen",
+    auxModel,
     "--effort",
     "low",
     "--json-schema",

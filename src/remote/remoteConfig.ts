@@ -64,6 +64,8 @@ export interface RemoteConfig {
   telegramStreamingTransport: TelegramStreamingTransport;
   telegramStreamDebounceMs: number;
   telegramApprovalTimeoutMs: number;
+  /** Automatically run `/compact` before a Telegram turn when prompt cache is already cold and context >= softPinTokens (default: false). */
+  telegramColdCacheAutoCompact?: boolean;
   redactRemoteOutputs: boolean;
 }
 
@@ -83,6 +85,7 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   telegramStreamingTransport: "auto",
   telegramStreamDebounceMs: 900,
   telegramApprovalTimeoutMs: 300_000,
+  telegramColdCacheAutoCompact: false,
   redactRemoteOutputs: true,
 };
 

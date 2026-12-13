@@ -241,25 +241,25 @@ describe("post_tool_guard.py + context_governor.py + verify_stop_guard.py", () =
 
     const base = { conversationId: "conv-agents", artifactDirectoryPath: artDir, cwd: tempDir };
 
-    runHook(POST_TOOL_GUARD, {
+    const res1 = runHook(POST_TOOL_GUARD, {
       ...base,
       stepIdx: 1,
       toolCall: { id: "a1", name: "read_file", args: { Path: targetFile } },
       result: "export const x = 1;",
     });
-    const gov1 = runHook(CONTEXT_GOVERNOR, { ...base, invocationNum: 1 });
-    const steps1 = gov1.injectSteps as Array<{ systemMessage: { systemMessage: string } }>;
-    expect(steps1[0]?.systemMessage.systemMessage).toContain("packages/core/AGENTS.md");
+    expect(String(res1.overwriteResult)).toContain("export const x = 1;");
+    expect(String(res1.overwriteResult)).toContain("packages/core/AGENTS.md");
 
     // Reading another file in same subdir does NOT repeat the hint
     const target2 = join(subDir, "util.ts");
     writeFileSync(target2, "export const y = 2;\n");
-    runHook(POST_TOOL_GUARD, {
+    const res2 = runHook(POST_TOOL_GUARD, {
       ...base,
       stepIdx: 2,
       toolCall: { id: "a2", name: "read_file", args: { Path: target2 } },
       result: "export const y = 2;",
     });
+    expect(res2.overwriteResult).toBeUndefined();
     const gov2 = runHook(CONTEXT_GOVERNOR, { ...base, invocationNum: 2 });
     expect(gov2).toEqual({});
   });

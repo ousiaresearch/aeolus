@@ -215,6 +215,7 @@ export function App({
     resumeSessionId,
     initialModel,
     initialMode,
+    initialEffort,
     autoRemoteControl,
     isOffline,
     acpRestartNonce,
@@ -496,9 +497,23 @@ export function App({
     (effort: ReasoningEffort) => {
       dispatch({ type: "SET_EFFORT", effort });
       saveTuiConfig({ effort });
-      showToast(`Reasoning effort: ${effort}`, "info");
+      const client = acp.clientRef.current;
+      const sid = state.sessionId;
+      if (client && sid) {
+        void client
+          .setEffort(sid, effort)
+          .then((mapped) => {
+            const suffix = mapped !== effort ? ` (ACP thought_level: ${mapped})` : "";
+            showToast(`Reasoning effort: ${effort}${suffix}`, "success");
+          })
+          .catch(() => {
+            showToast(`Reasoning effort saved: ${effort} (ACP option unavailable)`, "info");
+          });
+      } else {
+        showToast(`Reasoning effort: ${effort}`, "info");
+      }
     },
-    [showToast],
+    [acp.clientRef, state.sessionId, showToast],
   );
 
   // Prompt submission, slash command dispatch & post-turn orchestration

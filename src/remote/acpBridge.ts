@@ -29,7 +29,12 @@ import {
   type GuardianVerdict,
 } from "../store/guardian.js";
 import { fetchFirstPartyQuota, suggestPivotModel, type FirstPartyQuotaSnapshot } from "../store/quota.js";
-import { buildIdentitySystemPromptAppend } from "../store/memory.js";
+import {
+  augmentCompactPromptWithAnchors,
+  buildCrossSurfaceResumeHint,
+  buildIdentitySystemPromptAppend,
+  type PromptChannel,
+} from "../store/memory.js";
 import { redactSecrets, redactUnknownSecrets } from "../store/redact.js";
 import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
 import { buildUnifiedDiff } from "../utils/format.js";
@@ -78,11 +83,32 @@ export interface BridgeSnapshot {
   cacheWarmth: CacheWarmthSnapshot;
 }
 
+export interface ToolCallDelta {
+  toolCallId: string;
+  isNew?: boolean;
+  title?: string;
+  kind?: string;
+  status?: AcpToolCall["status"];
+  rawInput?: unknown;
+  outputText?: string;
+  diffText?: string;
+  startedAt?: number;
+  completedAt?: number;
+}
+
+export interface ColdCacheCompactStatus {
+  cold: boolean;
+  overSoftPin: boolean;
+  usedTokens: number;
+  softPinTokens: number;
+  idleSec: number;
+}
+
 export type BridgeEvent =
   | { type: "snapshot"; snapshot: BridgeSnapshot }
-  | { type: "delta"; text: string; fullText: string }
-  | { type: "thought"; text: string }
-  | { type: "tool_call"; toolCall: AcpToolCall }
+  | { type: "delta"; text: string; fullText: string; messageId?: string }
+  | { type: "thought"; text: string; messageId?: string }
+  | { type: "tool_call"; toolCall: AcpToolCall; delta?: ToolCallDelta; messageId?: string }
   | { type: "permission_request"; approval: PendingApproval }
   | { type: "permission_resolved"; approvalId: string; optionId: string | null; reason?: string }
   | { type: "turn_done"; assistantText: string; stopReason?: string }
@@ -96,6 +122,7 @@ export interface AcpClientLike {
   forkSession?(sessionId: string, cwd: string): Promise<AcpNewSessionResult>;
   setMode(sessionId: string, modeId: string): Promise<void>;
   setModel(sessionId: string, modelId: string): Promise<void>;
+  setEffort?(sessionId: string, effort: string): Promise<string>;
   prompt(sessionId: string, text: string): Promise<AcpPromptResult>;
   cancel(sessionId: string): void;
   respondPermission(rpcId: number | string, optionId: string | null): void;
@@ -104,6 +131,8 @@ export interface AcpClientLike {
 
 export interface RemoteAcpBridgeOptions {
   cwd: string;
+  /** Surface channel for immutable `PLATFORM_HINT` injection (`telegram` | `pwa` | `tui` | `cron`). Default: `telegram`. */
+  channel?: PromptChannel;
   extraAcpArgs?: string[];
   redactOutputs?: boolean;
   approvalTimeoutMs?: number;
@@ -328,6 +357,7 @@ export class RemoteAcpBridge {
     Pick<
       RemoteAcpBridgeOptions,
       | "cwd"
+      | "channel"
       | "redactOutputs"
       | "approvalTimeoutMs"
       | "estopPath"
@@ -341,10 +371,22 @@ export class RemoteAcpBridge {
     RemoteAcpBridgeOptions;
 
   private state: BridgeSnapshot;
-  private cacheClock: PromptCacheClockState = createInitialCacheClock();
+  private cacheClock: PromptCacheClockState;
+  private pendingCrossSurfaceHint: string | null = null;
 
   constructor(opts: RemoteAcpBridgeOptions) {
+    let initialTtlSec = 270;
+    try {
+      const tgCfg = loadTokenGuardConfig();
+      if (typeof tgCfg.coldCacheIdleSeconds === "number" && tgCfg.coldCacheIdleSeconds > 0) {
+        initialTtlSec = tgCfg.coldCacheIdleSeconds;
+      }
+    } catch {
+      // default 270s
+    }
+    this.cacheClock = createInitialCacheClock(initialTtlSec);
     this.opts = {
+      channel: "telegram",
       redactOutputs: true,
       approvalTimeoutMs: 300_000,
       estopPath: ESTOP_PATH,
@@ -411,6 +453,35 @@ export class RemoteAcpBridge {
     };
   }
 
+  /**
+   * Checks whether the session's prompt cache is currently cold AND context usage has crossed
+   * the configured `softContextPinTokens` threshold (zero cache-bust penalty to compact now).
+   */
+  shouldSuggestColdCacheCompact(nowMs = Date.now(), softPinOverride?: number): ColdCacheCompactStatus {
+    const warmth = getCacheWarmth(this.cacheClock, nowMs);
+    let softPinTokens = softPinOverride ?? 160_000;
+    if (softPinOverride === undefined) {
+      try {
+        const tgCfg = loadTokenGuardConfig();
+        if (typeof tgCfg.softContextPinTokens === "number" && tgCfg.softContextPinTokens > 0) {
+          softPinTokens = tgCfg.softContextPinTokens;
+        }
+      } catch {
+        // fallback default
+      }
+    }
+    const usedTokens = this.state.contextUsage.used;
+    const cold = warmth.status === "cold";
+    const overSoftPin = usedTokens >= softPinTokens;
+    return {
+      cold,
+      overSoftPin,
+      usedTokens,
+      softPinTokens,
+      idleSec: warmth.idleSec ?? 0,
+    };
+  }
+
   private broadcastSnapshot(): void {
     this.emit({ type: "snapshot", snapshot: this.getSnapshot() });
   }
@@ -443,7 +514,8 @@ export class RemoteAcpBridge {
       : "Antigravity ACP";
 
     const appendPrompt =
-      this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
+      this.opts.systemPromptAppend ??
+      buildIdentitySystemPromptAppend(undefined, { channel: this.opts.channel }).append;
 
     let sess: AcpNewSessionResult | null = null;
     if (previousSessionId) {
@@ -585,7 +657,7 @@ export class RemoteAcpBridge {
       msg.thought = (msg.thought ?? "") + chunk;
       this.state.activity = "thinking";
       this.state.statusNote = "Thinking…";
-      this.emit({ type: "thought", text: chunk });
+      this.emit({ type: "thought", text: chunk, messageId: msg.id });
       return;
     }
 
@@ -596,7 +668,7 @@ export class RemoteAcpBridge {
       msg.content += chunk;
       this.state.activity = "working";
       this.state.statusNote = "Responding…";
-      this.emit({ type: "delta", text: chunk, fullText: msg.content });
+      this.emit({ type: "delta", text: chunk, fullText: msg.content, messageId: msg.id });
       return;
     }
 
@@ -606,28 +678,59 @@ export class RemoteAcpBridge {
       const existing = msg.toolCalls.find((tc) => tc.toolCallId === toolCallId);
       const rawOut = extractText(update.content);
       const diffText = extractDiff(update.content);
+      const scrubbedOut = rawOut ? this.scrub(rawOut) : undefined;
+      const scrubbedDiff = diffText ? this.scrub(diffText) : undefined;
+      const nextStatus = (update.status as AcpToolCall["status"]) ?? existing?.status ?? "in_progress";
+      const completedAt =
+        update.status === "completed" || update.status === "failed"
+          ? Date.now()
+          : existing?.completedAt;
       const nextCall: AcpToolCall = {
         toolCallId,
         title: String(update.title ?? existing?.title ?? "Tool Call"),
         kind: update.kind ? String(update.kind) : existing?.kind,
-        status: (update.status as AcpToolCall["status"]) ?? existing?.status ?? "in_progress",
+        status: nextStatus,
         rawInput: update.rawInput ?? existing?.rawInput,
-        outputText: rawOut ? this.scrub(rawOut) : existing?.outputText,
-        diffText: diffText ? this.scrub(diffText) : existing?.diffText,
+        outputText: scrubbedOut ?? existing?.outputText,
+        diffText: scrubbedDiff ?? existing?.diffText,
         startedAt: existing?.startedAt ?? Date.now(),
-        completedAt:
-          update.status === "completed" || update.status === "failed"
-            ? Date.now()
-            : existing?.completedAt,
+        completedAt,
       };
-      if (existing) {
-        Object.assign(existing, nextCall);
-      } else {
+
+      // Build minimal delta containing only changed fields (cuts WS payload overhead)
+      const delta: ToolCallDelta = { toolCallId };
+      if (!existing) {
+        delta.isNew = true;
+        delta.title = nextCall.title;
+        if (nextCall.kind !== undefined) delta.kind = nextCall.kind;
+        delta.status = nextCall.status;
+        if (nextCall.rawInput !== undefined) delta.rawInput = nextCall.rawInput;
+        if (nextCall.outputText !== undefined) delta.outputText = nextCall.outputText;
+        if (nextCall.diffText !== undefined) delta.diffText = nextCall.diffText;
+        delta.startedAt = nextCall.startedAt;
+        if (nextCall.completedAt !== undefined) delta.completedAt = nextCall.completedAt;
         msg.toolCalls.push(nextCall);
+      } else {
+        if (nextCall.title !== existing.title) delta.title = nextCall.title;
+        if (nextCall.kind !== existing.kind) delta.kind = nextCall.kind;
+        if (nextCall.status !== existing.status) delta.status = nextCall.status;
+        if (update.rawInput !== undefined && update.rawInput !== existing.rawInput) {
+          delta.rawInput = nextCall.rawInput;
+        }
+        if (scrubbedOut !== undefined && scrubbedOut !== existing.outputText) {
+          delta.outputText = scrubbedOut;
+        }
+        if (scrubbedDiff !== undefined && scrubbedDiff !== existing.diffText) {
+          delta.diffText = scrubbedDiff;
+        }
+        if (nextCall.completedAt !== existing.completedAt) {
+          delta.completedAt = nextCall.completedAt;
+        }
+        Object.assign(existing, nextCall);
       }
       this.state.activity = "tool_use";
       this.state.statusNote = nextCall.title;
-      this.emit({ type: "tool_call", toolCall: nextCall });
+      this.emit({ type: "tool_call", toolCall: nextCall, delta, messageId: msg.id });
       return;
     }
 
@@ -947,7 +1050,14 @@ export class RemoteAcpBridge {
     this.broadcastSnapshot();
 
     try {
-      const res = await this.client.prompt(this.state.sessionId, text);
+      let promptToSend = text;
+      if (/^\/(?:compact|compress)(?:\s|$)/i.test(text)) {
+        promptToSend = augmentCompactPromptWithAnchors(text, this.state.messages);
+      } else if (this.pendingCrossSurfaceHint && !text.startsWith("/")) {
+        promptToSend = `${this.pendingCrossSurfaceHint}\n\n${text}`;
+        this.pendingCrossSurfaceHint = null;
+      }
+      const res = await this.client.prompt(this.state.sessionId, promptToSend);
       this.cacheClock = recordTurnInCacheClock(
         this.cacheClock,
         res.usage,
@@ -1029,6 +1139,19 @@ export class RemoteAcpBridge {
     return { ok: true, message: `Execution mode set to ${modeId}` };
   }
 
+  async setEffort(effort: string): Promise<{ ok: boolean; message: string; level?: string }> {
+    if (!this.client || !this.state.sessionId) return { ok: false, message: "Session not ready" };
+    if (typeof this.client.setEffort !== "function") {
+      return { ok: false, message: "ACP client does not expose setEffort" };
+    }
+    const level = await this.client.setEffort(this.state.sessionId, effort);
+    return {
+      ok: true,
+      level,
+      message: `Reasoning effort set to ${effort}${level !== effort ? ` (ACP thought_level: ${level})` : ""}`,
+    };
+  }
+
   async pivotModel(hint?: string): Promise<{ ok: boolean; message: string }> {
     await this.refreshQuota();
     const suggestion = suggestPivotModel(
@@ -1044,8 +1167,11 @@ export class RemoteAcpBridge {
 
   async newSession(): Promise<{ ok: boolean; message: string }> {
     if (!this.client) return { ok: false, message: "Client not connected" };
-    const append = this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
+    const append =
+      this.opts.systemPromptAppend ??
+      buildIdentitySystemPromptAppend(undefined, { channel: this.opts.channel }).append;
     const sess = await this.client.newSession(this.opts.cwd, append);
+    this.pendingCrossSurfaceHint = null;
     this.alwaysAllowedKeys.clear();
     this.state.messages = [];
     this.state.sessionTitle = "Remote Session";
@@ -1057,7 +1183,10 @@ export class RemoteAcpBridge {
     return { ok: true, message: `Started fresh session ${sess.sessionId.slice(0, 8)}` };
   }
 
-  async resumeSession(sessionId: string): Promise<{ ok: boolean; message: string }> {
+  async resumeSession(
+    sessionId: string,
+    opts?: { fromChannel?: PromptChannel },
+  ): Promise<{ ok: boolean; message: string }> {
     if (!this.client) return { ok: false, message: "Client not connected" };
     const match =
       this.state.sessions.find((s) => s.sessionId === sessionId) ??
@@ -1069,6 +1198,10 @@ export class RemoteAcpBridge {
     this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;
     this.state.contextUsage = { used: 0, size: 0 };
     this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
+    const hint = opts?.fromChannel
+      ? buildCrossSurfaceResumeHint(opts.fromChannel, this.opts.channel)
+      : "";
+    this.pendingCrossSurfaceHint = hint || null;
     this.applySessionResult(sess);
     this.broadcastSnapshot();
     return { ok: true, message: `Resumed session ${targetId.slice(0, 8)}` };

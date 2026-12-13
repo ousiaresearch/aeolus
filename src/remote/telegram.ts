@@ -25,6 +25,7 @@ import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.
 import { CallbackStore } from "./callbackStore.js";
 import { rotateLogFile } from "./daemon.js";
 import { PairingStore } from "./pairing.js";
+import { RouteSessionStore } from "./routeSessionStore.js";
 import {
   REMOTE_LOGS_DIR,
   type TelegramNotificationMode,
@@ -172,6 +173,10 @@ export interface TelegramGatewayOptions {
   redactOutputs?: boolean;
   /** Optional path to persist processed update_ids across restarts (prevents duplicate redelivery). */
   receiptsPath?: string;
+  /** Optional SQLite path to persist chat/topic -> ACP session bindings across restarts (`null` disables persistence). */
+  routeDbPath?: string | null;
+  /** Automatically run `/compact` on cold cache boundary when context >= softPinTokens (default: false; offers 1-tap button instead). */
+  coldCacheAutoCompact?: boolean;
   /** Optional directory for inbound Telegram photos/documents. */
   inboundDir?: string;
   /** Optional downloader override for hermetic media/album tests. */
@@ -566,6 +571,8 @@ export class TelegramGateway {
   private offset = 0;
   private activeRoute: TelegramRoute | null = null;
   private routeSessions = new Map<string, string>();
+  private routeStore: RouteSessionStore | null = null;
+  private coldCompactNudgedSessions = new Set<string>();
   private pendingAlbums = new Map<
     string,
     {
@@ -642,7 +649,34 @@ export class TelegramGateway {
           : join(AEOLUS_DIR, "telegram-receipts.json");
     this.stateDir = this.receiptsPath ? dirname(this.receiptsPath) : AEOLUS_DIR;
     this.inboundDir = opts.inboundDir ?? join(AEOLUS_DIR, "inbound");
+    const routeDbPath =
+      opts.routeDbPath !== undefined
+        ? opts.routeDbPath
+        : opts.apiCall
+          ? null
+          : join(this.stateDir, "telegram-routes.db");
+    if (routeDbPath) {
+      try {
+        this.routeStore = new RouteSessionStore(routeDbPath);
+        for (const [k, sid] of this.routeStore.loadAll()) {
+          this.routeSessions.set(k, sid);
+        }
+      } catch (err) {
+        this.opts.onLog?.(
+          `Warning: failed to initialize route session SQLite store: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
     this.loadReceipts();
+  }
+
+  private setRouteSession(routeKey: string, sessionId: string): void {
+    this.routeSessions.set(routeKey, sessionId);
+    try {
+      this.routeStore?.set(routeKey, sessionId);
+    } catch {
+      // non-fatal persistence failure
+    }
   }
 
   private loadReceipts(): void {
@@ -767,6 +801,8 @@ export class TelegramGateway {
     this.promptQueue = [];
     this.unsubscribeBridge?.();
     this.unsubscribeBridge = null;
+    this.routeStore?.close();
+    this.routeStore = null;
   }
 
   /** Wait for any pending album debounce windows and currently dispatched detached prompt turns. */
@@ -1264,7 +1300,7 @@ export class TelegramGateway {
           }
         }
         const afterSid = this.opts.bridge.getSnapshot().sessionId;
-        if (afterSid) this.routeSessions.set(route.key, afterSid);
+        if (afterSid) this.setRouteSession(route.key, afterSid);
       }
       return;
     }
@@ -1283,7 +1319,7 @@ export class TelegramGateway {
       }
     }
     const assignedSid = this.opts.bridge.getSnapshot().sessionId;
-    if (assignedSid) this.routeSessions.set(route.key, assignedSid);
+    if (assignedSid) this.setRouteSession(route.key, assignedSid);
   }
 
   private async runTurnLoop(initialRoute: TelegramRoute, initialText: string): Promise<void> {
@@ -1299,6 +1335,46 @@ export class TelegramGateway {
       this.startTyping(route.chatId, route.threadId);
       try {
         await this.ensureSessionForRoute(route);
+        const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text.trim());
+        const coldCheck =
+          !isCompactCmd && typeof this.opts.bridge.shouldSuggestColdCacheCompact === "function"
+            ? this.opts.bridge.shouldSuggestColdCacheCompact()
+            : null;
+        if (coldCheck?.cold && coldCheck.overSoftPin) {
+          if (this.opts.coldCacheAutoCompact) {
+            await this.sendTextSafe(
+              route.chatId,
+              `🗜 Prompt cache is cold (${fmtTokens(coldCheck.usedTokens)} tokens ≥ ${fmtTokens(coldCheck.softPinTokens)} pin) — auto-compacting on cold boundary before your turn…`,
+              { threadId: route.threadId, disableNotification: true, disableHtml: true },
+            );
+            await this.opts.bridge.sendPrompt("/compact");
+            await this.bridgeEventQueue;
+            this.resetStreamState();
+          } else {
+            const activeSid = this.opts.bridge.getSnapshot().sessionId ?? route.key;
+            if (!this.coldCompactNudgedSessions.has(activeSid)) {
+              this.coldCompactNudgedSessions.add(activeSid);
+              const token = this.callbackStore.register({
+                action: "status_action",
+                payload: { op: "compact" },
+                ownerUserId: route.chatId > 0 ? String(route.chatId) : undefined,
+                chatId: route.chatId,
+                threadId: route.threadId,
+              });
+              await this.sendTextSafe(
+                route.chatId,
+                `○ Prompt cache is cold at \`${fmtTokens(coldCheck.usedTokens)}\` tokens (pin \`${fmtTokens(coldCheck.softPinTokens)}\`). Compacting now has zero cache-bust penalty.`,
+                {
+                  threadId: route.threadId,
+                  disableNotification: true,
+                  reply_markup: {
+                    inline_keyboard: [[{ text: "🗜 Compact now — cache is cold", callback_data: token }]],
+                  },
+                },
+              );
+            }
+          }
+        }
         const res = await this.opts.bridge.sendPrompt(text);
         await this.bridgeEventQueue;
         this.stopTyping();
@@ -2045,11 +2121,16 @@ export class TelegramGateway {
         `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · YOLO: ${snap.yolo ? "**ON**" : "off"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
         `> Workspace: \`${snap.cwd}\``,
       ];
+      const coldCheck =
+        typeof this.opts.bridge.shouldSuggestColdCacheCompact === "function"
+          ? this.opts.bridge.shouldSuggestColdCacheCompact()
+          : null;
+      const coldCompactReady = Boolean(coldCheck?.cold && coldCheck.overSoftPin);
       const statusGroup = `st-${Date.now()}-${randomBytes(2).toString("hex")}`;
       const statusButtons = [
         [
           {
-            text: "🗜 Compact",
+            text: coldCompactReady ? "🗜 Compact now — cache is cold" : "🗜 Compact",
             callback_data: this.callbackStore.register({
               action: "status_action",
               payload: { op: "compact" },
@@ -2334,7 +2415,7 @@ export class TelegramGateway {
       const res = await this.opts.bridge.resumeSession(arg);
       if (res.ok) {
         const sid = this.opts.bridge.getSnapshot().sessionId;
-        if (sid) this.routeSessions.set(route.key, sid);
+        if (sid) this.setRouteSession(route.key, sid);
       }
       await this.sendTextSafe(chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
         ...threadOpt,
@@ -2348,7 +2429,7 @@ export class TelegramGateway {
       const res = await this.opts.bridge.newSession();
       if (res.ok) {
         const sid = this.opts.bridge.getSnapshot().sessionId;
-        if (sid) this.routeSessions.set(route.key, sid);
+        if (sid) this.setRouteSession(route.key, sid);
       }
       await this.sendTextSafe(chatId, `✦ ${res.message}`, { ...threadOpt, disableHtml: true });
       return;
@@ -2394,7 +2475,7 @@ export class TelegramGateway {
     if (cmd === "/branch" || cmd === "/fork") {
       const res = await this.opts.bridge.forkSession();
       if (res.ok && res.sessionId) {
-        this.routeSessions.set(route.key, res.sessionId);
+        this.setRouteSession(route.key, res.sessionId);
       }
       await this.sendTextSafe(chatId, res.ok ? `🌿 ${res.message}` : `⚠ ${res.message}`, {
         ...threadOpt,
@@ -2869,7 +2950,7 @@ export class TelegramGateway {
           const res = await this.opts.bridge.resumeSession(sid);
           if (res.ok) {
             const resolvedSid = this.opts.bridge.getSnapshot().sessionId;
-            if (resolvedSid) this.routeSessions.set(route.key, resolvedSid);
+            if (resolvedSid) this.setRouteSession(route.key, resolvedSid);
           }
           await this.answerCallbackSafe(cb.id, res.message);
           if (msgId) {
@@ -2924,7 +3005,7 @@ export class TelegramGateway {
             const res = await this.opts.bridge.newSession();
             if (res.ok) {
               const sid = this.opts.bridge.getSnapshot().sessionId;
-              if (sid) this.routeSessions.set(route.key, sid);
+              if (sid) this.setRouteSession(route.key, sid);
             }
             await this.answerCallbackSafe(cb.id, res.message);
             if (msgId) await this.api("editMessageReplyMarkup", { chat_id: rec.chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
@@ -3172,7 +3253,7 @@ export class TelegramGateway {
       if (res.ok && chatId !== null) {
         const resolvedSid = this.opts.bridge.getSnapshot().sessionId;
         if (resolvedSid) {
-          this.routeSessions.set(makeTelegramRoute(chatId, threadId).key, resolvedSid);
+          this.setRouteSession(makeTelegramRoute(chatId, threadId).key, resolvedSid);
         }
       }
       await this.answerCallbackSafe(cb.id, res.message);

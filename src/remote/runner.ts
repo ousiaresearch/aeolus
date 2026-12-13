@@ -291,8 +291,10 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   let scheduleTimer: ReturnType<typeof setInterval> | null = null;
 
   console.log(`✦ Starting first-party Antigravity Remote Hub in ${opts.cwd}…`);
+  const primaryChannel = wantTelegram ? "telegram" : "pwa";
   const bridge = new RemoteAcpBridge({
     cwd: opts.cwd,
+    channel: primaryChannel,
     extraAcpArgs: opts.extraAcpArgs,
     redactOutputs: cfg.redactRemoteOutputs,
     approvalTimeoutMs: cfg.telegramApprovalTimeoutMs,
@@ -422,6 +424,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       notifications: cfg.telegramNotifications,
       cleanupProgress: cfg.telegramCleanupProgress,
       streamingTransport: cfg.telegramStreamingTransport,
+      coldCacheAutoCompact: cfg.telegramColdCacheAutoCompact ?? false,
       bridge,
       streamDebounceMs: cfg.telegramStreamDebounceMs,
       redactOutputs: cfg.redactRemoteOutputs,

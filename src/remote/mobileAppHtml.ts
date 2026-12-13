@@ -694,14 +694,57 @@ export function buildMobileAppHtml(): string {
       reconnectMs = 1000;
       $("connDot").className = "dot ok";
     };
+    function ensureLiveAssistantMsg(messageId) {
+      if (!snap) return null;
+      snap.messages = snap.messages || [];
+      let last = snap.messages[snap.messages.length - 1];
+      if (!last || last.role !== "assistant" || (messageId && last.id !== messageId && !last.streaming)) {
+        last = {
+          id: messageId || ("asst-live-" + Date.now()),
+          role: "assistant",
+          content: "",
+          thought: "",
+          toolCalls: [],
+          modelBadge: snap.currentModelId || undefined,
+          timestamp: Date.now(),
+          streaming: true,
+        };
+        snap.messages.push(last);
+      }
+      return last;
+    }
+
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot" && msg.snapshot) renderSnapshot(msg.snapshot);
         else if (msg.type === "notice" && msg.message) showToast(msg.message);
-        else if (msg.type === "tool_call" && msg.toolCall && snap && snap.messages.length) {
-          const last = snap.messages[snap.messages.length - 1];
-          if (last && last.role === "assistant") {
+        else if (msg.type === "tool_call_delta" && msg.delta && snap) {
+          const last = ensureLiveAssistantMsg(msg.messageId);
+          if (last) {
+            const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+            last.toolCalls = last.toolCalls || [];
+            const d = msg.delta;
+            const idx = last.toolCalls.findIndex((t) => t.toolCallId === d.toolCallId);
+            if (idx >= 0) {
+              Object.assign(last.toolCalls[idx], d);
+            } else {
+              last.toolCalls.push(Object.assign({ title: "Tool Call", status: "in_progress" }, d));
+            }
+            const cur = idx >= 0 ? last.toolCalls[idx] : last.toolCalls[last.toolCalls.length - 1];
+            $("statusText").textContent = "Tool: " + ((cur && cur.title) || "tool");
+            const entry = msgNodes.get(last.id);
+            if (entry) {
+              patchMessageEntry(entry, last);
+              if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+            } else {
+              renderSnapshot(snap);
+            }
+          }
+        }
+        else if (msg.type === "tool_call" && msg.toolCall && snap) {
+          const last = ensureLiveAssistantMsg(msg.messageId);
+          if (last) {
             const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
             last.toolCalls = last.toolCalls || [];
             const idx = last.toolCalls.findIndex((t) => t.toolCallId === msg.toolCall.toolCallId);
@@ -717,9 +760,9 @@ export function buildMobileAppHtml(): string {
             }
           }
         }
-        else if ((msg.type === "delta" || msg.type === "thought") && snap && snap.messages.length) {
-          const last = snap.messages[snap.messages.length - 1];
-          if (last && last.role === "assistant") {
+        else if ((msg.type === "delta" || msg.type === "thought") && snap) {
+          const last = ensureLiveAssistantMsg(msg.messageId);
+          if (last) {
             const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
             if (msg.type === "delta") last.content = msg.fullText;
             else last.thought = (last.thought || "") + (msg.text || "");

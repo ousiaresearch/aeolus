@@ -1,4 +1,6 @@
 import type { AcpPermissionRequest } from "../acp/types.js";
+import { loadTuiConfig } from "./discovery.js";
+import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 
 export type ApprovalGuardianMode = "off" | "advisory" | "smart";
 
@@ -423,6 +425,8 @@ export async function evaluatePermissionGuardian(
     skipLlm?: boolean;
     denyRules?: readonly string[];
     supervisedDaemon?: boolean;
+    auxiliaryModel?: string;
+    quota?: FirstPartyQuotaSnapshot | null;
   },
 ): Promise<GuardianVerdict | null> {
   if (mode === "off") return null;
@@ -443,6 +447,11 @@ export async function evaluatePermissionGuardian(
 
   const prompt = buildGuardianPrompt(request, cwd);
   const timeoutMs = options?.timeoutMs ?? 6000;
+  const auxModel = resolveAuxiliaryModel({
+    explicit: options?.auxiliaryModel,
+    configuredModel: loadTuiConfig().auxiliaryModel,
+    quota: options?.quota,
+  });
 
   try {
     const proc = Bun.spawn(
@@ -451,7 +460,7 @@ export async function evaluatePermissionGuardian(
         "-p",
         prompt,
         "--model",
-        "Gemini 4 Hydrogen",
+        auxModel,
         "--effort",
         "none",
         "--json-schema",

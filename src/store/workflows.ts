@@ -2,7 +2,8 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpModelInfo } from "../acp/types.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { classifyModelPool } from "./quota.js";
+import { loadTuiConfig } from "./discovery.js";
+import { classifyModelPool, resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
 
 /**
@@ -59,11 +60,16 @@ export function selectCrossPoolReviewer(
   models: AcpModelInfo[],
   preferCrossPool: boolean,
 ): string {
-  if (!preferCrossPool) return currentModelId || "Gemini 4 Hydrogen";
+  if (!preferCrossPool) {
+    return (
+      currentModelId ||
+      resolveAuxiliaryModel({ configuredModel: loadTuiConfig().auxiliaryModel })
+    );
+  }
   const curPool = classifyModelPool(currentModelId);
   const opposite = models.find((m) => classifyModelPool(m.modelId) !== curPool);
   if (opposite) return opposite.name || opposite.modelId;
-  return curPool === "gemini" ? "Claude Sonnet 4.6" : "Gemini 4 Neon";
+  return curPool === "gemini" ? "Claude Sonnet 5.5" : "Gemini 4 Neon";
 }
 
 /**
@@ -148,7 +154,13 @@ export async function runColdBtwQuestion(
   question: string,
   contextSummary: string,
   run: CommandRunner = defaultCommandRunner,
+  opts?: { auxiliaryModel?: string; quota?: FirstPartyQuotaSnapshot | null },
 ): Promise<{ ok: boolean; answer: string }> {
+  const auxModel = resolveAuxiliaryModel({
+    explicit: opts?.auxiliaryModel,
+    configuredModel: loadTuiConfig().auxiliaryModel,
+    quota: opts?.quota,
+  });
   const prompt = [
     "Answer this ephemeral side-question concisely in 2-6 lines without invoking any tools.",
     contextSummary ? `Brief context:\n${redactSecrets(contextSummary).slice(0, 1200)}\n` : "",
@@ -161,7 +173,7 @@ export async function runColdBtwQuestion(
     "agy",
     "-p",
     "--model",
-    "Gemini 4 Hydrogen",
+    auxModel,
     "--effort",
     "low",
     prompt,

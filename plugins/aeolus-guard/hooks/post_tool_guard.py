@@ -201,20 +201,29 @@ def _extract_target_path(args: dict[str, Any]) -> Optional[str]:
     return None
 
 
+SKIP_AGENTS_DIR_NAMES = frozenset({".git", "node_modules"})
+
+
 def discover_subdir_agents_hints(
     file_path: str,
     cwd: str,
     seen_dirs: list[str],
-) -> list[Tuple[str, str]]:
-    """Walk ancestor directories between file_path.parent and cwd (exclusive) for AGENTS.md."""
+) -> Tuple[list[Tuple[str, str]], list[str]]:
+    """Walk ancestor directories between file_path.parent and cwd (exclusive) for AGENTS.md.
+
+    Enforces symlink containment within `cwd` and hard-blocks any subdir AGENTS.md that
+    contains Unicode TAG smuggling or prompt-injection patterns.
+    Returns `(safe_hints, blocked_warnings)`.
+    """
     try:
         target = Path(file_path).expanduser().resolve()
         root = Path(cwd).expanduser().resolve() if cwd else None
     except Exception:
-        return []
+        return [], []
 
     seen_set = set(seen_dirs)
     found: list[Tuple[str, str]] = []
+    blocked: list[str] = []
     cur = target.parent
     depth = 0
     while depth < 12:
@@ -223,25 +232,59 @@ def discover_subdir_agents_hints(
             break
         if root is not None:
             try:
-                cur.relative_to(root)
+                rel_parts = cur.relative_to(root).parts
             except ValueError:
                 break
+            if any(part in SKIP_AGENTS_DIR_NAMES for part in rel_parts):
+                cur = cur.parent
+                continue
+            # Skip bundled global rule file (already injected at session level)
+            if rel_parts == ("plugins", "aeolus-guard", "rules"):
+                cur = cur.parent
+                continue
         dir_str = str(cur)
         if dir_str not in seen_set:
             agents_file = cur / "AGENTS.md"
-            if agents_file.is_file():
-                try:
-                    snippet = agents_file.read_text(encoding="utf-8", errors="ignore").strip()
-                    if snippet:
-                        rel_dir = str(cur.relative_to(root)) if root is not None else dir_str
-                        found.append((dir_str, f"[{rel_dir}/AGENTS.md] {snippet[:600]}"))
+            if agents_file.exists():
+                rel_dir = str(cur.relative_to(root)) if root is not None else dir_str
+                # Symlink containment check: resolved target must remain inside workspace root
+                if root is not None:
+                    try:
+                        resolved_agents = agents_file.resolve()
+                        resolved_agents.relative_to(root)
+                    except (OSError, ValueError):
+                        blocked.append(
+                            f"[aeolus-guard] Blocked `{rel_dir}/AGENTS.md`: symlink escapes workspace root."
+                        )
                         seen_set.add(dir_str)
-                except OSError:
-                    pass
+                        if cur.parent == cur:
+                            break
+                        cur = cur.parent
+                        continue
+                if agents_file.is_file():
+                    try:
+                        snippet = agents_file.read_text(encoding="utf-8", errors="ignore").strip()
+                        if snippet:
+                            has_tag, _cleaned, tag_count = scan_unicode_tag_smuggling(snippet)
+                            inj_hits = scan_prompt_injection(snippet)
+                            if has_tag or inj_hits:
+                                reasons: list[str] = []
+                                if has_tag:
+                                    reasons.append(f"unicode-tag({tag_count})")
+                                reasons.extend(inj_hits)
+                                blocked.append(
+                                    f"[aeolus-guard] Blocked `{rel_dir}/AGENTS.md` due to prompt-injection signature(s): {', '.join(reasons)}."
+                                )
+                                seen_set.add(dir_str)
+                            else:
+                                found.append((dir_str, f"[{rel_dir}/AGENTS.md] {snippet[:600]}"))
+                                seen_set.add(dir_str)
+                    except OSError:
+                        pass
         if cur.parent == cur:
             break
         cur = cur.parent
-    return found
+    return found, blocked
 
 
 def run_fast_syntax_check(file_path: str, timeout_ms: int = 80) -> list[str]:
@@ -527,16 +570,22 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
             if clipped is not None:
                 overwrite_result, _archive_path = clipped
 
-    # 4. Progressive Subdirectory AGENTS.md Hints (once per dir)
+    # 4. Progressive Subdirectory AGENTS.md Hints (once per dir; injected directly on overwriteResult tail)
     target_path = _extract_target_path(args) if tool_name in FILE_TOOLS else None
     if cfg.get("subdirAgentsHintsEnabled", True) and target_path:
         seen_dirs = list(conv.get("seenAgentsDirs") or [])
-        hints = discover_subdir_agents_hints(target_path, cwd, seen_dirs)
-        for dir_str, hint_text in hints:
-            seen_dirs.append(dir_str)
-            advisories.append(f"[aeolus-guard] Subdir instructions discovered: {hint_text}")
+        hints, blocked_warnings = discover_subdir_agents_hints(target_path, cwd, seen_dirs)
+        for warning in blocked_warnings:
+            advisories.append(warning)
         if hints:
+            hint_lines: list[str] = []
+            for dir_str, hint_text in hints:
+                seen_dirs.append(dir_str)
+                hint_lines.append(f"[aeolus-guard] Subdir instructions discovered: {hint_text}")
             conv["seenAgentsDirs"] = seen_dirs[-64:]
+            base_out = overwrite_result if overwrite_result is not None else output_text
+            hint_block = "\n".join(hint_lines)
+            overwrite_result = f"{base_out}\n\n{hint_block}" if base_out else hint_block
 
     # 5. Optional 80ms Baseline-Diffed LSP / Syntax Error Check
     if cfg.get("lspCheckEnabled", False) and tool_name in EDIT_TOOLS and target_path and not error_str:

@@ -36,6 +36,7 @@ export interface UseAcpSessionOptions {
   resumeSessionId?: string;
   initialModel?: string;
   initialMode?: "default" | "accept-edits" | "auto" | "plan";
+  initialEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
   autoRemoteControl?: boolean;
   isOffline: boolean;
   acpRestartNonce: number;
@@ -73,6 +74,7 @@ export function useAcpSession({
   resumeSessionId,
   initialModel,
   initialMode,
+  initialEffort,
   autoRemoteControl,
   isOffline,
   acpRestartNonce,
@@ -220,7 +222,7 @@ export function useAcpSession({
           sess = await client.resumeSession(resumeSessionId, cwd);
         } else {
           dispatch({ type: "SET_ACTIVITY", activity: "connecting", note: "Opening session..." });
-          const identity = buildIdentitySystemPromptAppend();
+          const identity = buildIdentitySystemPromptAppend(undefined, { channel: "tui" });
           sess = await client.newSession(cwd, identity.append);
         }
         if (cancelled) return;
@@ -258,6 +260,27 @@ export function useAcpSession({
             if (!cancelled) dispatch({ type: "SET_MODE", modeId: desiredMode });
           } catch {
             // non-fatal
+          }
+        }
+
+        // Apply startup reasoning effort via ACP `thought_level` config option (or sync server default)
+        const desiredEffort = initialEffort || savedCfg.effort;
+        const serverThoughtOpt = sess.configOptions?.find((o) => o.id === "thought_level");
+        if (desiredEffort) {
+          try {
+            await client.setEffort(sess.sessionId, desiredEffort);
+          } catch {
+            // non-fatal on older ACP servers
+          }
+        } else if (
+          serverThoughtOpt?.currentValue &&
+          ["low", "medium", "high", "xhigh"].includes(serverThoughtOpt.currentValue)
+        ) {
+          if (!cancelled) {
+            dispatch({
+              type: "SET_EFFORT",
+              effort: serverThoughtOpt.currentValue as "low" | "medium" | "high" | "xhigh",
+            });
           }
         }
 
@@ -322,8 +345,15 @@ export function useAcpSession({
     }
     try {
       dispatch({ type: "SET_ACTIVITY", activity: "connecting", note: "Creating session..." });
-      const identity = buildIdentitySystemPromptAppend();
+      const identity = buildIdentitySystemPromptAppend(undefined, { channel: "tui" });
       const sess = await client.newSession(cwd, identity.append);
+      if (state.effort) {
+        try {
+          await client.setEffort(sess.sessionId, state.effort);
+        } catch {
+          // non-fatal
+        }
+      }
       dispatch({
         type: "SESSION_READY",
         sessionId: sess.sessionId,

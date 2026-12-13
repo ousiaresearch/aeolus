@@ -195,7 +195,7 @@ describe("Step 6 — P1 Autonomy, /tab Identity, Honest /rewind & ChatView Virtu
 
   test("/tab new injects identity systemPromptAppend into client.newSession", async () => {
     const calls: Array<{ cwd: string; append?: string }> = [];
-    const expectedAppend = buildIdentitySystemPromptAppend().append;
+    const expectedAppend = buildIdentitySystemPromptAppend(undefined, { channel: "tui" }).append;
 
     const { ctx, actions } = makeSlashCtx({
       clientRef: {

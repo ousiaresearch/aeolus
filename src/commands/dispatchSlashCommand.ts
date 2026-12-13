@@ -28,17 +28,20 @@ import {
 } from "../store/composerUtils.js";
 import {
   discoverLocalCustomizations,
+  loadTuiConfig,
   readGitBranchFast,
   saveTuiConfig,
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
 import {
   appendMemoryFact,
+  augmentCompactPromptWithAnchors,
   buildIdentitySystemPromptAppend,
   distillSessionFacts,
   readIdentityFileText,
   writeSessionHandoff,
 } from "../store/memory.js";
+import { resolveAuxiliaryModel } from "../store/quota.js";
 import {
   addSchedule,
   createWorkspaceTabSnapshot,
@@ -280,7 +283,15 @@ export async function dispatchSlashCommand(
       sessionTitle: state.sessionTitle,
       gitBranch: state.gitBranch,
       modelId: state.currentModelId,
-      messages: state.messages.map((m) => ({ role: m.role, content: m.content })),
+      messages: state.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        toolCalls: (m.toolCalls ?? []).map((tc) => ({
+          title: tc.title,
+          outputText: tc.outputText,
+          diffPath: tc.diffPath,
+        })),
+      })),
       planItems: state.plan.map((pl) => ({ content: pl.content, status: pl.status })),
       note: arg || undefined,
     });
@@ -292,9 +303,22 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/distill") {
-    showToast("Distilling durable facts via Gemini 4 Hydrogen…", "info");
+    const auxModel = resolveAuxiliaryModel({
+      configuredModel: loadTuiConfig().auxiliaryModel,
+      quota: state.quota,
+    });
+    showToast(`Distilling durable facts via ${auxModel}…`, "info");
     void distillSessionFacts(
-      state.messages.map((m) => ({ role: m.role, content: m.content })),
+      state.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        toolCalls: (m.toolCalls ?? []).map((tc) => ({
+          title: tc.title,
+          outputText: tc.outputText,
+          diffPath: tc.diffPath,
+        })),
+      })),
+      { quota: state.quota },
     ).then((res) => {
       showToast(res.message, res.ok ? "success" : "warning");
       if (res.ok && res.facts.length > 0) {
@@ -305,6 +329,22 @@ export async function dispatchSlashCommand(
       }
     });
     return { handled: true };
+  }
+  if (lower === "/compact" || lower === "/compress") {
+    const baseCmd = arg ? `/compact ${arg}` : "/compact";
+    const augmented = augmentCompactPromptWithAnchors(
+      baseCmd,
+      state.messages.map((m) => ({
+        role: m.role,
+        content: m.content,
+        toolCalls: (m.toolCalls ?? []).map((tc) => ({
+          title: tc.title,
+          outputText: tc.outputText,
+          diffPath: tc.diffPath,
+        })),
+      })),
+    );
+    return { handled: false, forwardPrompt: augmented };
   }
   if (lower === "/btw") {
     if (!arg) {
@@ -1007,7 +1047,7 @@ export async function dispatchSlashCommand(
       let newSid: string | null = null;
       if (clientRef.current) {
         try {
-          const identity = buildIdentitySystemPromptAppend();
+          const identity = buildIdentitySystemPromptAppend(undefined, { channel: "tui" });
           const res = await clientRef.current.newSession(targetCwd, identity.append);
           newSid = res.sessionId;
         } catch {

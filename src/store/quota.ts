@@ -289,3 +289,35 @@ export function formatBucketSummary(bucket?: QuotaBucket, nowMs = Date.now()): s
   const cd = bucket.resetTime ? ` (resets ${fmtCountdown(bucket.resetTime, nowMs)})` : "";
   return `${bucket.remainingPct}%${cd}`;
 }
+
+export const DEFAULT_AUXILIARY_MODEL = "Gemini 4 Hydrogen";
+export const FALLBACK_THIRD_PARTY_AUXILIARY_MODEL = "Claude Sonnet 5.5";
+
+/**
+ * Resolves the auxiliary first-party model used by background helpers (guardian, /distill,
+ * /refine, /btw fallback, and scheduled cron jobs).
+ *
+ * Precedence:
+ * 1. Explicit per-call override (`opts.explicit`)
+ * 2. Persisted `config.json` `auxiliaryModel` (when non-empty and not `"auto"`)
+ * 3. Pool-aware default: falls back to `Claude Sonnet 5.5` when Gemini 5h quota is critically
+ *    low (<= 10%) and Claude/GPT 5h has healthy headroom (>= 25%); otherwise `Gemini 4 Hydrogen`.
+ */
+export function resolveAuxiliaryModel(opts?: {
+  explicit?: string;
+  configuredModel?: string;
+  quota?: FirstPartyQuotaSnapshot | null;
+}): string {
+  const explicit = opts?.explicit?.trim();
+  if (explicit && explicit.toLowerCase() !== "auto") return explicit;
+
+  const configured = opts?.configuredModel?.trim();
+  if (configured && configured.toLowerCase() !== "auto") return configured;
+
+  const g5 = opts?.quota?.gemini?.fiveHour?.remainingPct;
+  const c5 = opts?.quota?.thirdParty?.fiveHour?.remainingPct;
+  if (typeof g5 === "number" && g5 <= 10 && (typeof c5 !== "number" || c5 >= 25)) {
+    return FALLBACK_THIRD_PARTY_AUXILIARY_MODEL;
+  }
+  return DEFAULT_AUXILIARY_MODEL;
+}

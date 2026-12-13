@@ -7,7 +7,8 @@ import type { ChatMessage } from "./appStore.js";
 import { ESTOP_PATH, isEstopActive, readEstopReason } from "../remote/remoteConfig.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
-import { AEOLUS_DIR } from "./discovery.js";
+import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
+import { resolveAuxiliaryModel } from "./quota.js";
 import { redactSecrets } from "./redact.js";
 
 export const SCHEDULES_FILE_PATH = join(AEOLUS_DIR, "schedules.json");
@@ -239,7 +240,7 @@ export function addSchedule(
     cron: opts.cron.trim(),
     prompt: opts.prompt.trim(),
     cwd: resolve(opts.cwd),
-    model: opts.model?.trim() || "Gemini 4 Hydrogen",
+    model: opts.model?.trim() || resolveAuxiliaryModel({ configuredModel: loadTuiConfig().auxiliaryModel }),
     effort: opts.effort ?? "low",
     enabled: true,
     createdAt: new Date().toISOString(),

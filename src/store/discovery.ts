@@ -30,6 +30,8 @@ export interface AgyTuiConfig {
   effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
   defaultMode?: "default" | "accept-edits" | "auto" | "plan";
   defaultModel?: string;
+  /** Configurable fast auxiliary model for guardian, /distill, /refine, /btw fallback & cron (default: pool-aware "Gemini 4 Hydrogen"). */
+  auxiliaryModel?: string;
   pivotPreference?: "auto" | "gemini" | "claude";
   importSources?: Array<"hermes" | "claude" | "codex">;
   setupCompletedAt?: string;
