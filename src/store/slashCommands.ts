@@ -147,6 +147,18 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     source: "cockpit",
   },
   {
+    cmd: "/remote",
+    desc: "Open Mobile & Remote Control Hub (Telegram Gateway, iPhone PWA & native agy remote-control)",
+    source: "cockpit",
+  },
+  {
+    cmd: "/pause",
+    usage: "[on|off]",
+    desc: "Toggle global ESTOP across TUI, Telegram & Mobile PWA (halts prompts & tool approvals)",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
     cmd: "/help",
     desc: "Open the Command Palette (Ctrl+K)",
     source: "cockpit",

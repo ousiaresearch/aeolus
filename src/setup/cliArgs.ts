@@ -17,7 +17,7 @@ export type SetupSectionId = (typeof SETUP_SECTIONS)[number];
 export type SetupMode = "first-run" | "express" | "full" | "quick" | "reconfigure" | "minimal";
 
 export interface ParsedCliArgs {
-  command: "run" | "setup" | "help";
+  command: "run" | "setup" | "remote" | "gateway" | "help";
   cwd: string;
   theme?: string;
   preset?: "braille" | "d30";
@@ -29,6 +29,15 @@ export interface ParsedCliArgs {
     reset: boolean;
     nonInteractive: boolean;
   };
+  remote: {
+    port?: number;
+    host?: string;
+    withTelegram: boolean;
+    withWeb: boolean;
+    noQr: boolean;
+    setToken?: string;
+    allowUsers: string[];
+  };
 }
 
 export function isSetupSectionId(value: string): value is SetupSectionId {
@@ -36,7 +45,7 @@ export function isSetupSectionId(value: string): value is SetupSectionId {
 }
 
 export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCliArgs {
-  let command: "run" | "setup" | "help" = "run";
+  let command: ParsedCliArgs["command"] = "run";
   let cwd = baseCwd;
   let theme: string | undefined;
   let preset: "braille" | "d30" | undefined;
@@ -45,6 +54,12 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
   const setup: ParsedCliArgs["setup"] = {
     reset: false,
     nonInteractive: false,
+  };
+  const remote: ParsedCliArgs["remote"] = {
+    withTelegram: false,
+    withWeb: false,
+    noQr: false,
+    allowUsers: [],
   };
 
   let startIdx = 0;
@@ -55,13 +70,21 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       setup.section = argv[1].toLowerCase() as SetupSectionId;
       startIdx = 2;
     }
+  } else if (argv[0] === "remote") {
+    command = "remote";
+    remote.withWeb = true;
+    startIdx = 1;
+  } else if (argv[0] === "gateway" || argv[0] === "telegram") {
+    command = "gateway";
+    remote.withTelegram = true;
+    startIdx = 1;
   }
 
   for (let i = startIdx; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       command = "help";
-      return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup };
+      return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup, remote };
     } else if (a === "--cwd" && argv[i + 1]) {
       cwd = resolve(argv[++i]);
     } else if (a === "--theme" && argv[i + 1]) {
@@ -89,10 +112,30 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       else if (!a.startsWith("-") && !setup.section && isSetupSectionId(a.toLowerCase())) {
         setup.section = a.toLowerCase() as SetupSectionId;
       }
+    } else if (command === "remote" || command === "gateway") {
+      if ((a === "--port" || a === "-p") && argv[i + 1]) {
+        const parsed = Number.parseInt(argv[++i], 10);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) remote.port = parsed;
+      } else if (a === "--host" && argv[i + 1]) {
+        remote.host = argv[++i];
+      } else if (a === "--telegram") {
+        remote.withTelegram = true;
+      } else if (a === "--web") {
+        remote.withWeb = true;
+      } else if (a === "--no-qr") {
+        remote.noQr = true;
+      } else if (a === "--set-token" && argv[i + 1]) {
+        remote.setToken = argv[++i];
+      } else if (a === "--allow-user" && argv[i + 1]) {
+        for (const id of argv[++i].split(",")) {
+          const t = id.trim();
+          if (t) remote.allowUsers.push(t);
+        }
+      }
     }
   }
 
-  return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup };
+  return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup, remote };
 }
 
 export function isNonInteractiveSetup(

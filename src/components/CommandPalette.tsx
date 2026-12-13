@@ -53,6 +53,7 @@ export function CommandPalette({
       { id: "overlay:models", category: "Quick", label: "◈ Quick Model Picker", description: "Switch model across Gemini & Claude/GPT pools (Ctrl+O)" },
       { id: "overlay:sessions", category: "Quick", label: "☰ Quick Session Switcher", description: "Jump, fork, or start a new session (Ctrl+X)" },
       { id: "overlay:setup", category: "Quick", label: "✦ Interactive Setup Wizard (/setup)", description: "Calibrate auth, agy-token-guard, theme, effort, identity & MCP" },
+      { id: "overlay:remote", category: "Quick", label: "⇄ Mobile & Remote Control Hub (/remote)", description: "Manage Telegram Gateway, iPhone Web PWA, native agy remote-control & ESTOP" },
       { id: "cmd:pivot", category: "Quota", label: "⇄ Smart Quota /pivot", description: "Pivot across Gemini & Claude/GPT first-party pools" },
       { id: "cmd:compact", category: "Quota", label: "◔ Compact Context (/compact)", description: "Summarize conversation history to reclaim tokens" },
       { id: "cmd:copy", category: "Clipboard", label: "⎘ Copy Last Response (/copy)", description: "Copy last assistant reply via native pbcopy + OSC 52 (secret-redacted)" },

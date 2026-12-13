@@ -1,0 +1,574 @@
+import { AgyAcpClient, type AcpClientOptions } from "../acp/client.js";
+import type {
+  AcpInitializeResult,
+  AcpModeInfo,
+  AcpModelInfo,
+  AcpNewSessionResult,
+  AcpPermissionRequest,
+  AcpPromptResult,
+  AcpSessionSummary,
+  AcpToolCall,
+  AgentActivityState,
+} from "../acp/types.js";
+import { fetchFirstPartyQuota, suggestPivotModel, type FirstPartyQuotaSnapshot } from "../store/quota.js";
+import { redactSecrets } from "../store/redact.js";
+import { buildUnifiedDiff } from "../utils/format.js";
+import { ESTOP_PATH, isEstopActive, setEstopState } from "./remoteConfig.js";
+
+export interface BridgeMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  thought?: string;
+  toolCalls: AcpToolCall[];
+  modelBadge?: string;
+  timestamp: number;
+  streaming?: boolean;
+}
+
+export interface PendingApproval {
+  approvalId: string;
+  rpcId: number | string;
+  title: string;
+  kind?: string;
+  rawInput?: unknown;
+  options: Array<{ optionId: string; name: string; kind: string }>;
+  createdAt: number;
+}
+
+export interface BridgeSnapshot {
+  cwd: string;
+  agentInfo: string;
+  sessionId: string | null;
+  sessionTitle: string;
+  activity: AgentActivityState;
+  statusNote: string;
+  paused: boolean;
+  models: AcpModelInfo[];
+  currentModelId: string;
+  modes: AcpModeInfo[];
+  currentModeId: string;
+  sessions: AcpSessionSummary[];
+  messages: BridgeMessage[];
+  pendingApproval: PendingApproval | null;
+  quota: FirstPartyQuotaSnapshot | null;
+}
+
+export type BridgeEvent =
+  | { type: "snapshot"; snapshot: BridgeSnapshot }
+  | { type: "delta"; text: string; fullText: string }
+  | { type: "thought"; text: string }
+  | { type: "tool_call"; toolCall: AcpToolCall }
+  | { type: "permission_request"; approval: PendingApproval }
+  | { type: "permission_resolved"; approvalId: string; optionId: string | null; reason?: string }
+  | { type: "turn_done"; assistantText: string; stopReason?: string }
+  | { type: "notice"; message: string; level: "info" | "success" | "warning" | "error" };
+
+export interface AcpClientLike {
+  start(): Promise<AcpInitializeResult>;
+  newSession(cwd: string, systemPromptAppend?: string): Promise<AcpNewSessionResult>;
+  listSessions(): Promise<AcpSessionSummary[]>;
+  resumeSession(sessionId: string, cwd: string): Promise<AcpNewSessionResult>;
+  setMode(sessionId: string, modeId: string): Promise<void>;
+  setModel(sessionId: string, modelId: string): Promise<void>;
+  prompt(sessionId: string, text: string): Promise<AcpPromptResult>;
+  cancel(sessionId: string): void;
+  respondPermission(rpcId: number | string, optionId: string | null): void;
+  close(): void;
+}
+
+export interface RemoteAcpBridgeOptions {
+  cwd: string;
+  extraAcpArgs?: string[];
+  redactOutputs?: boolean;
+  approvalTimeoutMs?: number;
+  estopPath?: string;
+  systemPromptAppend?: string;
+  createClient?: (opts: AcpClientOptions) => AcpClientLike;
+  fetchQuota?: () => Promise<FirstPartyQuotaSnapshot>;
+}
+
+function extractText(content: unknown): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) return content.map(extractText).join("");
+  if (typeof content === "object") {
+    const obj = content as Record<string, unknown>;
+    if (typeof obj.text === "string") return obj.text;
+    if (obj.content) return extractText(obj.content);
+  }
+  return "";
+}
+
+function extractDiff(content: unknown): string | undefined {
+  if (!Array.isArray(content)) return undefined;
+  const parts: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (obj.type === "diff" && typeof obj.path === "string") {
+      const oldText = typeof obj.oldText === "string" ? obj.oldText : "";
+      const newText = typeof obj.newText === "string" ? obj.newText : "";
+      const diff = buildUnifiedDiff(oldText, newText, obj.path);
+      if (diff) parts.push(diff);
+    }
+  }
+  return parts.length > 0 ? parts.join("\n") : undefined;
+}
+
+/**
+ * Shared first-party `agy acp` session hub used by BOTH the Mobile Web Companion PWA
+ * and the Telegram Bot Gateway. Supports multi-client broadcast, ESTOP pausing,
+ * secret redaction, and timed tool-approval resolution with duplicate-click protection.
+ */
+export class RemoteAcpBridge {
+  private client: AcpClientLike | null = null;
+  private listeners = new Set<(event: BridgeEvent) => void>();
+  private approvalSeq = 0;
+  private approvalTimer: ReturnType<typeof setTimeout> | null = null;
+  private opts: Required<
+    Pick<RemoteAcpBridgeOptions, "cwd" | "redactOutputs" | "approvalTimeoutMs" | "estopPath">
+  > &
+    RemoteAcpBridgeOptions;
+
+  private state: BridgeSnapshot;
+
+  constructor(opts: RemoteAcpBridgeOptions) {
+    this.opts = {
+      redactOutputs: true,
+      approvalTimeoutMs: 300_000,
+      estopPath: ESTOP_PATH,
+      ...opts,
+    };
+    this.state = {
+      cwd: opts.cwd,
+      agentInfo: "Antigravity ACP",
+      sessionId: null,
+      sessionTitle: "Remote Session",
+      activity: "connecting",
+      statusNote: "Connecting to agy acp…",
+      paused: isEstopActive(this.opts.estopPath),
+      models: [],
+      currentModelId: "",
+      modes: [],
+      currentModeId: "default",
+      sessions: [],
+      messages: [],
+      pendingApproval: null,
+      quota: null,
+    };
+  }
+
+  subscribe(listener: (event: BridgeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(event: BridgeEvent): void {
+    for (const fn of this.listeners) {
+      try {
+        fn(event);
+      } catch {
+        // isolate listener exceptions
+      }
+    }
+  }
+
+  private scrub(text: string): string {
+    return this.opts.redactOutputs ? redactSecrets(text) : text;
+  }
+
+  getSnapshot(): BridgeSnapshot {
+    return {
+      ...this.state,
+      paused: isEstopActive(this.opts.estopPath),
+      messages: this.state.messages.map((m) => ({
+        ...m,
+        toolCalls: m.toolCalls.map((tc) => ({ ...tc })),
+      })),
+    };
+  }
+
+  private broadcastSnapshot(): void {
+    this.emit({ type: "snapshot", snapshot: this.getSnapshot() });
+  }
+
+  async start(): Promise<void> {
+    const factory = this.opts.createClient ?? ((cOpts: AcpClientOptions) => new AgyAcpClient(cOpts));
+    const client = factory({
+      cwd: this.opts.cwd,
+      extraArgs: this.opts.extraAcpArgs,
+      onSessionUpdate: (_sid, update) => this.handleSessionUpdate(update),
+      onPermissionRequest: (req) => this.handlePermissionRequest(req),
+      onExit: (code) => {
+        this.state.activity = "error";
+        this.state.statusNote = `agy acp exited (${code ?? "?"})`;
+        this.broadcastSnapshot();
+      },
+    });
+    this.client = client;
+
+    const init = await client.start();
+    this.state.agentInfo = init.agentInfo
+      ? `${init.agentInfo.name || "Antigravity ACP"} ${init.agentInfo.version || ""}`.trim()
+      : "Antigravity ACP";
+
+    const sess = await client.newSession(this.opts.cwd, this.opts.systemPromptAppend);
+    this.applySessionResult(sess);
+
+    await Promise.allSettled([this.refreshSessions(), this.refreshQuota()]);
+    this.broadcastSnapshot();
+  }
+
+  private applySessionResult(sess: AcpNewSessionResult): void {
+    this.state.sessionId = sess.sessionId;
+    this.state.activity = "idle";
+    this.state.statusNote = "Ready";
+    if (sess.models?.availableModels) this.state.models = sess.models.availableModels;
+    if (sess.models?.currentModelId) this.state.currentModelId = sess.models.currentModelId;
+    if (sess.modes?.availableModes) this.state.modes = sess.modes.availableModes;
+    if (sess.modes?.currentModeId) this.state.currentModeId = sess.modes.currentModeId;
+  }
+
+  private ensureStreamingAssistant(): BridgeMessage {
+    const last = this.state.messages[this.state.messages.length - 1];
+    if (last && last.role === "assistant" && last.streaming) {
+      return last;
+    }
+    const msg: BridgeMessage = {
+      id: `asst-${Date.now()}-${this.state.messages.length}`,
+      role: "assistant",
+      content: "",
+      thought: "",
+      toolCalls: [],
+      modelBadge: this.state.currentModelId || undefined,
+      timestamp: Date.now(),
+      streaming: true,
+    };
+    this.state.messages.push(msg);
+    return msg;
+  }
+
+  private handleSessionUpdate(update: Record<string, unknown>): void {
+    const kind = String(update.sessionUpdate ?? "");
+    if (kind === "agent_thought_chunk") {
+      const chunk = this.scrub(extractText(update.content));
+      if (!chunk) return;
+      const msg = this.ensureStreamingAssistant();
+      msg.thought = (msg.thought ?? "") + chunk;
+      this.state.activity = "thinking";
+      this.state.statusNote = "Thinking…";
+      this.emit({ type: "thought", text: chunk });
+      return;
+    }
+
+    if (kind === "agent_message_chunk") {
+      const chunk = this.scrub(extractText(update.content));
+      if (!chunk) return;
+      const msg = this.ensureStreamingAssistant();
+      msg.content += chunk;
+      this.state.activity = "working";
+      this.state.statusNote = "Responding…";
+      this.emit({ type: "delta", text: chunk, fullText: msg.content });
+      return;
+    }
+
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const msg = this.ensureStreamingAssistant();
+      const toolCallId = String(update.toolCallId ?? `tc-${Date.now()}`);
+      const existing = msg.toolCalls.find((tc) => tc.toolCallId === toolCallId);
+      const rawOut = extractText(update.content);
+      const diffText = extractDiff(update.content);
+      const nextCall: AcpToolCall = {
+        toolCallId,
+        title: String(update.title ?? existing?.title ?? "Tool Call"),
+        kind: update.kind ? String(update.kind) : existing?.kind,
+        status: (update.status as AcpToolCall["status"]) ?? existing?.status ?? "in_progress",
+        rawInput: update.rawInput ?? existing?.rawInput,
+        outputText: rawOut ? this.scrub(rawOut) : existing?.outputText,
+        diffText: diffText ? this.scrub(diffText) : existing?.diffText,
+        startedAt: existing?.startedAt ?? Date.now(),
+        completedAt:
+          update.status === "completed" || update.status === "failed"
+            ? Date.now()
+            : existing?.completedAt,
+      };
+      if (existing) {
+        Object.assign(existing, nextCall);
+      } else {
+        msg.toolCalls.push(nextCall);
+      }
+      this.state.activity = "tool_use";
+      this.state.statusNote = nextCall.title;
+      this.emit({ type: "tool_call", toolCall: nextCall });
+      this.broadcastSnapshot();
+      return;
+    }
+
+    if (kind === "session_info_update" && typeof update.title === "string") {
+      this.state.sessionTitle = update.title;
+      this.broadcastSnapshot();
+      return;
+    }
+
+    if (kind === "current_mode_update" && typeof update.currentModeId === "string") {
+      this.state.currentModeId = update.currentModeId;
+      this.broadcastSnapshot();
+    }
+  }
+
+  private handlePermissionRequest(req: AcpPermissionRequest): void {
+    // ESTOP active -> immediately deny/cancel automated tool approval!
+    if (isEstopActive(this.opts.estopPath)) {
+      this.client?.respondPermission(req.rpcId, null);
+      this.emit({
+        type: "notice",
+        level: "warning",
+        message: `Blocked tool permission '${req.toolCall.title ?? "tool"}' while ESTOP /pause is active`,
+      });
+      return;
+    }
+
+    this.clearApprovalTimer();
+    const approvalId = `ap-${++this.approvalSeq}`;
+    const approval: PendingApproval = {
+      approvalId,
+      rpcId: req.rpcId,
+      title: this.scrub(req.toolCall.title ?? "Tool Permission"),
+      kind: req.toolCall.kind,
+      rawInput: req.toolCall.rawInput,
+      options: req.options.map((o) => ({
+        optionId: o.optionId,
+        name: o.name,
+        kind: o.kind ?? "allow_once",
+      })),
+      createdAt: Date.now(),
+    };
+    this.state.pendingApproval = approval;
+    this.state.activity = "approving";
+    this.state.statusNote = `Awaiting approval: ${approval.title}`;
+
+    this.approvalTimer = setTimeout(() => {
+      if (this.state.pendingApproval?.approvalId === approvalId) {
+        this.respondPermission(approvalId, null, "Approval timed out — auto-denied");
+      }
+    }, this.opts.approvalTimeoutMs);
+
+    this.emit({ type: "permission_request", approval });
+    this.broadcastSnapshot();
+  }
+
+  private clearApprovalTimer(): void {
+    if (this.approvalTimer) {
+      clearTimeout(this.approvalTimer);
+      this.approvalTimer = null;
+    }
+  }
+
+  respondPermission(
+    approvalId: string,
+    optionId: string | null,
+    reason?: string,
+  ): { ok: boolean; message: string } {
+    const pending = this.state.pendingApproval;
+    if (!pending) {
+      return { ok: false, message: "No pending permission request (already resolved)" };
+    }
+    if (pending.approvalId !== approvalId) {
+      return { ok: false, message: `Stale approval '${approvalId}' (active is '${pending.approvalId}')` };
+    }
+
+    this.clearApprovalTimer();
+    this.client?.respondPermission(pending.rpcId, optionId);
+    this.state.pendingApproval = null;
+    this.state.activity = "working";
+    this.state.statusNote = optionId ? "Permission approved" : "Permission denied";
+
+    this.emit({ type: "permission_resolved", approvalId, optionId, reason });
+    this.broadcastSnapshot();
+    return {
+      ok: true,
+      message: reason ?? (optionId ? `Approved (${optionId})` : "Denied"),
+    };
+  }
+
+  async sendPrompt(rawText: string): Promise<{ ok: boolean; assistantText: string; error?: string }> {
+    const text = rawText.trim();
+    if (!text) return { ok: false, assistantText: "", error: "Empty prompt" };
+    if (isEstopActive(this.opts.estopPath)) {
+      return {
+        ok: false,
+        assistantText: "",
+        error: "ESTOP /pause is active — run /resume-pause (or unpause) before sending prompts",
+      };
+    }
+    if (!this.client || !this.state.sessionId) {
+      return { ok: false, assistantText: "", error: "ACP session not ready" };
+    }
+    if (
+      this.state.activity === "thinking" ||
+      this.state.activity === "working" ||
+      this.state.activity === "tool_use"
+    ) {
+      return { ok: false, assistantText: "", error: "Agent is already busy — send /stop to cancel" };
+    }
+
+    this.state.messages.push({
+      id: `usr-${Date.now()}-${this.state.messages.length}`,
+      role: "user",
+      content: text,
+      toolCalls: [],
+      timestamp: Date.now(),
+    });
+    this.state.activity = "thinking";
+    this.state.statusNote = "Thinking…";
+    this.broadcastSnapshot();
+
+    try {
+      const res = await this.client.prompt(this.state.sessionId, text);
+      const last = this.state.messages[this.state.messages.length - 1];
+      let assistantText = "";
+      if (last && last.role === "assistant") {
+        last.streaming = false;
+        assistantText = last.content;
+      }
+      this.state.activity = "idle";
+      this.state.statusNote = res.stopReason === "cancelled" ? "Cancelled" : "Ready";
+      this.emit({ type: "turn_done", assistantText, stopReason: res.stopReason });
+      this.broadcastSnapshot();
+      void this.refreshQuota();
+      return { ok: true, assistantText };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const last = this.state.messages[this.state.messages.length - 1];
+      if (last && last.role === "assistant") last.streaming = false;
+      this.state.activity = "error";
+      this.state.statusNote = msg;
+      this.emit({ type: "notice", level: "error", message: msg });
+      this.broadcastSnapshot();
+      return { ok: false, assistantText: "", error: msg };
+    }
+  }
+
+  cancelTurn(): void {
+    if (this.state.pendingApproval) {
+      this.respondPermission(this.state.pendingApproval.approvalId, null, "Cancelled by user");
+    }
+    if (this.client && this.state.sessionId) {
+      this.client.cancel(this.state.sessionId);
+    }
+    this.state.activity = "idle";
+    this.state.statusNote = "Cancelled";
+    this.broadcastSnapshot();
+  }
+
+  async setModel(modelIdOrQuery: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.client || !this.state.sessionId) return { ok: false, message: "Session not ready" };
+    const q = modelIdOrQuery.trim().toLowerCase();
+    const match =
+      this.state.models.find(
+        (m) => m.modelId.toLowerCase() === q || m.name.toLowerCase() === q,
+      ) ??
+      this.state.models.find(
+        (m) => m.modelId.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
+      );
+    const targetId = match?.modelId ?? modelIdOrQuery.trim();
+    await this.client.setModel(this.state.sessionId, targetId);
+    this.state.currentModelId = targetId;
+    this.broadcastSnapshot();
+    return { ok: true, message: `Switched model to ${match?.name ?? targetId}` };
+  }
+
+  async setMode(modeId: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.client || !this.state.sessionId) return { ok: false, message: "Session not ready" };
+    await this.client.setMode(this.state.sessionId, modeId);
+    this.state.currentModeId = modeId;
+    this.broadcastSnapshot();
+    return { ok: true, message: `Execution mode set to ${modeId}` };
+  }
+
+  async pivotModel(hint?: string): Promise<{ ok: boolean; message: string }> {
+    await this.refreshQuota();
+    const suggestion = suggestPivotModel(
+      this.state.quota,
+      this.state.currentModelId,
+      this.state.models,
+      hint,
+    );
+    if (!suggestion) return { ok: false, message: "No alternate model available to pivot" };
+    const res = await this.setModel(suggestion.targetModel.modelId);
+    return { ok: res.ok, message: `${res.message} (${suggestion.reason})` };
+  }
+
+  async newSession(): Promise<{ ok: boolean; message: string }> {
+    if (!this.client) return { ok: false, message: "Client not connected" };
+    const sess = await this.client.newSession(this.opts.cwd, this.opts.systemPromptAppend);
+    this.state.messages = [];
+    this.state.sessionTitle = "Remote Session";
+    this.applySessionResult(sess);
+    await this.refreshSessions();
+    this.broadcastSnapshot();
+    return { ok: true, message: `Started fresh session ${sess.sessionId.slice(0, 8)}` };
+  }
+
+  async resumeSession(sessionId: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.client) return { ok: false, message: "Client not connected" };
+    const match =
+      this.state.sessions.find((s) => s.sessionId === sessionId) ??
+      this.state.sessions.find((s) => s.sessionId.startsWith(sessionId));
+    const targetId = match?.sessionId ?? sessionId;
+    const sess = await this.client.resumeSession(targetId, match?.cwd ?? this.opts.cwd);
+    this.state.messages = [];
+    this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;
+    this.applySessionResult(sess);
+    this.broadcastSnapshot();
+    return { ok: true, message: `Resumed session ${targetId.slice(0, 8)}` };
+  }
+
+  async refreshSessions(): Promise<AcpSessionSummary[]> {
+    if (!this.client) return [];
+    try {
+      this.state.sessions = await this.client.listSessions();
+      return this.state.sessions;
+    } catch {
+      return this.state.sessions;
+    }
+  }
+
+  async refreshQuota(): Promise<FirstPartyQuotaSnapshot | null> {
+    try {
+      const fetcher = this.opts.fetchQuota ?? fetchFirstPartyQuota;
+      this.state.quota = await fetcher();
+      return this.state.quota;
+    } catch {
+      return this.state.quota;
+    }
+  }
+
+  setPaused(paused: boolean, reason = "Paused remotely"): boolean {
+    setEstopState(paused, reason, this.opts.estopPath);
+    this.state.paused = paused;
+    if (paused && this.state.pendingApproval) {
+      this.respondPermission(
+        this.state.pendingApproval.approvalId,
+        null,
+        "Denied due to ESTOP /pause",
+      );
+    }
+    this.emit({
+      type: "notice",
+      level: paused ? "warning" : "success",
+      message: paused ? `ESTOP ACTIVE: ${reason}` : "ESTOP cleared — agent resumed",
+    });
+    this.broadcastSnapshot();
+    return paused;
+  }
+
+  close(): void {
+    this.clearApprovalTimer();
+    this.client?.close();
+    this.client = null;
+  }
+}

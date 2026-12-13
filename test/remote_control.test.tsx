@@ -1,0 +1,591 @@
+import { testRender } from "@opentui/react/test-utils";
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AcpClientOptions } from "../src/acp/client.js";
+import type { AcpNewSessionResult, AcpPromptResult } from "../src/acp/types.js";
+import { RemoteControlModal } from "../src/components/RemoteControlModal.js";
+import { isModalLayer, resolveActiveFocusLayer } from "../src/keys/focusLayers.js";
+import { RemoteAcpBridge, type AcpClientLike } from "../src/remote/acpBridge.js";
+import {
+  parseNativeRemoteControlStatus,
+  startNativeRemoteControl,
+  stopNativeRemoteControl,
+} from "../src/remote/nativeRc.js";
+import { generateQrMatrix, renderQrHalfBlocks } from "../src/remote/qr.js";
+import {
+  constantTimeTokenEqual,
+  ensureWebBearerToken,
+  isEstopActive,
+  loadTelegramBotToken,
+  resolveTelegramAllowedUsers,
+  saveRemoteConfig,
+  saveTelegramBotToken,
+  setEstopState,
+} from "../src/remote/remoteConfig.js";
+import {
+  chunkTelegramMessage,
+  isAuthorizedTelegramUser,
+  markdownToTelegramHtml,
+  TelegramGateway,
+  type TelegramApiResponse,
+} from "../src/remote/telegram.js";
+import { createMobileWebFetchHandler, startMobileWebServer } from "../src/remote/webServer.js";
+import { parseCliArgs } from "../src/setup/cliArgs.js";
+import { parseAgyUsageJson } from "../src/store/quota.js";
+import { buildSlashCommandCatalog } from "../src/store/slashCommands.js";
+import { resolveTheme } from "../src/themes/builtins.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "agy-remote-test-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+interface MockAcpController {
+  opts: AcpClientOptions;
+  lastPermissionResponse: { rpcId: number | string; optionId: string | null } | null;
+  switchedModel: string | null;
+  client: AcpClientLike;
+}
+
+function createMockAcpController(
+  onPrompt?: (
+    text: string,
+    opts: AcpClientOptions,
+  ) => Promise<AcpPromptResult>,
+): MockAcpController {
+  const ctrl: MockAcpController = {
+    opts: { cwd: "/tmp" },
+    lastPermissionResponse: null,
+    switchedModel: null,
+    client: null as unknown as AcpClientLike,
+  };
+
+  ctrl.client = {
+    async start() {
+      return {
+        protocolVersion: 1,
+        agentInfo: { name: "Antigravity ACP", version: "2.0.1" },
+      };
+    },
+    async newSession(): Promise<AcpNewSessionResult> {
+      return {
+        sessionId: "sess-remote-001",
+        models: {
+          currentModelId: "gemini-4-neon",
+          availableModels: [
+            { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+            { modelId: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+          ],
+        },
+        modes: {
+          currentModeId: "default",
+          availableModes: [
+            { id: "default", name: "Default" },
+            { id: "plan", name: "Plan" },
+          ],
+        },
+      };
+    },
+    async listSessions() {
+      return [{ sessionId: "sess-remote-001", cwd: "/tmp", title: "Alpha Session" }];
+    },
+    async resumeSession(sessionId: string) {
+      return { sessionId };
+    },
+    async setMode() {},
+    async setModel(_sid: string, modelId: string) {
+      ctrl.switchedModel = modelId;
+    },
+    async prompt(_sid: string, text: string): Promise<AcpPromptResult> {
+      if (onPrompt) return onPrompt(text, ctrl.opts);
+      ctrl.opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: `Echo: ${text} (key sk-proj-secret1234567890abcdef1234)` },
+      });
+      return { stopReason: "end_turn" };
+    },
+    cancel() {},
+    respondPermission(rpcId, optionId) {
+      ctrl.lastPermissionResponse = { rpcId, optionId };
+    },
+    close() {},
+  };
+
+  return ctrl;
+}
+
+const SAMPLE_USAGE = parseAgyUsageJson(
+  JSON.stringify({
+    status: "SUCCESS",
+    command: {
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.9 },
+              { id: "gemini-5h", window: "5h", remaining_fraction: 0.85 },
+            ],
+          },
+          {
+            name: "Claude and GPT models",
+            buckets: [
+              { id: "3p-weekly", window: "weekly", remaining_fraction: 1 },
+              { id: "3p-5h", window: "5h", remaining_fraction: 0.95 },
+            ],
+          },
+        ],
+      },
+    },
+  }),
+);
+
+describe("Remote config, native agy remote-control & QR generator", () => {
+  test("manages bearer tokens, Telegram allowlist, and global ESTOP state cleanly", () => {
+    const dir = makeTempDir();
+    const cfgPath = join(dir, "remote.json");
+    const tokPath = join(dir, "telegram.token");
+    const estopPath = join(dir, "ESTOP");
+
+    const tok1 = ensureWebBearerToken(cfgPath, {});
+    const tok2 = ensureWebBearerToken(cfgPath, {});
+    expect(tok1.length).toBe(48);
+    expect(tok1).toBe(tok2);
+    expect(constantTimeTokenEqual(tok1, tok2)).toBe(true);
+    expect(constantTimeTokenEqual(tok1, "wrong")).toBe(false);
+
+    saveTelegramBotToken("12345678:AABBCCDD_token_value", tokPath);
+    expect(loadTelegramBotToken(tokPath, {})).toBe("12345678:AABBCCDD_token_value");
+
+    saveRemoteConfig({ telegramAllowedUsers: ["111"] }, cfgPath);
+    expect(resolveTelegramAllowedUsers(cfgPath, { AGY_TUI_TELEGRAM_ALLOWED_USERS: "222, 111" })).toEqual([
+      "111",
+      "222",
+    ]);
+
+    expect(isEstopActive(estopPath)).toBe(false);
+    setEstopState(true, "Test halt", estopPath);
+    expect(isEstopActive(estopPath)).toBe(true);
+    setEstopState(false, "", estopPath);
+    expect(isEstopActive(estopPath)).toBe(false);
+  });
+
+  test("parses and controls native agy remote-control daemon status", async () => {
+    const stopped = parseNativeRemoteControlStatus(
+      "Daemon status: not running\nInstance name: not assigned yet; the daemon generates one on its first start.",
+      "",
+      0,
+    );
+    expect(stopped.running).toBe(false);
+    expect(stopped.instanceName).toBeNull();
+
+    const running = parseNativeRemoteControlStatus(
+      "Daemon status: running\nInstance name: johann-macbook-air",
+      "",
+      0,
+    );
+    expect(running.running).toBe(true);
+    expect(running.instanceName).toBe("johann-macbook-air");
+
+    const calls: string[][] = [];
+    const mockRun = async (cmd: string[]) => {
+      calls.push(cmd);
+      if (cmd[2] === "status") {
+        return { exitCode: 0, stdout: "Daemon status: running\nInstance name: mac-studio", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "ok", stderr: "" };
+    };
+
+    const started = await startNativeRemoteControl({ name: "mac-studio", sessionScoped: true }, mockRun);
+    expect(started.ok).toBe(true);
+    expect(started.message).toContain("mac-studio");
+    expect(calls[0]).toEqual(["agy", "remote-control", "start", "--name", "mac-studio", "--session"]);
+
+    const stopRes = await stopNativeRemoteControl(mockRun);
+    expect(stopRes.ok).toBe(true);
+    expect(calls[calls.length - 1]).toEqual(["agy", "remote-control", "stop"]);
+  });
+
+  test("generates standards-compliant QR matrix with finder patterns and half-block output", () => {
+    const url = "http://100.88.12.34:8787/?token=abcdef0123456789abcdef0123456789";
+    const matrix = generateQrMatrix(url);
+    expect(matrix.length).toBeGreaterThanOrEqual(29);
+    expect(matrix.length).toBe(matrix[0].length);
+    // Top-left 7x7 finder outer border + 3x3 dark core
+    expect(matrix[0][0]).toBe(true);
+    expect(matrix[0][6]).toBe(true);
+    expect(matrix[3][3]).toBe(true);
+    expect(matrix[1][1]).toBe(false);
+
+    const lines = renderQrHalfBlocks(url, 2);
+    expect(lines.length).toBeGreaterThan(14);
+    expect(lines.every((l) => l.length === matrix.length + 4)).toBe(true);
+    expect(lines.join("")).toMatch(/[█▀▄ ]+/);
+  });
+});
+
+describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
+  test("RemoteAcpBridge redacts secrets, handles approvals, and enforces ESTOP /pause", async () => {
+    const dir = makeTempDir();
+    const estopPath = join(dir, "ESTOP");
+    const mock = createMockAcpController();
+
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath,
+      redactOutputs: true,
+      fetchQuota: async () => SAMPLE_USAGE,
+      createClient: (opts) => {
+        mock.opts = opts;
+        return mock.client;
+      },
+    });
+
+    await bridge.start();
+    const res = await bridge.sendPrompt("hello");
+    expect(res.ok).toBe(true);
+    expect(res.assistantText).toContain("Echo: hello");
+    expect(res.assistantText).toContain("[REDACTED:API_KEY]");
+    expect(res.assistantText).not.toContain("sk-proj-secret");
+
+    // Permission approval flow + duplicate click guard
+    mock.opts.onPermissionRequest?.({
+      rpcId: 42,
+      sessionId: "sess-remote-001",
+      toolCall: { title: "Run tests", kind: "execute", rawInput: { cmd: "bun test" } },
+      options: [
+        { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    });
+    const pending = bridge.getSnapshot().pendingApproval;
+    expect(pending).not.toBeNull();
+    const first = bridge.respondPermission(pending!.approvalId, "allow_once");
+    expect(first.ok).toBe(true);
+    expect(mock.lastPermissionResponse).toEqual({ rpcId: 42, optionId: "allow_once" });
+    // Second tap on same approval is rejected cleanly
+    expect(bridge.respondPermission(pending!.approvalId, "allow_once").ok).toBe(false);
+
+    // ESTOP blocks prompts and immediately denies new permission requests
+    bridge.setPaused(true, "Emergency stop");
+    const blocked = await bridge.sendPrompt("should be blocked");
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("ESTOP");
+
+    mock.opts.onPermissionRequest?.({
+      rpcId: 99,
+      sessionId: "sess-remote-001",
+      toolCall: { title: "Dangerous rm", kind: "execute" },
+      options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+    });
+    expect(mock.lastPermissionResponse).toEqual({ rpcId: 99, optionId: null });
+    expect(bridge.getSnapshot().pendingApproval).toBeNull();
+    bridge.close();
+  });
+
+  test("Telegram chunker closes/reopens code fences and HTML converter escapes safely", () => {
+    const longCode = "```ts\n" + Array.from({ length: 180 }, (_, i) => `const line_${i} = ${i};`).join("\n") + "\n```";
+    const chunks = chunkTelegramMessage(longCode, 1200);
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    expect(chunks[0]).toContain("```ts");
+    expect(chunks[0]).toContain("```\n(1/");
+    expect(chunks[1].startsWith("```ts\n")).toBe(true);
+
+    const html = markdownToTelegramHtml("Hello **world** `<script>`\n```js\n1 < 2 && 3 > 1\n```");
+    expect(html).toContain("<b>world</b>");
+    expect(html).toContain("<code>&lt;script&gt;</code>");
+    expect(html).toContain("<pre><code>1 &lt; 2 &amp;&amp; 3 &gt; 1");
+  });
+
+  test("TelegramGateway enforces fail-closed authz, inline approvals, anti-truncation & HTML fallback", async () => {
+    const dir = makeTempDir();
+    const estopPath = join(dir, "ESTOP");
+    const mock = createMockAcpController();
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath,
+      fetchQuota: async () => SAMPLE_USAGE,
+      createClient: (opts) => {
+        mock.opts = opts;
+        return mock.client;
+      },
+    });
+    await bridge.start();
+
+    expect(isAuthorizedTelegramUser({ id: 555 }, [])).toBe(false);
+    expect(isAuthorizedTelegramUser({ id: 555, is_bot: true }, ["555"])).toBe(false);
+    expect(isAuthorizedTelegramUser({ id: 555 }, ["555"])).toBe(true);
+
+    const apiCalls: Array<{ method: string; body?: Record<string, unknown> }> = [];
+    const logs: string[] = [];
+    let forceFirstHtmlFail = true;
+    let nextMsgId = 100;
+
+    const gateway = new TelegramGateway({
+      token: "12345:TEST_TOKEN",
+      allowedUsers: ["777"],
+      bridge,
+      onLog: (l) => logs.push(l),
+      apiCall: async <T,>(method: string, body?: Record<string, unknown>): Promise<TelegramApiResponse<T>> => {
+        apiCalls.push({ method, body });
+        if (method === "sendMessage" && body?.parse_mode === "HTML" && forceFirstHtmlFail) {
+          forceFirstHtmlFail = false;
+          return { ok: false, error_code: 400, description: "Bad Request: can't parse entities" };
+        }
+        if (method === "sendMessage") {
+          return { ok: true, result: { message_id: ++nextMsgId } as T };
+        }
+        return { ok: true, result: true as T };
+      },
+    });
+    gateway.start();
+
+    // 1. Unauthorized user is silently blocked (zero Telegram replies sent, logged locally)
+    await gateway.handleUpdate({
+      update_id: 1,
+      message: { message_id: 1, from: { id: 999, username: "intruder" }, chat: { id: 999, type: "private" }, text: "/status" },
+    });
+    expect(apiCalls.filter((c) => c.method === "sendMessage").length).toBe(0);
+    expect(logs.some((l) => l.includes("user_id=999"))).toBe(true);
+
+    // 2. Authorized /status succeeds AND exercises plain-text fallback on entity parse error
+    await gateway.handleUpdate({
+      update_id: 2,
+      message: { message_id: 2, from: { id: 777 }, chat: { id: 777, type: "private" }, text: "/status" },
+    });
+    const statusSends = apiCalls.filter((c) => c.method === "sendMessage");
+    expect(statusSends.length).toBe(2); // 1st failed HTML, 2nd plain-text fallback succeeded!
+    expect(statusSends[1].body?.parse_mode).toBeUndefined();
+
+    // 3. Authorized /model displays inline buttons; tapping md:1 switches model
+    await gateway.handleUpdate({
+      update_id: 3,
+      message: { message_id: 3, from: { id: 777 }, chat: { id: 777, type: "private" }, text: "/model" },
+    });
+    await gateway.handleUpdate({
+      update_id: 4,
+      callback_query: {
+        id: "cb-model",
+        from: { id: 777 },
+        message: { message_id: 102, chat: { id: 777, type: "private" } },
+        data: "md:1",
+      },
+    });
+    expect(mock.switchedModel).toBe("claude-sonnet-5-5");
+
+    // 4. Anti-truncation approval card (>1800 chars sends full payload first + <64B callback_data)
+    const bigCmd = "echo " + "x".repeat(2000);
+    mock.opts.onPermissionRequest?.({
+      rpcId: 77,
+      sessionId: "sess-remote-001",
+      toolCall: { title: "Long command", kind: "execute", rawInput: bigCmd },
+      options: [
+        { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
+        { optionId: "deny", name: "Deny", kind: "reject_once" },
+      ],
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const approvalSends = apiCalls.filter(
+      (c) => c.method === "sendMessage" && String(c.body?.text ?? "").includes("Full payload"),
+    );
+    expect(approvalSends.length).toBeGreaterThanOrEqual(1);
+
+    const apId = bridge.getSnapshot().pendingApproval!.approvalId;
+    await gateway.handleUpdate({
+      update_id: 5,
+      callback_query: {
+        id: "cb-approve",
+        from: { id: 777 },
+        message: { message_id: nextMsgId, chat: { id: 777, type: "private" } },
+        data: `ap:${apId}:0`,
+      },
+    });
+    expect(mock.lastPermissionResponse).toEqual({ rpcId: 77, optionId: "allow_once" });
+    // Card edited to remove inline keyboard after resolution
+    expect(
+      apiCalls.some(
+        (c) =>
+          c.method === "editMessageText" &&
+          String(c.body?.text ?? "").includes("Approved"),
+      ),
+    ).toBe(true);
+
+    gateway.stop();
+    bridge.close();
+  });
+});
+
+describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
+  test("parses remote & gateway CLI flags and exposes /remote + /pause commands", () => {
+    const r = parseCliArgs(["remote", "--port", "9090", "--host", "100.64.0.1", "--telegram", "--no-qr"]);
+    expect(r.command).toBe("remote");
+    expect(r.remote.withWeb).toBe(true);
+    expect(r.remote.withTelegram).toBe(true);
+    expect(r.remote.port).toBe(9090);
+    expect(r.remote.host).toBe("100.64.0.1");
+    expect(r.remote.noQr).toBe(true);
+
+    const g = parseCliArgs(["gateway", "--web", "--set-token", "123:ABC", "--allow-user", "11,22"]);
+    expect(g.command).toBe("gateway");
+    expect(g.remote.withTelegram).toBe(true);
+    expect(g.remote.withWeb).toBe(true);
+    expect(g.remote.setToken).toBe("123:ABC");
+    expect(g.remote.allowUsers).toEqual(["11", "22"]);
+
+    const slash = buildSlashCommandCatalog([], []);
+    expect(slash.some((c) => c.cmd === "/remote")).toBe(true);
+    expect(slash.some((c) => c.cmd === "/pause")).toBe(true);
+    expect(
+      isModalLayer(
+        resolveActiveFocusLayer({
+          hasPendingPermission: false,
+          activeOverlay: "remote",
+          commandPaletteOpen: false,
+          activeTab: "chat",
+          slashMenuOpen: false,
+        }),
+      ),
+    ).toBe(true);
+  });
+
+  test("Mobile Web Companion PWA serves manifest/HTML and enforces bearer token auth", async () => {
+    const dir = makeTempDir();
+    const mock = createMockAcpController();
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath: join(dir, "ESTOP"),
+      fetchQuota: async () => SAMPLE_USAGE,
+      createClient: (opts) => {
+        mock.opts = opts;
+        return mock.client;
+      },
+    });
+    await bridge.start();
+
+    try {
+      const handler = createMobileWebFetchHandler({
+        bridge,
+        token: "test-secret-token-xyz",
+      });
+      const base = "http://127.0.0.1:8787";
+
+      const htmlRes = await handler(new Request(`${base}/`));
+      expect(htmlRes?.status).toBe(200);
+      const html = await htmlRes!.text();
+      expect(html).toContain("apple-mobile-web-app-capable");
+      expect(html).toContain("Antigravity Cockpit");
+      expect(html).toContain("execCommand");
+
+      const manifestRes = await handler(new Request(`${base}/manifest.webmanifest`));
+      expect(manifestRes?.status).toBe(200);
+      expect(((await manifestRes!.json()) as { display: string }).display).toBe("standalone");
+
+      // Unauthenticated /api/state & /ws rejected with 401
+      const unauth = await handler(new Request(`${base}/api/state`));
+      expect(unauth?.status).toBe(401);
+      const wsUnauth = await handler(new Request(`${base}/ws?token=wrong`));
+      expect(wsUnauth?.status).toBe(401);
+
+      // Authenticated /api/state returns live snapshot
+      const authed = await handler(
+        new Request(`${base}/api/state`, {
+          headers: { Authorization: "Bearer test-secret-token-xyz" },
+        }),
+      );
+      expect(authed?.status).toBe(200);
+      const body = (await authed!.json()) as { ok: boolean; snapshot: { sessionId: string } };
+      expect(body.ok).toBe(true);
+      expect(body.snapshot.sessionId).toBe("sess-remote-001");
+
+      // Authenticated POST /api/action dispatches prompt and redacts secrets
+      const act = await handler(
+        new Request(`${base}/api/action`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer test-secret-token-xyz",
+          },
+          body: JSON.stringify({ type: "prompt", text: "from iphone" }),
+        }),
+      );
+      expect(act?.status).toBe(200);
+      const actJson = (await act!.json()) as {
+        ok: boolean;
+        snapshot: { messages: Array<{ content: string }> };
+      };
+      expect(actJson.ok).toBe(true);
+      expect(actJson.snapshot.messages.some((m) => m.content.includes("Echo: from iphone"))).toBe(true);
+
+      // Verify Bun.serve lifecycle cleanly binds & stops
+      const server = startMobileWebServer({
+        bridge,
+        token: "test-secret-token-xyz",
+        hostname: "127.0.0.1",
+        port: 0,
+      });
+      expect(server.port).toBeGreaterThan(0);
+      expect(server.localUrl).toContain("token=test-secret-token-xyz");
+      server.stop();
+    } finally {
+      bridge.close();
+    }
+  });
+
+  test("RemoteControlModal renders all 3 mobile channels and handles native RC toggle & copy", async () => {
+    let started = false;
+    let copiedCmd = "";
+
+    const { mockInput, renderOnce, captureCharFrame, renderer } = await testRender(
+      <RemoteControlModal
+        theme={resolveTheme("neon-10")}
+        terminalWidth={104}
+        initialNativeStatus={{ running: false, instanceName: null, rawOutput: "not running" }}
+        onStartNativeRc={async () => {
+          started = true;
+          return { ok: true, message: "Native RC started" };
+        }}
+        onCopyCommand={(cmd) => {
+          copiedCmd = cmd;
+        }}
+        onClose={() => {}}
+      />,
+      { width: 108, height: 32 },
+    );
+
+    try {
+      await renderOnce();
+      let frame = captureCharFrame();
+      expect(frame).toContain("Mobile & Remote Control Hub");
+      expect(frame).toContain("Native `agy remote-control` Daemon");
+      expect(frame).toContain("iPhone Mobile Web Companion PWA");
+      expect(frame).toContain("Telegram Bot Gateway");
+
+      // Press 's' to start native RC mock
+      mockInput.pressKey("s");
+      await new Promise((r) => setTimeout(r, 25));
+      await renderOnce();
+      expect(started).toBe(true);
+      frame = captureCharFrame();
+      expect(frame).toContain("● RUNNING");
+
+      // Press 'c' to copy launch command
+      mockInput.pressKey("c");
+      await renderOnce();
+      expect(copiedCmd).toContain("agy-tui remote");
+    } finally {
+      renderer.destroy();
+    }
+  });
+});

@@ -1,0 +1,229 @@
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { networkInterfaces } from "node:os";
+import { join } from "node:path";
+import { saveJsonAtomic } from "../setup/configBackup.js";
+import { AGY_TUI_DIR } from "../store/discovery.js";
+
+export const REMOTE_CONFIG_PATH = join(AGY_TUI_DIR, "remote.json");
+export const TELEGRAM_TOKEN_PATH = join(AGY_TUI_DIR, "telegram.token");
+export const ESTOP_PATH = join(AGY_TUI_DIR, "ESTOP");
+
+export interface RemoteConfig {
+  webPort: number;
+  webHost: string;
+  webToken: string;
+  telegramAllowedUsers: string[];
+  telegramStreamDebounceMs: number;
+  telegramApprovalTimeoutMs: number;
+  redactRemoteOutputs: boolean;
+}
+
+export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
+  webPort: 8787,
+  webHost: "0.0.0.0",
+  webToken: "",
+  telegramAllowedUsers: [],
+  telegramStreamDebounceMs: 900,
+  telegramApprovalTimeoutMs: 300_000,
+  redactRemoteOutputs: true,
+};
+
+export function generateSecureToken(bytes = 24): string {
+  return randomBytes(bytes).toString("hex");
+}
+
+export function constantTimeTokenEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+export function loadRemoteConfig(configPath = REMOTE_CONFIG_PATH): RemoteConfig {
+  try {
+    if (!existsSync(configPath)) return { ...DEFAULT_REMOTE_CONFIG };
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<RemoteConfig>;
+    return {
+      ...DEFAULT_REMOTE_CONFIG,
+      ...parsed,
+      telegramAllowedUsers: Array.isArray(parsed.telegramAllowedUsers)
+        ? parsed.telegramAllowedUsers.map((id) => String(id).trim()).filter(Boolean)
+        : [],
+    };
+  } catch {
+    return { ...DEFAULT_REMOTE_CONFIG };
+  }
+}
+
+export function saveRemoteConfig(
+  patch: Partial<RemoteConfig>,
+  configPath = REMOTE_CONFIG_PATH,
+): RemoteConfig {
+  const next: RemoteConfig = {
+    ...loadRemoteConfig(configPath),
+    ...patch,
+  };
+  saveJsonAtomic(configPath, next);
+  try {
+    chmodSync(configPath, 0o600);
+  } catch {
+    // ignore on platforms without chmod
+  }
+  return next;
+}
+
+/**
+ * Resolve or lazily generate a persistent bearer token for the Mobile Web Companion PWA.
+ * Environment variable `AGY_TUI_REMOTE_TOKEN` overrides the stored token.
+ */
+export function ensureWebBearerToken(
+  configPath = REMOTE_CONFIG_PATH,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const fromEnv = env.AGY_TUI_REMOTE_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  const cfg = loadRemoteConfig(configPath);
+  if (cfg.webToken) return cfg.webToken;
+  const generated = generateSecureToken(24);
+  saveRemoteConfig({ webToken: generated }, configPath);
+  return generated;
+}
+
+/**
+ * Resolve the Telegram Bot Token (env `AGY_TUI_TELEGRAM_BOT_TOKEN` > `~/.gemini/agy-tui/telegram.token`).
+ * Never logs or returns the token in public config dumps.
+ */
+export function loadTelegramBotToken(
+  tokenPath = TELEGRAM_TOKEN_PATH,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const envTok = env.AGY_TUI_TELEGRAM_BOT_TOKEN?.trim();
+  if (envTok) return envTok;
+  if (!existsSync(tokenPath)) return null;
+  try {
+    const raw = readFileSync(tokenPath, "utf8").trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveTelegramBotToken(token: string, tokenPath = TELEGRAM_TOKEN_PATH): void {
+  mkdirSync(AGY_TUI_DIR, { recursive: true });
+  writeFileSync(tokenPath, token.trim() + "\n", { encoding: "utf8", mode: 0o600 });
+  try {
+    chmodSync(tokenPath, 0o600);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Resolve allowed Telegram user IDs (strict fail-closed: empty list denies all users).
+ * Combines `AGY_TUI_TELEGRAM_ALLOWED_USERS` (comma-separated) with `remote.json`.
+ */
+export function resolveTelegramAllowedUsers(
+  configPath = REMOTE_CONFIG_PATH,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const set = new Set<string>();
+  const cfg = loadRemoteConfig(configPath);
+  for (const id of cfg.telegramAllowedUsers) {
+    if (id.trim()) set.add(id.trim());
+  }
+  const envList = env.AGY_TUI_TELEGRAM_ALLOWED_USERS ?? "";
+  for (const part of envList.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed) set.add(trimmed);
+  }
+  return [...set];
+}
+
+// ── Global ESTOP (`/pause`) file shared across TUI, PWA, and Telegram ──
+
+export function isEstopActive(estopPath = ESTOP_PATH): boolean {
+  return existsSync(estopPath);
+}
+
+export function readEstopReason(estopPath = ESTOP_PATH): string | null {
+  if (!existsSync(estopPath)) return null;
+  try {
+    return readFileSync(estopPath, "utf8").trim() || "Paused via ESTOP";
+  } catch {
+    return "Paused via ESTOP";
+  }
+}
+
+export function setEstopState(
+  paused: boolean,
+  reason = "Paused by operator",
+  estopPath = ESTOP_PATH,
+): boolean {
+  if (paused) {
+    mkdirSync(AGY_TUI_DIR, { recursive: true });
+    writeFileSync(estopPath, `${reason} (${new Date().toISOString()})\n`, "utf8");
+    return true;
+  }
+  if (existsSync(estopPath)) {
+    try {
+      unlinkSync(estopPath);
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+// ── Network Endpoint Detection (Tailscale CGNAT 100.64.0.0/10 + LAN IPv4) ──
+
+export interface NetworkEndpoints {
+  localhost: string;
+  tailscaleIp: string | null;
+  lanIp: string | null;
+}
+
+function isTailscaleIpv4(ip: string): boolean {
+  const parts = ip.split(".").map((n) => Number.parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return false;
+  return parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+export function detectNetworkEndpoints(): NetworkEndpoints {
+  let tailscaleIp: string | null = null;
+  let lanIp: string | null = null;
+
+  try {
+    const ifaces = networkInterfaces();
+    for (const [name, list] of Object.entries(ifaces)) {
+      if (!list) continue;
+      for (const addr of list) {
+        if (addr.internal || addr.family !== "IPv4") continue;
+        if (isTailscaleIpv4(addr.address)) {
+          if (!tailscaleIp) tailscaleIp = addr.address;
+        } else if (
+          !lanIp &&
+          (name.startsWith("en") || name.startsWith("eth") || name.startsWith("wlan"))
+        ) {
+          lanIp = addr.address;
+        }
+      }
+    }
+  } catch {
+    // non-fatal inside restricted sandboxes
+  }
+
+  return {
+    localhost: "127.0.0.1",
+    tailscaleIp,
+    lanIp,
+  };
+}

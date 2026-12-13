@@ -20,6 +20,7 @@ import { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
 import { EikonStudioView } from "./components/EikonStudioView.js";
 import { ModelPickerModal } from "./components/ModelPickerModal.js";
 import { PermissionModal } from "./components/PermissionModal.js";
+import { RemoteControlModal } from "./components/RemoteControlModal.js";
 import { SessionSwitcherModal } from "./components/SessionSwitcherModal.js";
 import { SessionsView } from "./components/SessionsView.js";
 import { Sidebar } from "./components/Sidebar.js";
@@ -27,6 +28,7 @@ import { StatusFooter } from "./components/StatusFooter.js";
 import { TopBar } from "./components/TopBar.js";
 import { loadEikonAsset } from "./eikon/parser.js";
 import { isModalLayer, resolveActiveFocusLayer } from "./keys/focusLayers.js";
+import { isEstopActive, setEstopState } from "./remote/remoteConfig.js";
 import {
   isSetupSectionId,
   type SetupMode,
@@ -795,6 +797,28 @@ export function App({
           }
           return;
         }
+        if (lower === "/remote") {
+          dispatch({ type: "SET_OVERLAY", overlay: "remote" });
+          return;
+        }
+        if (lower === "/pause") {
+          const modeArg = arg.trim().toLowerCase();
+          const current = isEstopActive();
+          const next =
+            modeArg === "on" || modeArg === "1" || modeArg === "true"
+              ? true
+              : modeArg === "off" || modeArg === "0" || modeArg === "false"
+                ? false
+                : !current;
+          setEstopState(next, "Toggled via /pause in agy-tui");
+          showToast(
+            next
+              ? "🛑 Global ESTOP PAUSED — prompts & remote approvals halted (/pause off to resume)"
+              : "▶ Global ESTOP cleared — Antigravity resumed",
+            next ? "warning" : "success",
+          );
+          return;
+        }
         if (lower === "/setup") {
           const tokens = arg
             .split(/\s+/)
@@ -973,6 +997,12 @@ export function App({
         return;
       }
 
+      if (!isOffline && isEstopActive()) {
+        showToast("🛑 Global ESTOP /pause is active — run /pause off to resume.", "warning");
+        setDraft(text);
+        return;
+      }
+
       const client = clientRef.current;
       if (!client || !state.sessionId) {
         dispatch({
@@ -1063,6 +1093,8 @@ export function App({
       } else if (actionId === "overlay:setup") {
         setSetupLaunchOpts({ mode: "reconfigure" });
         dispatch({ type: "SET_OVERLAY", overlay: "setup" });
+      } else if (actionId === "overlay:remote") {
+        dispatch({ type: "SET_OVERLAY", overlay: "remote" });
       } else if (actionId === "overlay:diagnostics") {
         dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
       } else if (actionId === "cmd:pivot") {
@@ -1556,6 +1588,17 @@ export function App({
           onCopyLogs={() => {
             const payload = state.stderrLogs.join("\n");
             copyPayload(payload, `${state.stderrLogs.length} log lines`, true);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "remote" && !state.pendingPermission ? (
+        <RemoteControlModal
+          theme={theme}
+          terminalWidth={width}
+          onCopyCommand={(cmd, label) => {
+            copyPayload(cmd, label, false);
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />

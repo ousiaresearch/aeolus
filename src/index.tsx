@@ -2,6 +2,7 @@ import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
 import { useState } from "react";
 import { App } from "./App.js";
+import { runRemoteDaemon } from "./remote/runner.js";
 import {
   formatNonInteractiveSetupReport,
   isNonInteractiveSetup,
@@ -24,6 +25,8 @@ function printHelp() {
 Usage:
   agy-tui [options]
   agy-tui setup [section] [setup-options]
+  agy-tui remote [--port 8787] [--host 0.0.0.0] [--telegram] [--no-qr]
+  agy-tui gateway [--web] [--set-token <token>] [--allow-user <tg_id>]
 
 Options:
   --cwd <path>          Working directory for the session (default: current dir)
@@ -44,6 +47,15 @@ Setup Subcommand:
   --minimal             Write clean defaults (blank slate)
   --reset               Reset defaults after creating a timestamped backup
   --non-interactive     Print plain-text readiness report & exit (auto in non-TTY/CI)
+
+Mobile & Remote Control:
+  agy-tui remote        Launch iPhone Mobile Web Companion PWA + scannable QR code
+  agy-tui remote --telegram   Run Mobile Web PWA + Telegram Bot Gateway on one agy acp session
+  agy-tui gateway       Run Telegram Bot Gateway (long polling, fail-closed user ID allowlist)
+  --port, -p <port>     Port for Mobile Web PWA (default: 8787)
+  --host <ip>           Bind address for Mobile Web PWA (default: 0.0.0.0)
+  --set-token <token>   Save @BotFather Telegram bot token locally (0600)
+  --allow-user <ids>    Add numeric Telegram user ID(s) to allowlist (comma-separated)
 `);
 }
 
@@ -142,6 +154,11 @@ async function main() {
   if (opts.command === "help") {
     printHelp();
     process.exit(0);
+  }
+
+  if (opts.command === "remote" || opts.command === "gateway") {
+    await runRemoteDaemon(opts);
+    return;
   }
 
   const explicitSetupCommand = opts.command === "setup";
