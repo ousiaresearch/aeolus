@@ -19,6 +19,7 @@ import {
   type PreflightDeps,
   type PreflightReport,
 } from "../setup/preflight.js";
+import { resolveBundledPluginDir } from "../runtime/selfBinary.js";
 import { AEOLUS_CONFIG_PATH, AEOLUS_DIR } from "./discovery.js";
 import { buildIdentitySystemPromptAppend } from "./memory.js";
 import { formatBucketSummary } from "./quota.js";
@@ -92,7 +93,7 @@ export function auditPluginHookDrift(
   repoRoot = DEFAULT_REPO_ROOT,
   homeDir = homedir(),
 ): HookDriftEntry[] {
-  const bundledHooksDir = join(repoRoot, "plugins", "aeolus-guard", "hooks");
+  const bundledHooksDir = join(resolveBundledPluginDir(repoRoot), "hooks");
   const installedHooksDir = join(
     homeDir,
     ".gemini",

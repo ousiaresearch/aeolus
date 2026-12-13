@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { discoverEikonCatalog } from "../eikon/parser.js";
+import { resolveBundledPluginDir } from "../runtime/selfBinary.js";
 import {
   AEOLUS_CONFIG_PATH,
   AEOLUS_DIR,
@@ -405,7 +406,7 @@ export async function installBundledTokenGuard(
   repoRoot = DEFAULT_REPO_ROOT,
   run: CommandRunner = defaultCommandRunner,
 ): Promise<{ ok: boolean; message: string }> {
-  const pluginDir = join(repoRoot, "plugins", "aeolus-guard");
+  const pluginDir = resolveBundledPluginDir(repoRoot);
   if (!existsSync(join(pluginDir, "plugin.json"))) {
     return { ok: false, message: `Bundled plugin missing at ${pluginDir}` };
   }

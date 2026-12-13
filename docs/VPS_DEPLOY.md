@@ -46,20 +46,21 @@ agy usage --json
 
 ---
 
-## 3. Clone, Install Plugin & Link `aeolus`
+## 3. Install Aeolus (One-Command Zero-Dependency Binary)
+
+Zero Bun or Git checkout required on the VPS — the compiled binary embeds all `.eikon` sprites and the `aeolus-guard` plugin:
 
 ```bash
-git clone git@github.com:ousiaresearch/aeolus.git ~/aeolus
-cd ~/aeolus
-bun install
-bun run install:plugin
-mkdir -p ~/.local/bin
-ln -sf ~/aeolus/bin/aeolus ~/.local/bin/aeolus
+# While private, export GITHUB_TOKEN=<pat> first:
+curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 
-# Quick readiness check (non-interactive safe over SSH)
+# Verify standalone install + readiness (non-interactive safe over SSH)
+aeolus --version
 aeolus setup --non-interactive
 ```
+
+*(Alternatively, clone & build from source with `bun install && bun run build:binary && cp dist/aeolus ~/.local/bin/aeolus && aeolus plugin install`.)*
 
 ---
 

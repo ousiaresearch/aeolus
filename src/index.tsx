@@ -3,6 +3,7 @@ import { createRoot } from "@opentui/react";
 import { useState } from "react";
 import { App } from "./App.js";
 import { runRemoteDaemon } from "./remote/runner.js";
+import { getAeolusVersionString, resolveBundledPluginDir } from "./runtime/selfBinary.js";
 import {
   formatNonInteractiveSetupReport,
   isNonInteractiveSetup,
@@ -11,8 +12,9 @@ import {
   type ParsedCliArgs,
 } from "./setup/cliArgs.js";
 import { needsFirstRunSetup } from "./setup/configBackup.js";
-import { runSetupPreflight } from "./setup/preflight.js";
+import { installBundledTokenGuard, runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
+import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardConfig.js";
 import {
   addSchedule,
   getDueSchedules,
@@ -44,6 +46,7 @@ Usage:
   aeolus insights                       Print pool, cache-hit, tool & workspace telemetry summary
   aeolus schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
   aeolus kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
+  aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
 
 Options:
   --cwd <path>                Working directory for the session (default: current dir)
@@ -64,6 +67,7 @@ Options:
   --ide-mcp-port <port>       Connect ACP to host IDE MCP server port
   --log-file <path>           Override ACP log file path
   --remote-control            Auto-start native agy remote-control on startup
+  -v, --version               Print Aeolus version and runtime mode
   -h, --help                  Show this help
 
 Setup Subcommand:
@@ -192,6 +196,32 @@ async function main() {
   if (opts.command === "help") {
     printHelp();
     process.exit(0);
+  }
+  if (opts.command === "version") {
+    console.log(getAeolusVersionString());
+    process.exit(0);
+  }
+  if (opts.command === "plugin") {
+    const action = (opts.subArgs[0] ?? "install").toLowerCase();
+    const pluginDir = resolveBundledPluginDir();
+    if (action === "path") {
+      console.log(pluginDir);
+      return;
+    }
+    if (action === "validate") {
+      const proc = Bun.spawnSync(["agy", "plugin", "validate", "--strict", pluginDir], {
+        stdout: "inherit",
+        stderr: "inherit",
+      });
+      process.exit(proc.exitCode);
+    }
+    const res = await installBundledTokenGuard();
+    console.log(res.ok ? `✓ ${res.message}` : `✖ ${res.message}`);
+    if (res.ok) {
+      // Ensure token-guard.json exists with defaults if not yet initialized
+      saveTokenGuardConfig(loadTokenGuardConfig());
+    }
+    process.exit(res.ok ? 0 : 1);
   }
 
   const savedStartupCfg = opts.command === "run" ? loadTuiConfig() : null;

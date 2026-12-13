@@ -1,0 +1,101 @@
+name: Release Standalone Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_label }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            os_label: darwin
+            arch: arm64
+          - runner: macos-15-intel
+            os_label: darwin
+            arch: x64
+          - runner: ubuntu-latest
+            os_label: linux
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            os_label: linux
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck & test suite
+        run: |
+          bunx tsc --noEmit
+          bun test
+
+      - name: Compile standalone binary
+        run: bun run build:binary --outfile dist/aeolus
+
+      - name: Smoke-test standalone binary outside repo
+        run: |
+          cp dist/aeolus /tmp/aeolus-smoke
+          chmod +x /tmp/aeolus-smoke
+          (cd /tmp && /tmp/aeolus-smoke --version)
+          (cd /tmp && /tmp/aeolus-smoke --help | head -n 5)
+          (cd /tmp && /tmp/aeolus-smoke plugin path)
+          rm -f /tmp/aeolus-smoke
+
+      - name: Package tarball
+        run: |
+          ASSET="aeolus-${{ matrix.os_label }}-${{ matrix.arch }}.tar.gz"
+          tar -czf "dist/${ASSET}" -C dist aeolus
+          echo "ASSET=${ASSET}" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aeolus-${{ matrix.os_label }}-${{ matrix.arch }}
+          path: dist/${{ env.ASSET }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        working-directory: release-artifacts
+        run: |
+          sha256sum aeolus-*.tar.gz > checksums.txt
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            release-artifacts/aeolus-*.tar.gz \
+            release-artifacts/checksums.txt \
+            install.sh \
+            --title "Aeolus $TAG" \
+            --generate-notes

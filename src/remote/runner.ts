@@ -1,6 +1,7 @@
 import { mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
+import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
@@ -186,11 +187,9 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
     mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
     const outFd = openSync(REMOTE_STDOUT_LOG, "a");
     const errFd = openSync(REMOTE_STDERR_LOG, "a");
-    const entryScript = join(DEFAULT_REPO_ROOT, "src", "index.tsx");
+    const execPrefix = resolveSelfInvocation({ repoRoot: DEFAULT_REPO_ROOT, bunBin: process.execPath });
     const childArgs = [
-      process.execPath,
-      "run",
-      entryScript,
+      ...execPrefix,
       opts.remote.withWeb ? "remote" : "gateway",
       "--daemon-child",
       "--no-qr",

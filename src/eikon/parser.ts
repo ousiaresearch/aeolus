@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentActivityState } from "../acp/types.js";
+import { resolveBuiltinEikonsDir } from "../runtime/selfBinary.js";
 import type {
   EikonAsset,
   EikonCatalogEntry,
@@ -212,7 +213,7 @@ function scanEikonHeader(filePath: string, source: EikonAsset["source"]): EikonC
 
 export function discoverEikonCatalog(): EikonCatalogEntry[] {
   const dirs: Array<{ dir: string; source: EikonAsset["source"] }> = [
-    { dir: BUILTIN_EIKONS_DIR, source: "elemental" },
+    { dir: resolveBuiltinEikonsDir(), source: "elemental" },
     { dir: USER_EIKONS_DIR, source: "user" },
     { dir: OUSIA_FILM_EIKONS_DIR, source: "ousia-film" },
   ];

@@ -15,6 +15,7 @@ import {
 import { DEFAULT_REMOTE_CONFIG, type RemoteConfig } from "../src/remote/remoteConfig.js";
 import { normalizePublicHttpsUrl, startCellularTunnel } from "../src/remote/tunnel.js";
 import { parseCliArgs } from "../src/setup/cliArgs.js";
+import { resolveSelfInvocation } from "../src/runtime/selfBinary.js";
 import { createInitialAppState } from "../src/store/appStore.js";
 import {
   buildAcpArgsFromConfig,
@@ -72,6 +73,31 @@ describe("CLI <-> Config Tab parity & Named Cloudflare Tunnel hardening", () => 
     expect(remoteParsed.remote.tunnelMode).toBe("cloudflared-named");
     expect(remoteParsed.remote.tunnelName).toBe("ousia-vault");
     expect(remoteParsed.remote.tunnelUrl).toBe("https://agy.example.com");
+
+    expect(parseCliArgs(["--version"]).command).toBe("version");
+    expect(parseCliArgs(["-v"]).command).toBe("version");
+    const plug = parseCliArgs(["plugin", "install"]);
+    expect(plug.command).toBe("plugin");
+    expect(plug.subArgs).toEqual(["install"]);
+
+    // Compiled standalone binary re-invokes itself directly without `bun run`
+    expect(resolveSelfInvocation({ forceCompiled: true })).toEqual([process.execPath]);
+    const standaloneUnit = buildSystemdUnitFile({
+      execPrefix: ["/home/ubuntu/.local/bin/aeolus"],
+      bunBin: "",
+      entryScript: "",
+      cwd: "/home/ubuntu",
+      port: 8787,
+      host: "127.0.0.1",
+      tunnelMode: "cloudflared-named",
+      withWeb: true,
+      withTelegram: true,
+      homeDir: "/home/ubuntu",
+    });
+    expect(standaloneUnit).toContain(
+      "ExecStart=/home/ubuntu/.local/bin/aeolus remote --daemon-child",
+    );
+    expect(standaloneUnit).not.toContain("bun run");
   });
 
   test("buildAcpArgsFromConfig merges persisted flags with CLI overrides without duplicates", () => {

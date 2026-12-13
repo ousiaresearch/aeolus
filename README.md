@@ -52,13 +52,20 @@ Aeolus is deeply inspired by and gratefully credits:
 
 ## Quick Start
 
-```bash
-# Install dependencies & unified native AGY guardrail plugin
-bun install
-bun run install:plugin
+### One-Command Zero-Dependency Install (macOS & Linux — no Bun or Git required)
 
-# Link the `aeolus` CLI globally (optional)
-ln -sf "$(pwd)/bin/aeolus" "$HOME/.local/bin/aeolus"
+```bash
+curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
+```
+
+*(While the repository is private, export `GITHUB_TOKEN` first; the installer downloads the native standalone binary, verifies SHA-256, installs to `~/.local/bin/aeolus`, and automatically installs the bundled `aeolus-guard` plugin into `agy`.)*
+
+### Build Standalone Binary Locally (or Develop From Source)
+
+```bash
+bun install
+bun run build:binary          # Compiles self-contained dist/aeolus (embedded .eikons + aeolus-guard)
+bun run install:plugin        # Or: ./dist/aeolus plugin install
 
 # Launch interactive cockpit (runs first-time onboarding automatically)
 aeolus

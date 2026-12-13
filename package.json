@@ -15,6 +15,7 @@
     "start": "bun run src/index.tsx",
     "dev": "bun --watch src/index.tsx",
     "build:eikons": "python3 scripts/build_elemental_eikons.py",
+    "build:binary": "bun run scripts/build_binary.ts",
     "validate:plugin": "agy plugin validate --strict ./plugins/aeolus-guard",
     "install:plugin": "bun run scripts/install_plugin.ts",
     "typecheck": "bunx tsc --noEmit",

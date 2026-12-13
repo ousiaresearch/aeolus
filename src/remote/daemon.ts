@@ -8,6 +8,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
+import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import {
   clearRemoteDaemonState,
@@ -53,6 +54,8 @@ function xmlEscape(str: string): string {
 
 export interface LaunchdPlistOptions {
   label?: string;
+  /** Optional argv prefix (e.g. `["/usr/local/bin/aeolus"]` for compiled standalone binary). Overrides `bunBin` + `entryScript`. */
+  execPrefix?: string[];
   bunBin: string;
   entryScript: string;
   cwd: string;
@@ -78,10 +81,9 @@ export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
   const stdoutLog = opts.stdoutLog ?? REMOTE_STDOUT_LOG;
   const stderrLog = opts.stderrLog ?? REMOTE_STDERR_LOG;
 
+  const prefix = opts.execPrefix ?? [opts.bunBin, "run", opts.entryScript];
   const args: string[] = [
-    opts.bunBin,
-    "run",
-    opts.entryScript,
+    ...prefix,
     opts.withWeb ? "remote" : "gateway",
     "--daemon-child",
     "--no-qr",
@@ -180,10 +182,9 @@ export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
   const stdoutLog = opts.stdoutLog ?? REMOTE_STDOUT_LOG;
   const stderrLog = opts.stderrLog ?? REMOTE_STDERR_LOG;
 
+  const prefix = opts.execPrefix ?? [opts.bunBin, "run", opts.entryScript];
   const args: string[] = [
-    opts.bunBin,
-    "run",
-    opts.entryScript,
+    ...prefix,
     opts.withWeb ? "remote" : "gateway",
     "--daemon-child",
     "--no-qr",
@@ -380,12 +381,14 @@ export async function installAndStartDaemon(opts: {
       "bun",
     ]) ?? process.execPath;
   const entryScript = join(repoRoot, "src", "index.tsx");
+  const execPrefix = resolveSelfInvocation({ repoRoot, bunBin });
 
   mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
   mkdirSync(dirname(plistPath), { recursive: true });
 
   if (platform === "linux") {
     const unit = buildSystemdUnitFile({
+      execPrefix,
       bunBin,
       entryScript,
       cwd: opts.cwd,
@@ -435,6 +438,7 @@ export async function installAndStartDaemon(opts: {
   }
 
   const xml = buildLaunchdPlistXml({
+    execPrefix,
     bunBin,
     entryScript,
     cwd: opts.cwd,

@@ -47,6 +47,8 @@ export interface ParsedCliArgs {
     | "insights"
     | "schedule"
     | "kanban"
+    | "plugin"
+    | "version"
     | "help";
   cwd: string;
   theme?: string;
@@ -164,7 +166,8 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     argv[0] === "search" ||
     argv[0] === "insights" ||
     argv[0] === "schedule" ||
-    argv[0] === "kanban"
+    argv[0] === "kanban" ||
+    argv[0] === "plugin"
   ) {
     command = argv[0];
     startIdx = 1;
@@ -174,6 +177,24 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       command = "help";
+      return {
+        command,
+        cwd,
+        theme,
+        preset,
+        model,
+        effort,
+        mode,
+        remoteControl,
+        resumeSessionId,
+        worktree,
+        extraAcpArgs,
+        subArgs,
+        setup,
+        remote,
+      };
+    } else if (a === "-v" || a === "--version") {
+      command = "version";
       return {
         command,
         cwd,
@@ -244,7 +265,8 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       command === "search" ||
       command === "insights" ||
       command === "schedule" ||
-      command === "kanban"
+      command === "kanban" ||
+      command === "plugin"
     ) {
       subArgs.push(a);
     } else if (command === "setup") {
@@ -372,7 +394,7 @@ export function formatNonInteractiveSetupReport(report: PreflightReport): {
     );
   } else {
     lines.push("  ⚠ aeolus-guard not installed or disabled");
-    nextSteps.push("bun run install:plugin");
+    nextSteps.push("aeolus plugin install");
   }
 
   lines.push(
