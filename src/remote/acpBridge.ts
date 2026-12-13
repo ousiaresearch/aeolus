@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { AgyAcpClient, type AcpClientOptions } from "../acp/client.js";
 import type {
   AcpInitializeResult,
@@ -126,6 +127,7 @@ export class RemoteAcpBridge {
   private client: AcpClientLike | null = null;
   private listeners = new Set<(event: BridgeEvent) => void>();
   private approvalSeq = 0;
+  private approvalEpoch = randomBytes(3).toString("hex");
   private approvalTimer: ReturnType<typeof setTimeout> | null = null;
   private opts: Required<
     Pick<RemoteAcpBridgeOptions, "cwd" | "redactOutputs" | "approvalTimeoutMs" | "estopPath">
@@ -335,7 +337,7 @@ export class RemoteAcpBridge {
     }
 
     this.clearApprovalTimer();
-    const approvalId = `ap-${++this.approvalSeq}`;
+    const approvalId = `ap-${this.approvalEpoch}-${++this.approvalSeq}`;
     const approval: PendingApproval = {
       approvalId,
       rpcId: req.rpcId,

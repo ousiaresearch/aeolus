@@ -16,8 +16,28 @@ export const SETUP_SECTIONS = [
 export type SetupSectionId = (typeof SETUP_SECTIONS)[number];
 export type SetupMode = "first-run" | "express" | "full" | "quick" | "reconfigure" | "minimal";
 
+export type RemoteDaemonAction =
+  | "run"
+  | "install"
+  | "uninstall"
+  | "start"
+  | "stop"
+  | "restart"
+  | "status"
+  | "logs";
+
+export const REMOTE_DAEMON_ACTIONS: readonly RemoteDaemonAction[] = [
+  "install",
+  "uninstall",
+  "start",
+  "stop",
+  "restart",
+  "status",
+  "logs",
+];
+
 export interface ParsedCliArgs {
-  command: "run" | "setup" | "remote" | "gateway" | "help";
+  command: "run" | "setup" | "remote" | "gateway" | "daemon" | "help";
   cwd: string;
   theme?: string;
   preset?: "braille" | "d30";
@@ -30,11 +50,15 @@ export interface ParsedCliArgs {
     nonInteractive: boolean;
   };
   remote: {
+    action: RemoteDaemonAction;
     port?: number;
     host?: string;
+    tunnelMode?: "auto" | "cloudflared" | "tailscale" | "none";
     withTelegram: boolean;
     withWeb: boolean;
     noQr: boolean;
+    daemonChild: boolean;
+    detach: boolean;
     setToken?: string;
     allowUsers: string[];
   };
@@ -56,9 +80,12 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     nonInteractive: false,
   };
   const remote: ParsedCliArgs["remote"] = {
+    action: "run",
     withTelegram: false,
     withWeb: false,
     noQr: false,
+    daemonChild: false,
+    detach: false,
     allowUsers: [],
   };
 
@@ -74,10 +101,40 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     command = "remote";
     remote.withWeb = true;
     startIdx = 1;
+    if (
+      argv[1] &&
+      !argv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+    ) {
+      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      startIdx = 2;
+    }
   } else if (argv[0] === "gateway" || argv[0] === "telegram") {
     command = "gateway";
     remote.withTelegram = true;
     startIdx = 1;
+    if (
+      argv[1] &&
+      !argv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+    ) {
+      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      startIdx = 2;
+    }
+  } else if (argv[0] === "daemon") {
+    command = "daemon";
+    remote.withWeb = true;
+    remote.withTelegram = true;
+    remote.action = "status";
+    startIdx = 1;
+    if (
+      argv[1] &&
+      !argv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+    ) {
+      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      startIdx = 2;
+    }
   }
 
   for (let i = startIdx; i < argv.length; i++) {
@@ -112,18 +169,29 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       else if (!a.startsWith("-") && !setup.section && isSetupSectionId(a.toLowerCase())) {
         setup.section = a.toLowerCase() as SetupSectionId;
       }
-    } else if (command === "remote" || command === "gateway") {
+    } else if (command === "remote" || command === "gateway" || command === "daemon") {
       if ((a === "--port" || a === "-p") && argv[i + 1]) {
         const parsed = Number.parseInt(argv[++i], 10);
         if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) remote.port = parsed;
       } else if (a === "--host" && argv[i + 1]) {
         remote.host = argv[++i];
+      } else if (a === "--tunnel" && argv[i + 1]) {
+        const tm = argv[++i].toLowerCase();
+        if (tm === "auto" || tm === "cloudflared" || tm === "tailscale" || tm === "none") {
+          remote.tunnelMode = tm;
+        }
+      } else if (a === "--no-tunnel") {
+        remote.tunnelMode = "none";
       } else if (a === "--telegram") {
         remote.withTelegram = true;
       } else if (a === "--web") {
         remote.withWeb = true;
       } else if (a === "--no-qr") {
         remote.noQr = true;
+      } else if (a === "--daemon-child") {
+        remote.daemonChild = true;
+      } else if (a === "-d" || a === "--detach" || a === "--bg") {
+        remote.detach = true;
       } else if (a === "--set-token" && argv[i + 1]) {
         remote.setToken = argv[++i];
       } else if (a === "--allow-user" && argv[i + 1]) {

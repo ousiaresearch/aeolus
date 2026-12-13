@@ -1858,6 +1858,7 @@ export function App({
 
       {state.activeOverlay === "remote" && !state.pendingPermission ? (
         <RemoteControlModal
+          cwd={cwd}
           theme={theme}
           terminalWidth={width}
           onCopyCommand={(cmd, label) => {

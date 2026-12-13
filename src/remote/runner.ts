@@ -1,26 +1,99 @@
+import { mkdirSync, openSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
+import {
+  acquireDaemonPidLock,
+  getDaemonStatus,
+  installAndStartDaemon,
+  readDaemonLogs,
+  releaseDaemonPidLock,
+  REMOTE_STDERR_LOG,
+  REMOTE_STDOUT_LOG,
+  stopDaemon,
+  uninstallDaemon,
+} from "./daemon.js";
 import { getNativeRemoteControlStatus } from "./nativeRc.js";
 import { renderQrHalfBlocks } from "./qr.js";
 import {
+  clearRemoteDaemonState,
   ensureWebBearerToken,
   loadRemoteConfig,
   loadTelegramBotToken,
+  readRemoteDaemonState,
+  REMOTE_LOGS_DIR,
   resolveTelegramAllowedUsers,
   saveRemoteConfig,
   saveTelegramBotToken,
+  writeRemoteDaemonState,
 } from "./remoteConfig.js";
 import { TelegramGateway } from "./telegram.js";
+import { startCellularTunnel, type TunnelHandle, type TunnelMode } from "./tunnel.js";
 import { startMobileWebServer, type MobileWebServerHandle } from "./webServer.js";
 
+const DEFAULT_REPO_ROOT = resolve(dirname(import.meta.path), "../..");
+
+async function waitForDaemonReady(timeoutMs = 10_000): Promise<ReturnType<typeof readRemoteDaemonState>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const st = readRemoteDaemonState();
+    if (st?.alive && (st.publicUrl || st.localUrl || st.telegramBotUsername)) {
+      return st;
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return readRemoteDaemonState();
+}
+
+async function printDaemonStatus(showQr: boolean): Promise<void> {
+  const [st, nativeRc] = await Promise.all([getDaemonStatus(), getNativeRemoteControlStatus()]);
+
+  console.log("Antigravity Remote Hub — Background Daemon Status");
+  console.log("────────────────────────────────────────────────────────────");
+  console.log(
+    `  Background Service: ${st.running ? `● RUNNING (PID ${st.pid})` : "○ stopped"}` +
+      ` · launchd plist: ${st.plistInstalled ? (st.launchdLoaded ? "installed & loaded" : "installed") : "not installed"}`,
+  );
+  if (st.state?.alive) {
+    console.log(`  Workspace:          ${st.state.cwd}`);
+    console.log(`  Session:            ${st.state.sessionId?.slice(0, 12) ?? "connecting…"}`);
+    if (st.state.telegramEnabled) {
+      console.log(
+        `  Telegram Gateway:   ● live${st.state.telegramBotUsername ? ` (@${st.state.telegramBotUsername})` : ""}`,
+      );
+    }
+    if (st.state.publicUrl) {
+      console.log(`  Cellular HTTPS PWA: ${st.state.publicUrl} (${st.state.tunnelProvider})`);
+    }
+    if (st.state.lanUrl) console.log(`  LAN Wi-Fi PWA:      ${st.state.lanUrl}`);
+    if (st.state.localUrl) console.log(`  Localhost PWA:      ${st.state.localUrl}`);
+  }
+  console.log(
+    `  Native agy RC:      ${nativeRc.running ? `● RUNNING (${nativeRc.instanceName ?? "active"})` : "○ stopped"}`,
+  );
+  console.log(`  Logs:               ${st.stdoutLog}`);
+  console.log("────────────────────────────────────────────────────────────");
+
+  if (showQr && st.state?.alive && st.state.publicUrl) {
+    try {
+      const qr = renderQrHalfBlocks(st.state.publicUrl, 2);
+      console.log("\n  Scan with iPhone Camera (works over 5G/LTE cellular):\n");
+      for (const line of qr) console.log(`  ${line}`);
+      console.log("");
+    } catch {
+      // ignore if URL too long
+    }
+  }
+}
+
 /**
- * Headless runtime entrypoint for `agy-tui remote` (Mobile Web Companion PWA)
- * and `agy-tui gateway` (First-Party Telegram Bot Gateway).
- * Both can run simultaneously (`agy-tui remote --telegram` or `agy-tui gateway --web`)
- * sharing ONE live first-party `agy acp` session!
+ * Headless runtime & background daemon manager for:
+ * - `agy-tui daemon [install|start|stop|restart|status|logs|uninstall]`
+ * - `agy-tui remote [install|start|stop|restart|status|logs|uninstall] [--telegram] [--tunnel auto|cloudflared|tailscale|none]`
+ * - `agy-tui gateway [install|start|stop|restart|status|logs|uninstall] [--web] [--set-token <t>] [--allow-user <id>]`
  */
 export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
-  // Handle one-line Telegram configuration flags before starting
+  // Handle one-line Telegram configuration flags first
   let configuredSomething = false;
   if (opts.remote.setToken) {
     saveTelegramBotToken(opts.remote.setToken);
@@ -33,35 +106,140 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
     console.log(`✓ Updated Telegram allowlist (${merged.length} user ID(s)): ${merged.join(", ")}`);
     configuredSomething = true;
   }
+  if (opts.remote.tunnelMode) {
+    saveRemoteConfig({ tunnelMode: opts.remote.tunnelMode });
+  }
 
   const cfg = loadRemoteConfig();
+  const action = opts.remote.action;
+
+  // ── Background service lifecycle actions (`install`, `start`, `stop`, `restart`, `status`, `logs`, `uninstall`) ──
+  if (action === "status") {
+    await printDaemonStatus(!opts.remote.noQr);
+    return;
+  }
+
+  if (action === "logs") {
+    console.log(readDaemonLogs(50));
+    return;
+  }
+
+  if (action === "stop") {
+    const res = await stopDaemon();
+    console.log(res.ok ? `✓ ${res.message}` : `✖ ${res.message}`);
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (action === "uninstall") {
+    const res = await uninstallDaemon();
+    console.log(res.ok ? `✓ ${res.message}` : `✖ ${res.message}`);
+    process.exit(res.ok ? 0 : 1);
+  }
+
+  if (action === "install" || action === "start" || action === "restart") {
+    // Enable both Mobile Web PWA + Telegram whenever Telegram token is configured (or explicitly requested)
+    const hasTg = Boolean(loadTelegramBotToken());
+    const withWeb = opts.command === "daemon" ? true : opts.remote.withWeb || true;
+    const withTelegram =
+      opts.command === "daemon" ? hasTg : opts.remote.withTelegram || hasTg;
+
+    if (action === "restart") {
+      await stopDaemon();
+    }
+
+    const res = await installAndStartDaemon({
+      cwd: opts.cwd,
+      port: opts.remote.port ?? cfg.webPort,
+      host: opts.remote.host ?? cfg.webHost,
+      tunnelMode: (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode,
+      withWeb,
+      withTelegram,
+    });
+    console.log(res.ok ? `✓ ${res.message}` : `✖ ${res.message}`);
+    if (!res.ok) process.exit(1);
+
+    console.log("◐ Waiting for background hub & cellular HTTPS tunnel to come online…");
+    await waitForDaemonReady(12_000);
+    await printDaemonStatus(!opts.remote.noQr);
+    return;
+  }
+
+  // ── Detached one-shot background spawn (`-d` / `--detach` / `--bg`) ──
+  if (opts.remote.detach && !opts.remote.daemonChild) {
+    mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
+    const outFd = openSync(REMOTE_STDOUT_LOG, "a");
+    const errFd = openSync(REMOTE_STDERR_LOG, "a");
+    const entryScript = join(DEFAULT_REPO_ROOT, "src", "index.tsx");
+    const childArgs = [
+      process.execPath,
+      "run",
+      entryScript,
+      opts.remote.withWeb ? "remote" : "gateway",
+      "--daemon-child",
+      "--no-qr",
+      "--cwd",
+      opts.cwd,
+      "--port",
+      String(opts.remote.port ?? cfg.webPort),
+      "--host",
+      opts.remote.host ?? cfg.webHost,
+      "--tunnel",
+      opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto",
+    ];
+    if (opts.remote.withWeb && opts.remote.withTelegram) childArgs.push("--telegram");
+    if (!opts.remote.withWeb && opts.remote.withWeb) childArgs.push("--web");
+
+    const child = Bun.spawn(childArgs, {
+      cwd: opts.cwd,
+      stdin: "ignore",
+      stdout: outFd,
+      stderr: errFd,
+      detached: true,
+    });
+    child.unref();
+    console.log(`✓ Launched background Antigravity Remote Hub (PID ${child.pid})`);
+    console.log("◐ Waiting for cellular HTTPS tunnel & Telegram gateway…");
+    await waitForDaemonReady(12_000);
+    await printDaemonStatus(!opts.remote.noQr);
+    return;
+  }
+
+  // ── Direct foreground / launchd daemon-child execution ──
   const wantWeb = opts.remote.withWeb;
   const wantTelegram = opts.remote.withTelegram;
+  const tunnelMode: TunnelMode = (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode;
 
   const tgToken = wantTelegram ? loadTelegramBotToken() : null;
   const tgAllowed = wantTelegram ? resolveTelegramAllowedUsers() : [];
 
-  if (wantTelegram && !tgToken) {
+  if (wantTelegram && !tgToken && !wantWeb) {
     console.error(`
 Telegram bot token not configured.
 
 Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   1. Message @BotFather in Telegram → /newbot → copy your bot token
-  2. Configure & launch:
+  2. Configure & install as a background macOS daemon:
      agy-tui gateway --set-token <BOT_TOKEN> --allow-user <YOUR_NUMERIC_TG_USER_ID>
-
-(Or set AGY_TUI_TELEGRAM_BOT_TOKEN and AGY_TUI_TELEGRAM_ALLOWED_USERS in your shell.)
+     agy-tui daemon install
 `);
     process.exit(configuredSomething ? 0 : 1);
   }
 
-  if (wantTelegram && tgAllowed.length === 0) {
+  // Single-instance PID lockfile prevents Telegram 409 getUpdates conflict!
+  const lock = acquireDaemonPidLock();
+  if (!lock.ok) {
+    console.error(
+      `✖ Another Antigravity Remote Hub is already running (PID ${lock.existingPid}).\n` +
+        `  Run \`agy-tui daemon status\` to inspect it or \`agy-tui daemon restart\` to restart cleanly.`,
+    );
+    process.exit(1);
+  }
+
+  if (wantTelegram && tgToken && tgAllowed.length === 0) {
     console.log(
       "⚠ Telegram allowlist is empty (fail-closed — all incoming messages will be blocked until you add your numeric user ID).",
     );
-    console.log(
-      "  Send any DM to your bot and check the logged user_id below, then run:",
-    );
+    console.log("  Send any DM to your bot and check the logged user_id, then run:");
     console.log("    agy-tui gateway --allow-user <USER_ID>\n");
   }
 
@@ -79,37 +257,86 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     `✓ Connected to ${snap.agentInfo} · session ${snap.sessionId?.slice(0, 8) ?? "?"} · model ${snap.currentModelId || "default"}`,
   );
 
-  // Also report native `agy remote-control` daemon status so operator sees all 3 channels
   const nativeRc = await getNativeRemoteControlStatus();
   console.log(
     `  Native agy remote-control: ${nativeRc.running ? `RUNNING (${nativeRc.instanceName ?? "active"})` : "stopped (start via `agy remote-control start --session`)"}`,
   );
 
   let webHandle: MobileWebServerHandle | null = null;
+  let tunnelHandle: TunnelHandle | null = null;
+  let webToken = "";
+  let publicUrlWithToken: string | null = null;
+  let telegramBotUsername: string | null = null;
+
+  const persistState = () => {
+    writeRemoteDaemonState({
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+      cwd: opts.cwd,
+      port: webHandle?.port ?? null,
+      localUrl: webHandle?.localUrl ?? null,
+      lanUrl: webHandle?.lanUrl ?? null,
+      publicUrl: publicUrlWithToken,
+      tunnelProvider: tunnelHandle?.provider ?? "none",
+      telegramEnabled: Boolean(wantTelegram && tgToken),
+      telegramBotUsername,
+      sessionId: bridge.getSnapshot().sessionId,
+    });
+  };
+
   if (wantWeb) {
-    const token = ensureWebBearerToken();
+    webToken = ensureWebBearerToken();
+    const bindHost =
+      opts.remote.host ?? (tunnelMode === "none" ? "0.0.0.0" : cfg.webHost || "127.0.0.1");
     webHandle = startMobileWebServer({
       bridge,
-      token,
-      hostname: opts.remote.host ?? cfg.webHost,
+      token: webToken,
+      hostname: bindHost,
       port: opts.remote.port ?? cfg.webPort,
     });
 
+    const tokenSuffix = `/?token=${encodeURIComponent(webToken)}`;
+    if (tunnelMode !== "none") {
+      console.log(`◐ Starting cellular HTTPS tunnel (mode=${tunnelMode})…`);
+      tunnelHandle = await startCellularTunnel({
+        mode: tunnelMode,
+        localPort: webHandle.port,
+        onLog: (line) => console.log(`[tunnel] ${line}`),
+        onUrlChanged: (newBase) => {
+          publicUrlWithToken = `${newBase}${tokenSuffix}`;
+          persistState();
+        },
+      });
+      if (tunnelHandle.publicBaseUrl) {
+        publicUrlWithToken = `${tunnelHandle.publicBaseUrl}${tokenSuffix}`;
+      } else if (tunnelHandle.error) {
+        console.log(`⚠ Cellular tunnel unavailable: ${tunnelHandle.error}`);
+      }
+    }
+
+    const bestMobileUrl =
+      publicUrlWithToken ?? webHandle.tailscaleUrl ?? webHandle.lanUrl ?? webHandle.localUrl;
+
     console.log("\n── Mobile Web Companion PWA (iPhone Safari → Add to Home Screen) ──");
+    if (publicUrlWithToken) {
+      console.log(`  Cellular HTTPS (${tunnelHandle?.provider}): ${publicUrlWithToken}`);
+    }
     if (webHandle.tailscaleUrl) console.log(`  Tailscale: ${webHandle.tailscaleUrl}`);
     if (webHandle.lanUrl) console.log(`  LAN Wi-Fi: ${webHandle.lanUrl}`);
     console.log(`  Localhost: ${webHandle.localUrl}`);
 
-    if (!opts.remote.noQr) {
+    if (!opts.remote.noQr && !opts.remote.daemonChild) {
       try {
-        const qrLines = renderQrHalfBlocks(webHandle.preferredUrl, 2);
-        console.log("\n  Scan with iPhone Camera:\n");
+        const qrLines = renderQrHalfBlocks(bestMobileUrl, 2);
+        console.log(
+          `\n  Scan with iPhone Camera${publicUrlWithToken ? " (works over 5G/LTE anywhere)" : ""}:\n`,
+        );
         for (const line of qrLines) {
           console.log(`  ${line}`);
         }
         console.log("");
       } catch {
-        // URL too long for QR; URLs printed above remain directly usable
+        // URL too long for QR
       }
     }
   }
@@ -122,6 +349,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       bridge,
       streamDebounceMs: cfg.telegramStreamDebounceMs,
       redactOutputs: cfg.redactRemoteOutputs,
+      getPublicWebUrl: () => publicUrlWithToken ?? webHandle?.tailscaleUrl ?? webHandle?.lanUrl ?? null,
       onLog: (line) => console.log(`[telegram] ${line}`),
     });
 
@@ -129,30 +357,50 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     if (!check.ok) {
       console.error(`✖ Telegram getMe failed: ${check.error}`);
       if (!wantWeb) {
+        tunnelHandle?.stop();
         bridge.close();
+        releaseDaemonPidLock();
+        clearRemoteDaemonState();
         process.exit(1);
       }
     } else {
+      telegramBotUsername = check.username ?? null;
       tgGateway.start();
       console.log(
-        `✓ Telegram Bot Gateway live as @${check.username ?? "bot"} (long polling · ${tgAllowed.length} allowlisted user(s))`,
+        `✓ Telegram Bot Gateway live as @${check.username ?? "bot"} (non-blocking polling · ${tgAllowed.length} allowlisted user(s))`,
       );
     }
   }
 
-  console.log("\nPress Ctrl+C to stop cleanly.");
+  persistState();
+
+  // Periodic heartbeat into remote-daemon.json so `daemon status` detects liveness across sleep/wake
+  const heartbeatTimer = setInterval(() => {
+    persistState();
+  }, 30_000);
+
+  if (!opts.remote.daemonChild) {
+    console.log("\nTip: Run `agy-tui daemon install` so this runs automatically in the background.");
+    console.log("Press Ctrl+C to stop cleanly.");
+  }
 
   const shutdown = () => {
+    // Hard-exit watchdog (Hermes `shutdown_watchdog` pattern) so launchd stop/restart never hangs
+    const hardExit = setTimeout(() => process.exit(0), 5000);
+    hardExit.unref();
+    clearInterval(heartbeatTimer);
     console.log("\nShutting down Antigravity Remote Hub…");
     tgGateway?.stop();
+    tunnelHandle?.stop();
     webHandle?.stop();
     bridge.close();
+    clearRemoteDaemonState();
+    releaseDaemonPidLock();
     process.exit(0);
   };
 
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  // Keep alive until signal
   await new Promise(() => {});
 }

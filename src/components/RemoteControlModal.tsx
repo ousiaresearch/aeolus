@@ -1,6 +1,12 @@
 import { useKeyboard } from "@opentui/react";
 import { useCallback, useEffect, useState } from "react";
 import {
+  getDaemonStatus,
+  installAndStartDaemon,
+  stopDaemon,
+  type DaemonStatusReport,
+} from "../remote/daemon.js";
+import {
   getNativeRemoteControlStatus,
   startNativeRemoteControl,
   stopNativeRemoteControl,
@@ -22,28 +28,37 @@ import { ModalFrame } from "../ui/ModalFrame.js";
 import { truncate } from "../utils/format.js";
 
 export interface RemoteControlModalProps {
+  cwd?: string;
   theme: AgyTheme;
   terminalWidth: number;
   /** Optional preloaded status for deterministic tests. */
   initialNativeStatus?: NativeRemoteControlStatus;
+  initialDaemonStatus?: DaemonStatusReport;
   onStartNativeRc?: () => Promise<{ ok: boolean; message: string }>;
   onStopNativeRc?: () => Promise<{ ok: boolean; message: string }>;
+  onToggleDaemon?: (currentlyRunning: boolean) => Promise<{ ok: boolean; message: string }>;
   onCopyCommand?: (cmd: string, label: string) => void;
   onClose: () => void;
 }
 
 export function RemoteControlModal({
+  cwd = process.cwd(),
   theme,
   terminalWidth,
   initialNativeStatus,
+  initialDaemonStatus,
   onStartNativeRc,
   onStopNativeRc,
+  onToggleDaemon,
   onCopyCommand,
   onClose,
 }: RemoteControlModalProps) {
   const p = theme.palette;
   const [nativeStatus, setNativeStatus] = useState<NativeRemoteControlStatus | null>(
     initialNativeStatus ?? null,
+  );
+  const [daemonStatus, setDaemonStatus] = useState<DaemonStatusReport | null>(
+    initialDaemonStatus ?? null,
   );
   const [estopPaused, setEstopPaused] = useState<boolean>(() => isEstopActive());
   const [busy, setBusy] = useState<string | null>(null);
@@ -54,27 +69,28 @@ export function RemoteControlModal({
   const endpoints = detectNetworkEndpoints();
   const hasTelegramToken = Boolean(loadTelegramBotToken());
   const allowedUsers = resolveTelegramAllowedUsers();
-  const hasWebToken = Boolean(remoteCfg.webToken || process.env.AGY_TUI_REMOTE_TOKEN || tokenVersion > 0);
+  const hasWebToken = Boolean(
+    remoteCfg.webToken || process.env.AGY_TUI_REMOTE_TOKEN || tokenVersion > 0,
+  );
+  const livePublicUrl = daemonStatus?.state?.alive ? daemonStatus.state.publicUrl : null;
   const hostHint = endpoints.tailscaleIp ?? endpoints.lanIp ?? endpoints.localhost;
-  const launchCmd =
-    hasTelegramToken && allowedUsers.length > 0
-      ? `agy-tui remote --telegram --port ${remoteCfg.webPort}`
-      : `agy-tui remote --port ${remoteCfg.webPort}`;
+  const launchCmd = "agy-tui daemon install";
 
-  const refreshNative = useCallback(async () => {
-    setBusy("Checking native agy remote-control daemon…");
+  const refreshAll = useCallback(async () => {
+    setBusy("Checking background daemon & native agy remote-control…");
     try {
-      const st = await getNativeRemoteControlStatus();
+      const [st, dSt] = await Promise.all([getNativeRemoteControlStatus(), getDaemonStatus()]);
       setNativeStatus(st);
+      setDaemonStatus(dSt);
     } finally {
       setBusy(null);
     }
   }, []);
 
   useEffect(() => {
-    if (initialNativeStatus) return;
-    void refreshNative();
-  }, [initialNativeStatus, refreshNative]);
+    if (initialNativeStatus && initialDaemonStatus) return;
+    void refreshAll();
+  }, [initialDaemonStatus, initialNativeStatus, refreshAll]);
 
   const handleToggleNative = useCallback(async () => {
     if (!nativeStatus) return;
@@ -87,20 +103,49 @@ export function RemoteControlModal({
     try {
       const res = nativeStatus.running
         ? await (onStopNativeRc ? onStopNativeRc() : stopNativeRemoteControl())
-        : await (onStartNativeRc ? onStartNativeRc() : startNativeRemoteControl({ sessionScoped: true }));
+        : await (onStartNativeRc
+            ? onStartNativeRc()
+            : startNativeRemoteControl({ sessionScoped: true }));
       setNotice({ text: res.message, tone: res.ok ? "ok" : "warn" });
       if (res.ok) {
         if (onStartNativeRc || onStopNativeRc) {
           setNativeStatus((prev) => (prev ? { ...prev, running: !prev.running } : prev));
         } else {
-          const st = await getNativeRemoteControlStatus();
-          setNativeStatus(st);
+          setNativeStatus(await getNativeRemoteControlStatus());
         }
       }
     } finally {
       setBusy(null);
     }
   }, [nativeStatus, onStartNativeRc, onStopNativeRc]);
+
+  const handleToggleDaemon = useCallback(async () => {
+    const running = Boolean(daemonStatus?.running);
+    setBusy(running ? "Stopping background Remote Hub…" : "Installing & starting launchd background Remote Hub…");
+    setNotice(null);
+    try {
+      const res = onToggleDaemon
+        ? await onToggleDaemon(running)
+        : running
+          ? await stopDaemon()
+          : await installAndStartDaemon({
+              cwd,
+              withWeb: true,
+              withTelegram: hasTelegramToken,
+              tunnelMode: remoteCfg.tunnelMode ?? "auto",
+            });
+      setNotice({ text: res.message, tone: res.ok ? "ok" : "warn" });
+      if (res.ok) {
+        if (onToggleDaemon) {
+          setDaemonStatus((prev) => (prev ? { ...prev, running: !running } : prev));
+        } else {
+          setDaemonStatus(await getDaemonStatus());
+        }
+      }
+    } finally {
+      setBusy(null);
+    }
+  }, [cwd, daemonStatus?.running, hasTelegramToken, onToggleDaemon, remoteCfg.tunnelMode]);
 
   useKeyboard((key) => {
     if (busy) return;
@@ -109,8 +154,12 @@ export function RemoteControlModal({
       return;
     }
     if (key.name === "r") {
-      void refreshNative();
+      void refreshAll();
       setEstopPaused(isEstopActive());
+      return;
+    }
+    if (key.name === "d") {
+      void handleToggleDaemon();
       return;
     }
     if (key.name === "s") {
@@ -135,31 +184,36 @@ export function RemoteControlModal({
       setNotice({ text: "Rotated Mobile Web PWA bearer token (0600)", tone: "ok" });
       return;
     }
+    if (key.name === "u" && livePublicUrl) {
+      onCopyCommand?.(livePublicUrl, "cellular HTTPS Mobile PWA URL");
+      setNotice({ text: "Copied live Cellular HTTPS PWA URL to clipboard", tone: "ok" });
+      return;
+    }
     if (key.name === "c") {
       ensureWebBearerToken();
       setTokenVersion((v) => v + 1);
-      onCopyCommand?.(launchCmd, "remote launch command");
+      onCopyCommand?.(launchCmd, "remote daemon install command");
       setNotice({ text: `Copied: ${launchCmd}`, tone: "ok" });
     }
   });
 
-  const modalW = Math.max(66, Math.min(98, terminalWidth - 6));
+  const modalW = Math.max(68, Math.min(102, terminalWidth - 6));
   const innerW = modalW - 6;
 
   return (
     <ModalFrame
       theme={theme}
       title=" ✦ Mobile & Remote Control Hub (/remote) "
-      bottomTitle=" s Native RC · p ESTOP · c Copy Cmd · Esc Close "
+      bottomTitle=" d Background Daemon · s Native RC · p ESTOP · Esc Close "
       width={modalW}
       onClose={onClose}
     >
-      {/* 1. Native agy remote-control */}
+      {/* 1. Background Daemon + Cellular HTTPS Mobile Web Companion */}
       <box
         flexDirection="column"
         border
         borderStyle="single"
-        borderColor={nativeStatus?.running ? p.success : p.border}
+        borderColor={daemonStatus?.running ? p.success : p.borderActive}
         backgroundColor={p.bgPanel}
         paddingLeft={1}
         paddingRight={1}
@@ -167,83 +221,45 @@ export function RemoteControlModal({
       >
         <box flexDirection="row" justifyContent="space-between">
           <text wrapMode="none">
-            <span fg={p.primary}>1 · Native `agy remote-control` Daemon</span>
+            <span fg={p.primary}>1 · Background Hub (`agy-tui daemon` · macOS launchd)</span>
           </text>
           <text wrapMode="none">
-            <span fg={nativeStatus?.running ? p.success : p.textMuted}>
-              {nativeStatus ? (nativeStatus.running ? "● RUNNING" : "○ stopped") : "◐ checking…"}
+            <span fg={daemonStatus?.running ? p.success : p.textMuted}>
+              {daemonStatus
+                ? daemonStatus.running
+                  ? `● RUNNING (PID ${daemonStatus.pid})`
+                  : "○ stopped"
+                : "◐ checking…"}
             </span>
           </text>
         </box>
         <text wrapMode="none">
-          <span fg={p.textMuted}>
+          <span fg={livePublicUrl ? p.success : p.text}>
             {truncate(
-              nativeStatus?.instanceName
-                ? `Instance: ${nativeStatus.instanceName}`
-                : nativeStatus?.error
-                  ? `Status note: ${nativeStatus.error}`
-                  : "Register & control Antigravity's built-in remote-control daemon",
+              livePublicUrl
+                ? `Cellular HTTPS (${daemonStatus?.state?.tunnelProvider}): ${livePublicUrl}`
+                : `Tunnel mode: ${remoteCfg.tunnelMode} (cloudflared / Tailscale HTTPS over 5G/LTE) · local ${hostHint}:${remoteCfg.webPort}`,
               innerW - 2,
             )}
           </span>
         </text>
         <text wrapMode="none">
-          <span fg={p.accent}>[s]</span>
+          <span fg={p.accent}>[d]</span>
           <span fg={p.textMuted}>
             {" "}
-            {nativeStatus?.running ? "Stop daemon" : "Start daemon (--session)"}   
+            {daemonStatus?.running ? "Stop background daemon" : "Install & start background daemon"}   
           </span>
-          <span fg={p.accent}>[r]</span>
-          <span fg={p.textMuted}> Refresh</span>
-        </text>
-      </box>
-
-      {/* 2. Mobile Web Companion PWA */}
-      <box
-        flexDirection="column"
-        border
-        borderStyle="single"
-        borderColor={p.border}
-        backgroundColor={p.bgPanel}
-        paddingLeft={1}
-        paddingRight={1}
-        flexShrink={0}
-      >
-        <box flexDirection="row" justifyContent="space-between">
-          <text wrapMode="none">
-            <span fg={p.primary}>2 · iPhone Mobile Web Companion PWA (`agy-tui remote`)</span>
-          </text>
-          <text wrapMode="none">
-            <span fg={hasWebToken ? p.success : p.accent}>
-              {hasWebToken ? "token ready" : "auto-token"}
-            </span>
-          </text>
-        </box>
-        <text wrapMode="none">
-          <span fg={p.text}>
-            {truncate(
-              `Endpoint: http://${hostHint}:${remoteCfg.webPort}${endpoints.tailscaleIp ? " (Tailscale ✓)" : endpoints.lanIp ? " (LAN Wi-Fi)" : " (localhost)"}`,
-              innerW - 2,
-            )}
-          </span>
-        </text>
-        <text wrapMode="none">
-          <span fg={p.textMuted}>
-            {truncate(
-              "Prints scannable QR code · iPhone Safari Add-to-Home-Screen · native iOS copy/paste & approvals",
-              innerW - 2,
-            )}
-          </span>
-        </text>
-        <text wrapMode="none">
+          {livePublicUrl ? (
+            <span fg={p.accent}>[u] Copy HTTPS URL   </span>
+          ) : null}
           <span fg={p.accent}>[c]</span>
           <span fg={p.textMuted}> Copy `{launchCmd}`   </span>
           <span fg={p.accent}>[t]</span>
-          <span fg={p.textMuted}> Rotate bearer token</span>
+          <span fg={p.textMuted}> Rotate token ({hasWebToken ? "set" : "auto"})</span>
         </text>
       </box>
 
-      {/* 3. Telegram Bot Gateway */}
+      {/* 2. Telegram Bot Gateway */}
       <box
         flexDirection="column"
         border
@@ -256,15 +272,17 @@ export function RemoteControlModal({
       >
         <box flexDirection="row" justifyContent="space-between">
           <text wrapMode="none">
-            <span fg={p.primary}>3 · Telegram Bot Gateway (`agy-tui gateway`)</span>
+            <span fg={p.primary}>2 · Telegram Bot Gateway (`agy-tui gateway`)</span>
           </text>
           <text wrapMode="none">
             <span fg={hasTelegramToken && allowedUsers.length > 0 ? p.success : p.warning}>
-              {hasTelegramToken && allowedUsers.length > 0
-                ? `● ready (${allowedUsers.length} user${allowedUsers.length === 1 ? "" : "s"})`
-                : hasTelegramToken
-                  ? "⚠ allowlist empty (fail-closed)"
-                  : "○ token not set"}
+              {daemonStatus?.state?.alive && daemonStatus.state.telegramBotUsername
+                ? `● @${daemonStatus.state.telegramBotUsername} (${allowedUsers.length} user)`
+                : hasTelegramToken && allowedUsers.length > 0
+                  ? `✓ ready (${allowedUsers.length} user${allowedUsers.length === 1 ? "" : "s"})`
+                  : hasTelegramToken
+                    ? "⚠ allowlist empty (fail-closed)"
+                    : "○ token not set"}
             </span>
           </text>
         </box>
@@ -272,15 +290,57 @@ export function RemoteControlModal({
           <span fg={p.textMuted}>
             {truncate(
               hasTelegramToken && allowedUsers.length > 0
-                ? "Long polling (NAT-free) · inline Approve/Deny · /status /quota /model /pivot /sessions /pause"
-                : "Configure: agy-tui gateway --set-token <BOT_TOKEN> --allow-user <YOUR_TG_USER_ID>",
+                ? "Non-blocking polling · live inline Approve/Deny + y/n · /web sends cellular PWA button"
+                : "Setup: agy-tui gateway --set-token <BOT_TOKEN> --allow-user <YOUR_TG_ID>",
               innerW - 2,
             )}
           </span>
         </text>
       </box>
 
-      {/* 4. Global ESTOP & iPhone TUI Tip */}
+      {/* 3. Native agy remote-control */}
+      <box
+        flexDirection="column"
+        border
+        borderStyle="single"
+        borderColor={nativeStatus?.running ? p.success : p.border}
+        backgroundColor={p.bgPanel}
+        paddingLeft={1}
+        paddingRight={1}
+        flexShrink={0}
+      >
+        <box flexDirection="row" justifyContent="space-between">
+          <text wrapMode="none">
+            <span fg={p.primary}>3 · Native `agy remote-control` Daemon</span>
+          </text>
+          <text wrapMode="none">
+            <span fg={nativeStatus?.running ? p.success : p.textMuted}>
+              {nativeStatus ? (nativeStatus.running ? "● RUNNING" : "○ stopped") : "◐ checking…"}
+            </span>
+          </text>
+        </box>
+        <text wrapMode="none">
+          <span fg={p.textMuted}>
+            {truncate(
+              nativeStatus?.instanceName
+                ? `Instance: ${nativeStatus.instanceName}`
+                : "Antigravity built-in remote-control daemon",
+              innerW - 2,
+            )}
+          </span>
+        </text>
+        <text wrapMode="none">
+          <span fg={p.accent}>[s]</span>
+          <span fg={p.textMuted}>
+            {" "}
+            {nativeStatus?.running ? "Stop native RC" : "Start native RC (--session)"}   
+          </span>
+          <span fg={p.accent}>[r]</span>
+          <span fg={p.textMuted}> Refresh all</span>
+        </text>
+      </box>
+
+      {/* 4. Global ESTOP Bar */}
       <box
         flexDirection="row"
         justifyContent="space-between"
@@ -298,7 +358,7 @@ export function RemoteControlModal({
           </span>
         </text>
         <text wrapMode="none">
-          <span fg={p.textMuted}>iPhone TUI: Tailscale + Blink/Termius + tmux</span>
+          <span fg={p.textMuted}>Logs: agy-tui daemon logs</span>
         </text>
       </box>
 

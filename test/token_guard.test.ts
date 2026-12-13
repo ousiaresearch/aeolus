@@ -28,12 +28,13 @@ function runHook(
   payload: Record<string, unknown>,
   envExtra?: Record<string, string>
 ): Record<string, unknown> {
+  const isolatedHome = envExtra?.HOME ?? makeTempDir();
   const proc = Bun.spawnSync(["python3", script], {
     cwd: PLUGIN_DIR,
     stdin: new TextEncoder().encode(JSON.stringify(payload)),
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, ...envExtra },
+    env: { ...process.env, HOME: isolatedHome, ...envExtra },
   });
   expect(proc.exitCode).toBe(0);
   const out = new TextDecoder().decode(proc.stdout).trim();

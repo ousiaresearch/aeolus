@@ -15,11 +15,16 @@ import { AGY_TUI_DIR } from "../store/discovery.js";
 export const REMOTE_CONFIG_PATH = join(AGY_TUI_DIR, "remote.json");
 export const TELEGRAM_TOKEN_PATH = join(AGY_TUI_DIR, "telegram.token");
 export const ESTOP_PATH = join(AGY_TUI_DIR, "ESTOP");
+export const REMOTE_DAEMON_STATE_PATH = join(AGY_TUI_DIR, "remote-daemon.json");
+export const REMOTE_DAEMON_PID_PATH = join(AGY_TUI_DIR, "remote-daemon.pid");
+export const REMOTE_LOGS_DIR = join(AGY_TUI_DIR, "logs");
 
 export interface RemoteConfig {
   webPort: number;
   webHost: string;
   webToken: string;
+  tunnelMode: "auto" | "cloudflared" | "tailscale" | "none";
+  daemonCwd?: string;
   telegramAllowedUsers: string[];
   telegramStreamDebounceMs: number;
   telegramApprovalTimeoutMs: number;
@@ -28,13 +33,77 @@ export interface RemoteConfig {
 
 export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   webPort: 8787,
-  webHost: "0.0.0.0",
+  webHost: "127.0.0.1",
   webToken: "",
+  tunnelMode: "auto",
   telegramAllowedUsers: [],
   telegramStreamDebounceMs: 900,
   telegramApprovalTimeoutMs: 300_000,
   redactRemoteOutputs: true,
 };
+
+export interface RemoteDaemonState {
+  pid: number;
+  startedAt: string;
+  cwd: string;
+  port: number | null;
+  localUrl: string | null;
+  lanUrl: string | null;
+  publicUrl: string | null;
+  tunnelProvider: string;
+  telegramEnabled: boolean;
+  telegramBotUsername: string | null;
+  sessionId: string | null;
+}
+
+export function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means process exists but owned by another user; ESRCH means dead
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === "EPERM";
+  }
+}
+
+export function readRemoteDaemonState(
+  statePath = REMOTE_DAEMON_STATE_PATH,
+): (RemoteDaemonState & { alive: boolean }) | null {
+  if (!existsSync(statePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(statePath, "utf8")) as RemoteDaemonState;
+    return {
+      ...parsed,
+      alive: isProcessAlive(parsed.pid),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writeRemoteDaemonState(
+  state: RemoteDaemonState,
+  statePath = REMOTE_DAEMON_STATE_PATH,
+): void {
+  saveJsonAtomic(statePath, state);
+  try {
+    chmodSync(statePath, 0o600);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearRemoteDaemonState(statePath = REMOTE_DAEMON_STATE_PATH): void {
+  if (existsSync(statePath)) {
+    try {
+      unlinkSync(statePath);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 export function generateSecureToken(bytes = 24): string {
   return randomBytes(bytes).toString("hex");

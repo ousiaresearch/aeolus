@@ -1,3 +1,8 @@
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { saveJsonAtomic } from "../setup/configBackup.js";
+import { AGY_TUI_DIR } from "../store/discovery.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
@@ -9,12 +14,28 @@ export interface TelegramUser {
   first_name?: string;
 }
 
+export interface TelegramPhotoSize {
+  file_id: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+export interface TelegramDocument {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   from?: TelegramUser;
   chat: { id: number; type: string };
   text?: string;
   caption?: string;
+  photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
 }
 
 export interface TelegramCallbackQuery {
@@ -41,6 +62,7 @@ export interface TelegramApiResponse<T = unknown> {
 export type TelegramApiCaller = <T = unknown>(
   method: string,
   body?: Record<string, unknown>,
+  signal?: AbortSignal,
 ) => Promise<TelegramApiResponse<T>>;
 
 export interface TelegramGatewayOptions {
@@ -50,6 +72,12 @@ export interface TelegramGatewayOptions {
   streamDebounceMs?: number;
   pollTimeoutSeconds?: number;
   redactOutputs?: boolean;
+  /** Optional path to persist processed update_ids across restarts (prevents duplicate redelivery). */
+  receiptsPath?: string;
+  /** Optional directory for inbound Telegram photos/documents. */
+  inboundDir?: string;
+  /** Returns the current cellular-reachable HTTPS Mobile Web Companion URL (with token). */
+  getPublicWebUrl?: () => string | null;
   apiCall?: TelegramApiCaller;
   onLog?: (line: string) => void;
 }
@@ -57,6 +85,28 @@ export interface TelegramGatewayOptions {
 const TELEGRAM_MAX_LEN = 4096;
 const MAX_INLINE_FLOOD_WAIT_MS = 60_000;
 const MAX_FLOOD_STRIKES = 3;
+const MAX_QUEUED_PROMPTS = 5;
+const MAX_RECEIPTS = 2048;
+const MAX_INBOUND_FILE_BYTES = 10 * 1024 * 1024;
+const POLL_STALL_WATCHDOG_MS = 90_000;
+const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+
+export const TELEGRAM_BOT_COMMANDS = [
+  { command: "web", description: "Open Mobile Web Companion PWA (HTTPS cellular link)" },
+  { command: "status", description: "Active session, model, mode & ESTOP state" },
+  { command: "quota", description: "Live Gemini & Claude/GPT dual-pool headroom" },
+  { command: "model", description: "Switch active model with inline buttons" },
+  { command: "pivot", description: "Smart dual-pool quota pivot" },
+  { command: "sessions", description: "Browse and resume recent sessions" },
+  { command: "new", description: "Start a fresh Antigravity ACP session" },
+  { command: "approve", description: "Approve pending tool permission (once)" },
+  { command: "always", description: "Approve pending tool permission (always)" },
+  { command: "deny", description: "Deny pending tool permission" },
+  { command: "stop", description: "Cancel active turn & pending approval" },
+  { command: "pause", description: "Engage global ESTOP (block approvals & prompts)" },
+  { command: "unpause", description: "Clear global ESTOP" },
+  { command: "help", description: "Show command reference" },
+];
 
 export function escapeTelegramHtml(text: string): string {
   return text
@@ -79,7 +129,6 @@ export function markdownToTelegramHtml(raw: string): string {
         const code = nl >= 0 ? inner.slice(nl + 1) : inner;
         return `<pre><code>${escapeTelegramHtml(code)}</code></pre>`;
       }
-      // Escape HTML first, then format inline code & bold safely
       const escaped = escapeTelegramHtml(part);
       return escaped
         .replace(/`([^`\n]+)`/g, "<code>$1</code>")
@@ -89,7 +138,7 @@ export function markdownToTelegramHtml(raw: string): string {
 }
 
 /**
- * UTF-16 aware Telegram message chunker (4096 code units max, inspired by Hermes `base_chunking.py`).
+ * UTF-16 aware Telegram message chunker (4096 code units max, modeled on Hermes `base_chunking.py`).
  * - Preserves fenced code blocks cleanly across chunk boundaries (closes & reopens with language tag).
  * - Splits preferentially on newline, then whitespace, and appends `(i/N)` pagination when multi-part.
  */
@@ -97,7 +146,7 @@ export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): s
   if (!text) return [];
   if (text.length <= maxLen) return [text];
 
-  const reserve = 18; // room for "\n```" + " (99/99)"
+  const reserve = 18;
   const budget = Math.max(200, maxLen - reserve);
   const rawChunks: string[] = [];
 
@@ -121,7 +170,6 @@ export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): s
       splitAt = avail;
     }
 
-    // Avoid splitting a UTF-16 surrogate pair
     const code = remaining.charCodeAt(splitAt - 1);
     if (code >= 0xd800 && code <= 0xdbff && splitAt > 1) {
       splitAt -= 1;
@@ -130,7 +178,6 @@ export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): s
     let piece = remaining.slice(0, splitAt);
     remaining = remaining.slice(splitAt).replace(/^\n/, "");
 
-    // Track fenced code blocks across chunks
     const fenceRegex = /```([a-zA-Z0-9_+-]*)/g;
     let fenceState: string | null = openFenceLang;
     let match: RegExpExecArray | null;
@@ -165,8 +212,7 @@ export function isAuthorizedTelegramUser(
 ): boolean {
   if (!user || user.is_bot) return false;
   if (allowedUsers.length === 0) return false;
-  const idStr = String(user.id);
-  return allowedUsers.includes(idStr);
+  return allowedUsers.includes(String(user.id));
 }
 
 export function createFetchTelegramApi(token: string): TelegramApiCaller {
@@ -174,21 +220,26 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
   return async <T = unknown>(
     method: string,
     body?: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
     const res = await fetch(`${baseUrl}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body ?? {}),
+      signal,
     });
-    const data = (await res.json()) as TelegramApiResponse<T>;
-    return data;
+    return (await res.json()) as TelegramApiResponse<T>;
   };
 }
 
 /**
- * First-party Antigravity Telegram Bot Gateway (`agy-tui gateway`).
- * Long-polls Telegram Bot API (zero port forwarding / NAT-friendly) and bridges messages,
- * streaming previews, slash commands, and inline Approve/Deny buttons to `RemoteAcpBridge`.
+ * First-party Antigravity Telegram Bot Gateway (`agy-tui gateway` / background `launchd` daemon).
+ *
+ * CRITICAL CONCURRENCY INVARIANT (modeled on Hermes `gateway/`):
+ * Long-running `bridge.sendPrompt()` turns ALWAYS execute detached from `pollLoop()` so
+ * `getUpdates` NEVER stalls waiting for a turn to finish — inline tool-approval `callback_query`
+ * button taps, `/approve`, `/deny`, `/stop`, `/pause`, and `/status` are processed IMMEDIATELY
+ * while a turn is mid-flight!
  */
 export class TelegramGateway {
   private opts: Required<
@@ -200,20 +251,33 @@ export class TelegramGateway {
     TelegramGatewayOptions;
   private api: TelegramApiCaller;
   private running = false;
+  private pollAbort: AbortController | null = null;
   private offset = 0;
   private activeChatId: number | null = null;
   private unsubscribeBridge: (() => void) | null = null;
+
+  // Detached turn execution + follow-up queue (prevents polling deadlocks!)
+  private activeTurnPromise: Promise<void> | null = null;
+  private promptQueue: Array<{ chatId: number; text: string }> = [];
 
   // Live streaming preview state for active turn
   private streamMessageId: number | null = null;
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
-  private streamTimer: ReturnType<typeof setTimeout> | null = null;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Active approval cards mapped by approvalId so we edit & clean up buttons on settle
-  private approvalMessages = new Map<string, { chatId: number; messageId: number; title: string }>();
+  // Active approval cards mapped by approvalId (preserves full audited prompt text on resolve!)
+  private approvalMessages = new Map<
+    string,
+    { chatId: number; messageId: number; title: string; cardText: string }
+  >();
+  private processedReceipts = new Map<number, number>();
+  private receiptsPath: string | null;
+  private inboundDir: string;
+  private lastPollActivityAt = Date.now();
+  private stallWatchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private conflictRetries = 0;
 
   constructor(opts: TelegramGatewayOptions) {
     this.opts = {
@@ -223,6 +287,63 @@ export class TelegramGateway {
       ...opts,
     };
     this.api = opts.apiCall ?? createFetchTelegramApi(opts.token);
+    this.receiptsPath =
+      opts.receiptsPath !== undefined
+        ? opts.receiptsPath
+        : opts.apiCall
+          ? null
+          : join(AGY_TUI_DIR, "telegram-receipts.json");
+    this.inboundDir = opts.inboundDir ?? join(AGY_TUI_DIR, "inbound");
+    this.loadReceipts();
+  }
+
+  private loadReceipts(): void {
+    if (!this.receiptsPath || !existsSync(this.receiptsPath)) return;
+    try {
+      const parsed = JSON.parse(readFileSync(this.receiptsPath, "utf8")) as Record<string, number>;
+      const cutoff = Date.now() - RECEIPT_TTL_MS;
+      for (const [k, ts] of Object.entries(parsed)) {
+        const id = Number.parseInt(k, 10);
+        if (Number.isFinite(id) && typeof ts === "number" && ts >= cutoff) {
+          this.processedReceipts.set(id, ts);
+        }
+      }
+    } catch {
+      // ignore corrupt receipts file
+    }
+  }
+
+  private recordReceipt(updateId: number): boolean {
+    if (this.processedReceipts.has(updateId)) return false;
+    this.processedReceipts.set(updateId, Date.now());
+    if (this.processedReceipts.size > MAX_RECEIPTS) {
+      const oldest = this.processedReceipts.keys().next().value;
+      if (oldest !== undefined) this.processedReceipts.delete(oldest);
+    }
+    if (this.receiptsPath) {
+      try {
+        saveJsonAtomic(this.receiptsPath, Object.fromEntries(this.processedReceipts));
+      } catch {
+        // non-fatal
+      }
+    }
+    return true;
+  }
+
+  private async answerCallbackSafe(
+    callbackQueryId: string,
+    text?: string,
+    showAlert = false,
+  ): Promise<void> {
+    try {
+      await this.api("answerCallbackQuery", {
+        callback_query_id: callbackQueryId,
+        ...(text ? { text: text.slice(0, 200) } : {}),
+        ...(showAlert ? { show_alert: true } : {}),
+      });
+    } catch {
+      // Swallow "query is too old" / "query id is invalid" cleanly (Hermes callback_answer.py)
+    }
   }
 
   private log(msg: string): void {
@@ -247,30 +368,74 @@ export class TelegramGateway {
     this.unsubscribeBridge = this.opts.bridge.subscribe((ev) => {
       void this.handleBridgeEvent(ev);
     });
+
+    // Clear any stale webhook and register native iPhone Telegram slash menu cleanly (non-fatal)
+    void this.api("deleteWebhook", { drop_pending_updates: false }).catch(() => {});
+    void this.api("setMyCommands", { commands: TELEGRAM_BOT_COMMANDS }).catch(() => {});
+
+    // Sleep/wake CLOSE-WAIT stall watchdog (modeled on Hermes `_check_polling_stall`)
+    this.lastPollActivityAt = Date.now();
+    this.stallWatchdogTimer = setInterval(() => {
+      if (!this.running) return;
+      const idleMs = Date.now() - this.lastPollActivityAt;
+      if (idleMs > POLL_STALL_WATCHDOG_MS && this.pollAbort) {
+        this.log(`Telegram poll stalled for ${Math.round(idleMs / 1000)}s (likely sleep/wake CLOSE-WAIT) — recycling poller…`);
+        this.lastPollActivityAt = Date.now();
+        this.pollAbort.abort();
+      }
+    }, 30_000);
+
     void this.pollLoop();
   }
 
   stop(): void {
     this.running = false;
-    this.stopTyping();
-    if (this.streamTimer) {
-      clearTimeout(this.streamTimer);
-      this.streamTimer = null;
+    if (this.stallWatchdogTimer) {
+      clearInterval(this.stallWatchdogTimer);
+      this.stallWatchdogTimer = null;
     }
+    this.pollAbort?.abort();
+    this.pollAbort = null;
+    this.stopTyping();
+    this.promptQueue = [];
     this.unsubscribeBridge?.();
     this.unsubscribeBridge = null;
+  }
+
+  /** Wait for any currently dispatched detached prompt turn (useful in tests / graceful shutdown). */
+  async waitForIdle(): Promise<void> {
+    while (this.activeTurnPromise) {
+      await this.activeTurnPromise;
+    }
   }
 
   private async pollLoop(): Promise<void> {
     let backoffMs = 1000;
     while (this.running) {
       try {
-        const res = await this.api<TelegramUpdate[]>("getUpdates", {
-          offset: this.offset,
-          timeout: this.opts.pollTimeoutSeconds,
-          allowed_updates: ["message", "callback_query"],
-        });
+        this.pollAbort = new AbortController();
+        const res = await this.api<TelegramUpdate[]>(
+          "getUpdates",
+          {
+            offset: this.offset,
+            timeout: this.opts.pollTimeoutSeconds,
+            allowed_updates: ["message", "callback_query"],
+          },
+          this.pollAbort.signal,
+        );
+        this.pollAbort = null;
+        this.lastPollActivityAt = Date.now();
+
         if (!res.ok) {
+          if (res.error_code === 409) {
+            this.conflictRetries++;
+            const waitSec = Math.min(60, 10 + this.conflictRetries * 10);
+            this.log(
+              `Telegram 409 Conflict (#${this.conflictRetries}): another poller is using this bot token (check \`agy-tui daemon status\`). Backing off ${waitSec}s…`,
+            );
+            await new Promise((r) => setTimeout(r, waitSec * 1000));
+            continue;
+          }
           const retrySec = res.parameters?.retry_after;
           const waitMs = retrySec
             ? Math.min(MAX_INLINE_FLOOD_WAIT_MS, retrySec * 1000)
@@ -280,15 +445,27 @@ export class TelegramGateway {
           backoffMs = Math.min(15_000, backoffMs * 2);
           continue;
         }
+        this.conflictRetries = 0;
         backoffMs = 1000;
         const updates = res.result ?? [];
         for (const upd of updates) {
           this.offset = Math.max(this.offset, upd.update_id + 1);
+          // Dispatch non-blocking for turns: handleUpdate itself NEVER awaits bridge.sendPrompt()!
           await this.handleUpdate(upd);
         }
       } catch (err) {
+        this.pollAbort = null;
         if (!this.running) break;
-        this.log(`Telegram poll network error: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes("abort")) {
+          // If aborted by stall watchdog while still running, loop cleanly to reconnect!
+          if (this.running) {
+            await new Promise((r) => setTimeout(r, 500));
+            continue;
+          }
+          break;
+        }
+        this.log(`Telegram poll network error: ${msg}`);
         await new Promise((r) => setTimeout(r, backoffMs));
         backoffMs = Math.min(15_000, backoffMs * 2);
       }
@@ -298,7 +475,6 @@ export class TelegramGateway {
   private startTyping(chatId: number): void {
     this.stopTyping();
     const sendTyping = () => {
-      // Pause typing indicator while awaiting an interactive tool approval
       if (this.opts.bridge.getSnapshot().pendingApproval) return;
       void this.api("sendChatAction", { chat_id: chatId, action: "typing" }).catch(() => {});
     };
@@ -340,7 +516,6 @@ export class TelegramGateway {
 
       let res = await this.api<{ message_id: number }>("sendMessage", body);
 
-      // Plain-text fallback on HTML parse error (`can't parse entities`)
       if (!res.ok && res.description?.toLowerCase().includes("parse entities")) {
         res = await this.api<{ message_id: number }>("sendMessage", {
           chat_id: chatId,
@@ -349,7 +524,6 @@ export class TelegramGateway {
         });
       }
 
-      // Bounded 429 FloodWait retry (capped at 60s inline)
       if (!res.ok && res.error_code === 429) {
         const waitMs = Math.min(
           MAX_INLINE_FLOOD_WAIT_MS,
@@ -404,7 +578,94 @@ export class TelegramGateway {
     return false;
   }
 
+  /**
+   * Dispatches a prompt on a detached async worker so `pollLoop()` NEVER blocks waiting for
+   * agent tool calls or permissions! Queues up to 5 follow-up prompts cleanly if busy.
+   */
+  private enqueuePrompt(chatId: number, text: string): void {
+    if (this.activeTurnPromise) {
+      if (this.promptQueue.length >= MAX_QUEUED_PROMPTS) {
+        void this.sendTextSafe(
+          chatId,
+          `⚠ Queue full (${MAX_QUEUED_PROMPTS} pending). Send /stop to cancel the active turn.`,
+          { disableHtml: true },
+        );
+        return;
+      }
+      this.promptQueue.push({ chatId, text });
+      void this.sendTextSafe(
+        chatId,
+        `⏳ Queued (#${this.promptQueue.length}) — will run right after the current turn. (Send /stop to interrupt.)`,
+        { disableHtml: true },
+      );
+      return;
+    }
+
+    this.activeTurnPromise = this.runTurnLoop(chatId, text).finally(() => {
+      this.activeTurnPromise = null;
+    });
+  }
+
+  private async runTurnLoop(initialChatId: number, initialText: string): Promise<void> {
+    let next: { chatId: number; text: string } | undefined = {
+      chatId: initialChatId,
+      text: initialText,
+    };
+
+    while (next && this.running) {
+      const { chatId, text } = next;
+      this.activeChatId = chatId;
+      this.resetStreamState();
+      this.startTyping(chatId);
+      try {
+        const res = await this.opts.bridge.sendPrompt(text);
+        this.stopTyping();
+        if (!res.ok && res.error) {
+          await this.sendTextSafe(chatId, `⚠ ${res.error}`, { disableHtml: true });
+        }
+      } catch (err) {
+        this.stopTyping();
+        await this.sendTextSafe(
+          chatId,
+          `⚠ Turn failed: ${err instanceof Error ? err.message : String(err)}`,
+          { disableHtml: true },
+        );
+      }
+      next = this.promptQueue.shift();
+    }
+  }
+
+  private async downloadInboundMedia(
+    fileId: string,
+    suggestedName: string,
+    fileSize?: number,
+  ): Promise<string | null> {
+    if (fileSize && fileSize > MAX_INBOUND_FILE_BYTES) return null;
+    try {
+      const info = await this.api<{ file_path?: string }>("getFile", { file_id: fileId });
+      if (!info.ok || !info.result?.file_path) return null;
+      const dlUrl = `https://api.telegram.org/file/bot${this.opts.token}/${info.result.file_path}`;
+      const res = await fetch(dlUrl);
+      if (!res.ok) return null;
+      const buf = new Uint8Array(await res.arrayBuffer());
+      if (buf.byteLength > MAX_INBOUND_FILE_BYTES) return null;
+      mkdirSync(this.inboundDir, { recursive: true });
+      const safeName = suggestedName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 64);
+      const localPath = join(
+        this.inboundDir,
+        `${Date.now()}-${randomBytes(3).toString("hex")}-${safeName}`,
+      );
+      writeFileSync(localPath, buf);
+      return localPath;
+    } catch {
+      return null;
+    }
+  }
+
   async handleUpdate(update: TelegramUpdate): Promise<void> {
+    // Dedupe Telegram update redeliveries across restarts (24h receipt store)
+    if (!this.recordReceipt(update.update_id)) return;
+
     if (update.callback_query) {
       await this.handleCallbackQuery(update.callback_query);
       return;
@@ -417,30 +678,74 @@ export class TelegramGateway {
       const uid = msg.from?.id ?? "unknown";
       const uname = msg.from?.username ? `@${msg.from.username}` : "";
       this.log(
-        `[authz] Blocked unauthorized Telegram message from user_id=${uid} ${uname} (add to telegramAllowedUsers to authorize)`,
+        `[authz] Blocked unauthorized Telegram message from user_id=${uid} ${uname} (add via: agy-tui gateway --allow-user ${uid})`,
       );
       return;
     }
 
-    const text = (msg.text ?? msg.caption ?? "").trim();
+    let text = (msg.text ?? msg.caption ?? "").trim();
+
+    // Handle iPhone photos & documents by saving locally and annotating the prompt
+    if (msg.photo && msg.photo.length > 0) {
+      const largest = msg.photo[msg.photo.length - 1];
+      const saved = await this.downloadInboundMedia(largest.file_id, "photo.jpg", largest.file_size);
+      if (saved) {
+        text = `[Attached image saved at ${saved}]\n${text || "Inspect this image."}`;
+      }
+    } else if (msg.document) {
+      const saved = await this.downloadInboundMedia(
+        msg.document.file_id,
+        msg.document.file_name || "document.bin",
+        msg.document.file_size,
+      );
+      if (saved) {
+        text = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]\n${text || "Inspect this file."}`;
+      }
+    }
+
     if (!text) return;
 
     this.activeChatId = msg.chat.id;
+
+    // Quick text-based approval shortcuts while a permission card is pending (`y`, `n`, `always`)
+    const pending = this.opts.bridge.getSnapshot().pendingApproval;
+    if (pending) {
+      const lower = text.toLowerCase();
+      if (lower === "y" || lower === "yes" || lower === "/approve") {
+        const allowOpt =
+          pending.options.find((o) => o.kind === "allow_once" || o.kind.includes("allow")) ??
+          pending.options[0];
+        const res = this.opts.bridge.respondPermission(pending.approvalId, allowOpt?.optionId ?? null);
+        await this.sendTextSafe(msg.chat.id, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          disableHtml: true,
+        });
+        return;
+      }
+      if (lower === "always" || lower === "/always") {
+        const alwaysOpt =
+          pending.options.find((o) => o.kind.includes("always")) ??
+          pending.options.find((o) => o.kind.includes("allow")) ??
+          pending.options[0];
+        const res = this.opts.bridge.respondPermission(pending.approvalId, alwaysOpt?.optionId ?? null);
+        await this.sendTextSafe(msg.chat.id, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          disableHtml: true,
+        });
+        return;
+      }
+      if (lower === "n" || lower === "no" || lower === "/deny") {
+        const res = this.opts.bridge.respondPermission(pending.approvalId, null, "Denied via Telegram");
+        await this.sendTextSafe(msg.chat.id, `✖ ${res.message}`, { disableHtml: true });
+        return;
+      }
+    }
 
     if (text.startsWith("/")) {
       await this.handleSlashCommand(msg.chat.id, text);
       return;
     }
 
-    // Regular user prompt -> stream response back to this Telegram chat
-    this.resetStreamState();
-    this.startTyping(msg.chat.id);
-    const res = await this.opts.bridge.sendPrompt(text);
-    this.stopTyping();
-
-    if (!res.ok && res.error) {
-      await this.sendTextSafe(msg.chat.id, `⚠ ${res.error}`, { disableHtml: true });
-    }
+    // Detached prompt dispatch — returns IMMEDIATELY so polling stays live for permissions!
+    this.enqueuePrompt(msg.chat.id, text);
   }
 
   private async handleSlashCommand(chatId: number, raw: string): Promise<void> {
@@ -454,14 +759,16 @@ export class TelegramGateway {
         [
           "**Antigravity First-Party Telegram Gateway**",
           "",
-          "`/status` — active session, model, mode & ESTOP state",
+          "`/web` — open Mobile Web Companion PWA (HTTPS over cellular 5G/LTE)",
+          "`/status` — active session, model, mode, queue & ESTOP state",
           "`/quota` — live Gemini & Claude/GPT dual-pool headroom",
           "`/model [name]` — tap buttons or switch model directly",
           "`/pivot [model]` — smart quota pool pivot",
           "`/sessions` — tap buttons to resume recent sessions",
           "`/resume <id>` — resume session by ID prefix",
           "`/new` — start a fresh ACP session",
-          "`/stop` — cancel active turn & pending approval",
+          "`/approve` · `/always` · `/deny` — resolve pending tool permissions (or tap buttons)",
+          "`/stop` — cancel active turn & clear queue",
           "`/pause` / `/unpause` — toggle global ESTOP",
           "",
           "Send any message to prompt Antigravity directly.",
@@ -470,14 +777,49 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/web" || cmd === "/ui" || cmd === "/pwa") {
+      const publicUrl = this.opts.getPublicWebUrl?.() ?? null;
+      if (!publicUrl) {
+        await this.sendTextSafe(
+          chatId,
+          "⚠ Cellular Mobile Web URL is not active yet. Start with `agy-tui daemon install` or `agy-tui remote --telegram --tunnel auto`.",
+          { disableHtml: true },
+        );
+        return;
+      }
+      const isHttps = publicUrl.startsWith("https://");
+      await this.sendTextSafe(
+        chatId,
+        isHttps
+          ? "**Antigravity Mobile Web Companion (Cellular HTTPS)**\nTap below on your iPhone (works over 5G/LTE anywhere — Add to Home Screen in Safari):"
+          : `**Antigravity Mobile Web Companion**\n${publicUrl}`,
+        isHttps
+          ? {
+              reply_markup: {
+                inline_keyboard: [[{ text: "🌐 Open Antigravity Mobile Cockpit", url: publicUrl }]],
+              },
+            }
+          : undefined,
+      );
+      return;
+    }
+
+    if (cmd === "/approve" || cmd === "/always" || cmd === "/deny") {
+      await this.sendTextSafe(chatId, "No pending tool permission right now.", { disableHtml: true });
+      return;
+    }
+
     if (cmd === "/status") {
       const snap = this.opts.bridge.getSnapshot();
+      const webUrl = this.opts.getPublicWebUrl?.();
       const lines = [
         `**Antigravity Status**`,
         `Session: \`${snap.sessionId?.slice(0, 10) ?? "none"}\` (${snap.sessionTitle})`,
         `Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\``,
         `State: \`${snap.activity}\` — ${snap.statusNote}`,
+        `Queued prompts: \`${this.promptQueue.length}\` · Pending approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
         `ESTOP: ${snap.paused ? "**PAUSED**" : "active (normal)"}`,
+        `Mobile Web Tunnel: ${webUrl ? "**ONLINE** (send `/web`)" : "inactive"}`,
         `Workspace: \`${snap.cwd}\``,
       ];
       await this.sendTextSafe(chatId, lines.join("\n"));
@@ -565,19 +907,29 @@ export class TelegramGateway {
     }
 
     if (cmd === "/new" || cmd === "/reset") {
+      this.promptQueue = [];
       const res = await this.opts.bridge.newSession();
       await this.sendTextSafe(chatId, `✦ ${res.message}`, { disableHtml: true });
       return;
     }
 
     if (cmd === "/stop" || cmd === "/cancel") {
+      const dropped = this.promptQueue.length;
+      this.promptQueue = [];
       this.opts.bridge.cancelTurn();
       this.stopTyping();
-      await this.sendTextSafe(chatId, "⏹ Cancelled active turn.", { disableHtml: true });
+      await this.sendTextSafe(
+        chatId,
+        dropped > 0
+          ? `⏹ Cancelled active turn and cleared ${dropped} queued prompt(s).`
+          : "⏹ Cancelled active turn.",
+        { disableHtml: true },
+      );
       return;
     }
 
     if (cmd === "/pause") {
+      this.promptQueue = [];
       this.opts.bridge.setPaused(true, "Paused from Telegram /pause");
       await this.sendTextSafe(
         chatId,
@@ -592,23 +944,13 @@ export class TelegramGateway {
       return;
     }
 
-    // Forward unrecognized slash commands (like /compact, /plan) straight to agy acp
-    this.resetStreamState();
-    this.startTyping(chatId);
-    const res = await this.opts.bridge.sendPrompt(raw);
-    this.stopTyping();
-    if (!res.ok && res.error) {
-      await this.sendTextSafe(chatId, `⚠ ${res.error}`, { disableHtml: true });
-    }
+    // Forward unrecognized slash commands (like /compact, /plan) detached!
+    this.enqueuePrompt(chatId, raw);
   }
 
   private async handleCallbackQuery(cb: TelegramCallbackQuery): Promise<void> {
     if (!isAuthorizedTelegramUser(cb.from, this.opts.allowedUsers)) {
-      await this.api("answerCallbackQuery", {
-        callback_query_id: cb.id,
-        text: "Unauthorized",
-        show_alert: true,
-      });
+      await this.answerCallbackSafe(cb.id, "Unauthorized", true);
       return;
     }
 
@@ -620,10 +962,7 @@ export class TelegramGateway {
       const [, approvalId, choice] = data.split(":");
       const pending = this.opts.bridge.getSnapshot().pendingApproval;
       if (!pending || pending.approvalId !== approvalId) {
-        await this.api("answerCallbackQuery", {
-          callback_query_id: cb.id,
-          text: "Already resolved or expired",
-        });
+        await this.answerCallbackSafe(cb.id, "Already resolved or expired");
         return;
       }
 
@@ -634,10 +973,7 @@ export class TelegramGateway {
       }
 
       const res = this.opts.bridge.respondPermission(approvalId, optionId);
-      await this.api("answerCallbackQuery", {
-        callback_query_id: cb.id,
-        text: res.message.slice(0, 180),
-      });
+      await this.answerCallbackSafe(cb.id, res.message);
       return;
     }
 
@@ -646,11 +982,11 @@ export class TelegramGateway {
       const idx = Number.parseInt(data.slice(3), 10);
       const model = this.opts.bridge.getSnapshot().models[idx];
       if (!model) {
-        await this.api("answerCallbackQuery", { callback_query_id: cb.id, text: "Model not found" });
+        await this.answerCallbackSafe(cb.id, "Model not found");
         return;
       }
       const res = await this.opts.bridge.setModel(model.modelId);
-      await this.api("answerCallbackQuery", { callback_query_id: cb.id, text: res.message });
+      await this.answerCallbackSafe(cb.id, res.message);
       if (chatId && cb.message?.message_id) {
         await this.editMessageSafe(chatId, cb.message.message_id, `✓ ${res.message}`, {
           inline_keyboard: [],
@@ -663,7 +999,7 @@ export class TelegramGateway {
     if (data.startsWith("rs:")) {
       const sid = data.slice(3);
       const res = await this.opts.bridge.resumeSession(sid);
-      await this.api("answerCallbackQuery", { callback_query_id: cb.id, text: res.message });
+      await this.answerCallbackSafe(cb.id, res.message);
       if (chatId && cb.message?.message_id) {
         await this.editMessageSafe(chatId, cb.message.message_id, `✓ ${res.message}`, {
           inline_keyboard: [],
@@ -672,7 +1008,7 @@ export class TelegramGateway {
       return;
     }
 
-    await this.api("answerCallbackQuery", { callback_query_id: cb.id });
+    await this.answerCallbackSafe(cb.id);
   }
 
   private resetStreamState(): void {
@@ -680,10 +1016,6 @@ export class TelegramGateway {
     this.streamLastSentAt = 0;
     this.streamLastSentLen = 0;
     this.streamFloodStrikes = 0;
-    if (this.streamTimer) {
-      clearTimeout(this.streamTimer);
-      this.streamTimer = null;
-    }
   }
 
   private async handleBridgeEvent(event: BridgeEvent): Promise<void> {
@@ -730,7 +1062,6 @@ export class TelegramGateway {
           await this.sendTextSafe(chatId, finalText);
         }
       } else {
-        // Delete preview and send properly chunked final messages if >4096 chars
         if (this.streamMessageId !== null) {
           await this.api("deleteMessage", {
             chat_id: chatId,
@@ -753,23 +1084,17 @@ export class TelegramGateway {
       if (card) {
         this.approvalMessages.delete(event.approvalId);
         const statusLine = event.optionId
-          ? `✓ Approved (${event.optionId})`
-          : `✖ ${event.reason ?? "Denied"}`;
-        await this.editMessageSafe(
-          card.chatId,
-          card.messageId,
-          `**Permission:** ${card.title}\n${statusLine}`,
-          { inline_keyboard: [] },
-        );
+          ? `— ✓ Approved (${event.optionId})`
+          : `— ✖ ${event.reason ?? "Denied"}`;
+        // Preserve full audited command text in chat (Hermes `edit_keeping_prompt` invariant!)
+        const updatedText = `${card.cardText}\n\n${statusLine}`;
+        await this.editMessageSafe(card.chatId, card.messageId, updatedText, {
+          inline_keyboard: [],
+        });
       }
     }
   }
 
-  /**
-   * Anti-truncation approval card:
-   * If payload exceeds 1800 chars, sends verbatim payload first so user never blindly approves clipped text.
-   * Uses compact <64-byte callback_data tokens (`ap:<id>:<idx>`).
-   */
   private async sendApprovalCard(chatId: number, approval: PendingApproval): Promise<void> {
     const rawPayload =
       typeof approval.rawInput === "string"
@@ -783,9 +1108,9 @@ export class TelegramGateway {
         chatId,
         `⚠ Full payload for **${approval.title}**:\n\`\`\`\n${scrubbedPayload}\n\`\`\``,
       );
-      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n(Full payload shown above — tap an option below.)`;
+      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n(Full payload shown above — tap a button or reply y / always / n.)`;
     } else {
-      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n\`\`\`\n${scrubbedPayload}\n\`\`\``;
+      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n\`\`\`\n${scrubbedPayload}\n\`\`\`\nTap a button or reply \`y\` / \`always\` / \`n\`.`;
     }
 
     const row: Array<{ text: string; callback_data: string }> = approval.options.map((opt, idx) => ({
@@ -796,7 +1121,6 @@ export class TelegramGateway {
       row.push({ text: "Deny", callback_data: `ap:${approval.approvalId}:deny` });
     }
 
-    // Group buttons 2 per row for easy thumb taps on iPhone
     const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
     for (let i = 0; i < row.length; i += 2) {
       keyboard.push(row.slice(i, i + 2));
@@ -810,6 +1134,7 @@ export class TelegramGateway {
         chatId,
         messageId: msgId,
         title: approval.title,
+        cardText,
       });
     }
   }

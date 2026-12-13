@@ -9,10 +9,19 @@ import { RemoteControlModal } from "../src/components/RemoteControlModal.js";
 import { isModalLayer, resolveActiveFocusLayer } from "../src/keys/focusLayers.js";
 import { RemoteAcpBridge, type AcpClientLike } from "../src/remote/acpBridge.js";
 import {
+  acquireDaemonPidLock,
+  buildLaunchdPlistXml,
+  installAndStartDaemon,
+  releaseDaemonPidLock,
+  stopDaemon,
+  uninstallDaemon,
+} from "../src/remote/daemon.js";
+import {
   parseNativeRemoteControlStatus,
   startNativeRemoteControl,
   stopNativeRemoteControl,
 } from "../src/remote/nativeRc.js";
+import { parseCloudflaredUrlFromLog } from "../src/remote/tunnel.js";
 import { generateQrMatrix, renderQrHalfBlocks } from "../src/remote/qr.js";
 import {
   constantTimeTokenEqual,
@@ -552,6 +561,29 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
         theme={resolveTheme("neon-10")}
         terminalWidth={104}
         initialNativeStatus={{ running: false, instanceName: null, rawOutput: "not running" }}
+        initialDaemonStatus={{
+          plistInstalled: true,
+          plistPath: "/tmp/com.agy-tui.remote.plist",
+          launchdLoaded: true,
+          running: true,
+          pid: 12345,
+          state: {
+            pid: 12345,
+            startedAt: "2026-12-13T12:00:00Z",
+            cwd: "/tmp",
+            port: 8787,
+            localUrl: "http://127.0.0.1:8787/?token=abc",
+            lanUrl: null,
+            publicUrl: "https://cool-demo.trycloudflare.com/?token=abc",
+            tunnelProvider: "cloudflared",
+            telegramEnabled: true,
+            telegramBotUsername: "agy_bot",
+            sessionId: "sess-1",
+            alive: true,
+          },
+          stdoutLog: "/tmp/remote.log",
+          stderrLog: "/tmp/remote.err.log",
+        }}
         onStartNativeRc={async () => {
           started = true;
           return { ok: true, message: "Native RC started" };
@@ -568,9 +600,10 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       await renderOnce();
       let frame = captureCharFrame();
       expect(frame).toContain("Mobile & Remote Control Hub");
-      expect(frame).toContain("Native `agy remote-control` Daemon");
-      expect(frame).toContain("iPhone Mobile Web Companion PWA");
+      expect(frame).toContain("Background Hub");
+      expect(frame).toContain("cool-demo.trycloudflare.com");
       expect(frame).toContain("Telegram Bot Gateway");
+      expect(frame).toContain("Native `agy remote-control` Daemon");
 
       // Press 's' to start native RC mock
       mockInput.pressKey("s");
@@ -580,12 +613,263 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       frame = captureCharFrame();
       expect(frame).toContain("● RUNNING");
 
-      // Press 'c' to copy launch command
+      // Press 'c' to copy daemon install command
       mockInput.pressKey("c");
       await renderOnce();
-      expect(copiedCmd).toContain("agy-tui remote");
+      expect(copiedCmd).toContain("agy-tui daemon install");
     } finally {
       renderer.destroy();
     }
+  });
+
+  test("TelegramGateway polls and resolves inline permissions CONCURRENTLY while a prompt turn is blocked", async () => {
+    const dir = makeTempDir("agy-tg-concurrent-");
+    const receiptsPath = join(dir, "receipts.json");
+
+    // Simulate a real `agy acp` turn that blocks until permission is approved via Telegram!
+    let resolvePermWaiter!: (opt: string | null) => void;
+    const permPromise = new Promise<string | null>((res) => {
+      resolvePermWaiter = res;
+    });
+
+    const mock = createMockAcpController(async (_text, opts) => {
+      opts.onPermissionRequest?.({
+        rpcId: 501,
+        sessionId: "sess-remote-001",
+        toolCall: { title: "Run bun test", kind: "execute", rawInput: { cmd: "bun test" } },
+        options: [
+          { optionId: "allow_once", name: "Allow Once", kind: "allow_once" },
+          { optionId: "deny", name: "Deny", kind: "reject_once" },
+        ],
+      });
+      const chosen = await permPromise;
+      opts.onSessionUpdate?.("sess-remote-001", {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: chosen ? "Tests passed after approval!" : "Denied by user." },
+      });
+      return { stopReason: "end_turn" };
+    });
+    const origRespond = mock.client.respondPermission.bind(mock.client);
+    mock.client.respondPermission = (rpcId, optionId) => {
+      origRespond(rpcId, optionId);
+      resolvePermWaiter(optionId);
+    };
+
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath: join(dir, "ESTOP"),
+      fetchQuota: async () => SAMPLE_USAGE,
+      createClient: (opts) => {
+        mock.opts = opts;
+        return mock.client;
+      },
+    });
+    await bridge.start();
+
+    let pollCount = 0;
+    let approvalCardSent = false;
+    let approvalCardMsgId = 0;
+    let nextMsgId = 300;
+    const sentTexts: string[] = [];
+    const editedTexts: string[] = [];
+
+    const gateway = new TelegramGateway({
+      token: "12345:CONCURRENT",
+      allowedUsers: ["777"],
+      bridge,
+      receiptsPath,
+      getPublicWebUrl: () => "https://cellular-test.trycloudflare.com/?token=tok123",
+      apiCall: async <T,>(method: string, body?: Record<string, unknown>): Promise<TelegramApiResponse<T>> => {
+        if (method === "getUpdates") {
+          pollCount++;
+          if (pollCount === 1) {
+            return {
+              ok: true,
+              result: [
+                {
+                  update_id: 10,
+                  message: {
+                    message_id: 10,
+                    from: { id: 777 },
+                    chat: { id: 777, type: "private" },
+                    text: "run the test suite",
+                  },
+                },
+              ] as T,
+            };
+          }
+          if (pollCount === 2) {
+            // Wait briefly for the detached turn to emit the permission card
+            for (let i = 0; i < 30 && !approvalCardSent; i++) {
+              await new Promise((r) => setTimeout(r, 10));
+            }
+            const apId = bridge.getSnapshot().pendingApproval?.approvalId;
+            return {
+              ok: true,
+              result: apId
+                ? ([
+                    {
+                      update_id: 11,
+                      callback_query: {
+                        id: "cb-live-approve",
+                        from: { id: 777 },
+                        message: { message_id: approvalCardMsgId, chat: { id: 777, type: "private" } },
+                        data: `ap:${apId}:0`,
+                      },
+                    },
+                  ] as T)
+                : ([] as T),
+            };
+          }
+          if (pollCount === 3) {
+            // Also test `/web` cellular HTTPS button + duplicate update_id 10 (must be deduped!)
+            return {
+              ok: true,
+              result: [
+                {
+                  update_id: 10,
+                  message: {
+                    message_id: 10,
+                    from: { id: 777 },
+                    chat: { id: 777, type: "private" },
+                    text: "DUPLICATE_SHOULD_NOT_RUN",
+                  },
+                },
+                {
+                  update_id: 12,
+                  message: {
+                    message_id: 12,
+                    from: { id: 777 },
+                    chat: { id: 777, type: "private" },
+                    text: "/web",
+                  },
+                },
+              ] as T,
+            };
+          }
+          await new Promise((r) => setTimeout(r, 40));
+          return { ok: true, result: [] as T };
+        }
+        if (method === "sendMessage") {
+          const mid = ++nextMsgId;
+          const txt = String(body?.text ?? "");
+          sentTexts.push(txt);
+          if (txt.includes("Permission Required")) {
+            approvalCardSent = true;
+            approvalCardMsgId = mid;
+          }
+          return { ok: true, result: { message_id: mid } as T };
+        }
+        if (method === "editMessageText") {
+          editedTexts.push(String(body?.text ?? ""));
+          return { ok: true, result: true as T };
+        }
+        return { ok: true, result: true as T };
+      },
+    });
+
+    gateway.start();
+    // Wait until poll 3 has run and the detached prompt turn has completed after approval!
+    for (let i = 0; i < 60 && pollCount < 3; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    await gateway.waitForIdle();
+    await new Promise((r) => setTimeout(r, 25));
+    gateway.stop();
+    bridge.close();
+
+    // Proves pollLoop NEVER deadlocked — it received update 11 WHILE update 10 was blocked!
+    expect(pollCount).toBeGreaterThanOrEqual(3);
+    expect(mock.lastPermissionResponse).toEqual({ rpcId: 501, optionId: "allow_once" });
+    expect(sentTexts.some((t) => t.includes("Tests passed after approval!"))).toBe(true);
+    // Audited approval card edit preserved original command text + appended decision!
+    expect(
+      editedTexts.some((t) => t.includes("Run bun test") && t.includes("Approved (allow_once)")),
+    ).toBe(true);
+    // /web sent the Cellular HTTPS Mobile Web Companion link
+    expect(sentTexts.some((t) => t.includes("Cellular HTTPS"))).toBe(true);
+    // Duplicate update_id 10 was dropped cleanly by receipts
+    expect(sentTexts.some((t) => t.includes("DUPLICATE_SHOULD_NOT_RUN"))).toBe(false);
+  });
+
+  test("Cellular tunnel URL parser & macOS launchd daemon plist/lockfile/lifecycle work cleanly", async () => {
+    const sampleLog = `2026-12-13 INF |  Your quick Tunnel has been created! Visit it at:
+2026-12-13 INF |  https://solar-prism-42.trycloudflare.com  |`;
+    expect(parseCloudflaredUrlFromLog(sampleLog)).toBe("https://solar-prism-42.trycloudflare.com");
+    expect(parseCloudflaredUrlFromLog("no url yet")).toBeNull();
+
+    // CLI daemon & tunnel flags
+    const dInstall = parseCliArgs(["daemon", "install", "--tunnel", "cloudflared"]);
+    expect(dInstall.command).toBe("daemon");
+    expect(dInstall.remote.action).toBe("install");
+    expect(dInstall.remote.tunnelMode).toBe("cloudflared");
+
+    const rDetach = parseCliArgs(["remote", "--telegram", "-d", "--tunnel", "auto"]);
+    expect(rDetach.remote.detach).toBe(true);
+    expect(rDetach.remote.tunnelMode).toBe("auto");
+
+    // Launchd plist verification
+    const plist = buildLaunchdPlistXml({
+      bunBin: "/opt/homebrew/bin/bun",
+      entryScript: "/Users/test/agy-tui/src/index.tsx",
+      cwd: "/Users/test/project",
+      port: 8787,
+      host: "127.0.0.1",
+      tunnelMode: "auto",
+      withWeb: true,
+      withTelegram: true,
+      homeDir: "/Users/test",
+    });
+    expect(plist).toContain("com.agy-tui.remote");
+    expect(plist).toContain("<key>NumberOfFiles</key>");
+    expect(plist).toContain("<integer>4096</integer>");
+    expect(plist).toContain("<key>ExitTimeOut</key>");
+    expect(plist).toContain("/Users/test/.local/bin");
+    expect(plist).toContain("--daemon-child");
+    expect(plist).toContain("--tunnel");
+
+    // PID lockfile prevents duplicate live instance
+    const dir = makeTempDir("agy-daemon-");
+    const pidPath = join(dir, "remote-daemon.pid");
+    expect(acquireDaemonPidLock(pidPath, process.pid).ok).toBe(true);
+    // Different PID sees current live process.pid holding the lock -> rejected!
+    const dup = acquireDaemonPidLock(pidPath, process.pid + 99999);
+    expect(dup.ok).toBe(false);
+    expect(dup.existingPid).toBe(process.pid);
+    releaseDaemonPidLock(pidPath, process.pid);
+    expect(existsSync(pidPath)).toBe(false);
+
+    // Install / stop / uninstall lifecycle with mock launchctl
+    const plistPath = join(dir, "com.agy-tui.remote.plist");
+    const launchctlCalls: string[][] = [];
+    const mockRun = async (cmd: string[]) => {
+      launchctlCalls.push(cmd);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const inst = await installAndStartDaemon({
+      cwd: dir,
+      plistPath,
+      runCommand: mockRun,
+    });
+    expect(inst.ok).toBe(true);
+    expect(existsSync(plistPath)).toBe(true);
+    expect(launchctlCalls.some((c) => c[1] === "bootstrap")).toBe(true);
+
+    const stopped = await stopDaemon({
+      plistPath,
+      statePath: join(dir, "state.json"),
+      pidPath,
+      runCommand: mockRun,
+    });
+    expect(stopped.ok).toBe(true);
+
+    const removed = await uninstallDaemon({
+      plistPath,
+      statePath: join(dir, "state.json"),
+      pidPath,
+      runCommand: mockRun,
+    });
+    expect(removed.ok).toBe(true);
+    expect(existsSync(plistPath)).toBe(false);
   });
 });

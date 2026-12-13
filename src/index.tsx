@@ -25,8 +25,9 @@ function printHelp() {
 Usage:
   agy-tui [options]
   agy-tui setup [section] [setup-options]
-  agy-tui remote [--port 8787] [--host 0.0.0.0] [--telegram] [--no-qr]
-  agy-tui gateway [--web] [--set-token <token>] [--allow-user <tg_id>]
+  agy-tui daemon [install|start|stop|restart|status|logs|uninstall]
+  agy-tui remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared|tailscale|none] [-d]
+  agy-tui gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
 
 Options:
   --cwd <path>          Working directory for the session (default: current dir)
@@ -48,14 +49,18 @@ Setup Subcommand:
   --reset               Reset defaults after creating a timestamped backup
   --non-interactive     Print plain-text readiness report & exit (auto in non-TTY/CI)
 
-Mobile & Remote Control:
-  agy-tui remote        Launch iPhone Mobile Web Companion PWA + scannable QR code
-  agy-tui remote --telegram   Run Mobile Web PWA + Telegram Bot Gateway on one agy acp session
-  agy-tui gateway       Run Telegram Bot Gateway (long polling, fail-closed user ID allowlist)
-  --port, -p <port>     Port for Mobile Web PWA (default: 8787)
-  --host <ip>           Bind address for Mobile Web PWA (default: 0.0.0.0)
-  --set-token <token>   Save @BotFather Telegram bot token locally (0600)
-  --allow-user <ids>    Add numeric Telegram user ID(s) to allowlist (comma-separated)
+Mobile & Remote Control (Cellular 5G/LTE + Background Daemon):
+  agy-tui daemon install      Install & start macOS launchd background hub (PWA + Cellular HTTPS + Telegram)
+  agy-tui daemon status|logs|restart|stop|uninstall
+  agy-tui remote              Run iPhone Mobile Web Companion PWA + cellular HTTPS tunnel + QR code
+  agy-tui remote --telegram   Run Mobile Web PWA + Telegram Gateway together on one agy acp session
+  agy-tui gateway             Run Telegram Bot Gateway (non-blocking polling, inline Approve/Deny)
+  --tunnel <mode>             Cellular HTTPS tunnel: auto (default) | cloudflared | tailscale | none
+  -d, --detach                Detach and run in the background immediately
+  --port, -p <port>           Local port for Mobile Web PWA (default: 8787)
+  --host <ip>                 Bind address (default: 127.0.0.1 when tunneled, 0.0.0.0 with --no-tunnel)
+  --set-token <token>         Save @BotFather Telegram bot token locally (0600)
+  --allow-user <ids>          Add numeric Telegram user ID(s) to allowlist (comma-separated)
 `);
 }
 
@@ -156,7 +161,7 @@ async function main() {
     process.exit(0);
   }
 
-  if (opts.command === "remote" || opts.command === "gateway") {
+  if (opts.command === "remote" || opts.command === "gateway" || opts.command === "daemon") {
     await runRemoteDaemon(opts);
     return;
   }
