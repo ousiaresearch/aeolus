@@ -85,6 +85,8 @@ export interface LoopState {
   nextTickAt: number | null;
   lastTickAt: number | null;
   lastOutcome: string;
+  /** SHA-256 progress fingerprint from the previous tick (reply + tools + workspace diff) to drive real backoff. */
+  lastProgressFingerprint?: string;
   startedAt: string;
 }
 
@@ -615,10 +617,105 @@ export function containsLoopSentinel(text: string, sentinel = LOOP_SENTINEL): bo
   return re.test(text);
 }
 
+/**
+ * Polls a `waiting_pid` standing goal to see if the external PID has exited (or ESTOP engaged).
+ * Used by the 5s PID-liveness interval in `useAutonomy` so `--wait-pid` goals automatically launch!
+ */
+export function pollWaitingGoal(
+  goal: GoalContract | null,
+  options: {
+    pidAliveCheck?: (pid: number) => boolean;
+    estopPath?: string;
+  } = {},
+): { readyToLaunch: boolean; nextGoal: GoalContract | null; reason: string } {
+  if (!goal || goal.status !== "waiting_pid") {
+    return { readyToLaunch: false, nextGoal: goal, reason: "Goal is not waiting on a PID" };
+  }
+  const estopPath = options.estopPath ?? ESTOP_PATH;
+  if (isEstopActive(estopPath)) {
+    const paused: GoalContract = {
+      ...goal,
+      status: "paused_estop",
+      updatedAt: new Date().toISOString(),
+    };
+    return {
+      readyToLaunch: false,
+      nextGoal: paused,
+      reason: `ESTOP active (${readEstopReason(estopPath)})`,
+    };
+  }
+  const pidAlive = options.pidAliveCheck ?? isProcessAlive;
+  if (goal.waitPid && pidAlive(goal.waitPid)) {
+    return {
+      readyToLaunch: false,
+      nextGoal: goal,
+      reason: `PID ${goal.waitPid} still running`,
+    };
+  }
+  const launched: GoalContract = {
+    ...goal,
+    status: "active",
+    iterations: Math.max(1, goal.iterations + 1),
+    updatedAt: new Date().toISOString(),
+  };
+  return {
+    readyToLaunch: true,
+    nextGoal: launched,
+    reason: goal.waitPid ? `PID ${goal.waitPid} exited` : "Wait barrier cleared",
+  };
+}
+
+/**
+ * Computes a normalized SHA-256 fingerprint of a loop turn's assistant reply, tool calls,
+ * and workspace diff so `advanceLoopAfterTurn` detects genuine progress instead of
+ * unconditionally escalating backoff on every tick.
+ */
+export function computeLoopProgressFingerprint(
+  assistantReply: string,
+  toolSummaries: readonly string[] = [],
+  gitStatusSummary = "",
+): string {
+  const normalizedReply = assistantReply
+    .replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b/g, "<ts>")
+    .replace(/\b\d+(?:\.\d+)?\s*(?:ms|s)\b/gi, "<dur>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  const payload = JSON.stringify({
+    reply: normalizedReply,
+    tools: toolSummaries,
+    git: gitStatusSummary.trim(),
+  });
+  return createHash("sha256").update(payload).digest("hex").slice(0, 16);
+}
+
+/** Fast non-throwing workspace diff snapshot (`git status --porcelain`) for loop progress detection. */
+export function readWorkspaceDiffFingerprint(cwd: string): string {
+  try {
+    const proc = Bun.spawnSync(["git", "status", "--porcelain"], {
+      cwd,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    if (proc.exitCode === 0) {
+      return proc.stdout.toString("utf8").trim().slice(0, 4000);
+    }
+  } catch {
+    // non-git workspace
+  }
+  return "";
+}
+
 export function advanceLoopAfterTurn(
   loop: LoopState,
   assistantReply: string,
-  options: { nowMs?: number; estopPath?: string; hadProgress?: boolean } = {},
+  options: {
+    nowMs?: number;
+    estopPath?: string;
+    hadProgress?: boolean;
+    progressFingerprint?: string;
+  } = {},
 ): { nextState: LoopState; delayMs: number | null; reason: string } {
   const nowMs = options.nowMs ?? Date.now();
   const estopPath = options.estopPath ?? ESTOP_PATH;
@@ -668,7 +765,21 @@ export function advanceLoopAfterTurn(
     };
   }
 
-  const nextNoProgress = options.hadProgress ? 0 : loop.consecutiveNoProgress + 1;
+  let effectiveHadProgress: boolean;
+  if (options.hadProgress !== undefined) {
+    effectiveHadProgress = options.hadProgress;
+  } else if (options.progressFingerprint !== undefined) {
+    if (loop.lastProgressFingerprint === undefined) {
+      // First tick counts as progress if the model produced a non-empty reply or tool/workspace activity
+      effectiveHadProgress = assistantReply.trim().length > 0;
+    } else {
+      effectiveHadProgress = options.progressFingerprint !== loop.lastProgressFingerprint;
+    }
+  } else {
+    effectiveHadProgress = false;
+  }
+
+  const nextNoProgress = effectiveHadProgress ? 0 : loop.consecutiveNoProgress + 1;
   const delayMs = computeLoopBackoffMs(
     nextNoProgress,
     loop.baseDelayMs,
@@ -676,7 +787,8 @@ export function advanceLoopAfterTurn(
     loop.backoffFactor,
   );
 
-  const reason = `Next tick ${loop.tick + 1}/${loop.maxTicks} in ${Math.round(delayMs / 1000)}s`;
+  const progressTag = effectiveHadProgress ? "progress" : `no-change ×${nextNoProgress}`;
+  const reason = `Next tick ${loop.tick + 1}/${loop.maxTicks} in ${Math.round(delayMs / 1000)}s (${progressTag})`;
   return {
     nextState: {
       ...loop,
@@ -685,6 +797,7 @@ export function advanceLoopAfterTurn(
       lastTickAt: nowMs,
       nextTickAt: nowMs + delayMs,
       lastOutcome: reason,
+      lastProgressFingerprint: options.progressFingerprint ?? loop.lastProgressFingerprint,
     },
     delayMs,
     reason,

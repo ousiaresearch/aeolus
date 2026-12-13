@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRe
 import type { AgyAcpClient } from "../acp/client.js";
 import { isEstopActive } from "../remote/remoteConfig.js";
 import type { AppAction, AppState } from "../store/appStore.js";
-import { saveGoalContract, type GoalContract, type LoopState } from "../store/autonomy.js";
+import {
+  buildGoalPrompt,
+  pollWaitingGoal,
+  saveGoalContract,
+  type GoalContract,
+  type LoopState,
+} from "../store/autonomy.js";
 import { WakeLockController } from "../store/composerUtils.js";
 import {
   executeStopFanOut,
@@ -20,6 +26,7 @@ export interface UseAutonomyOptions {
   isOffline: boolean;
   clientRef: MutableRefObject<AgyAcpClient | null>;
   ephemeralForkBuffersRef: MutableRefObject<Map<string, string>>;
+  onTriggerPromptRef?: MutableRefObject<((prompt: string) => Promise<void>) | null>;
   showToast: (message: string, level?: ToastLevel) => void;
 }
 
@@ -42,6 +49,7 @@ export function useAutonomy({
   isOffline,
   clientRef,
   ephemeralForkBuffersRef,
+  onTriggerPromptRef,
   showToast,
 }: UseAutonomyOptions): AutonomyController {
   const bgJobsRef = useRef<BackgroundJobRegistry>(new BackgroundJobRegistry());
@@ -156,6 +164,31 @@ export function useAutonomy({
     }, 60_000);
     return () => clearInterval(timer);
   }, [dispatch, isOffline]);
+
+  // 5s PID-liveness poller for `/goal --wait-pid <pid>` so waiting goals automatically launch on PID exit
+  useEffect(() => {
+    if (isOffline || state.goalContract?.status !== "waiting_pid") return;
+    const poll = () => {
+      const current = goalContractRef.current;
+      const res = pollWaitingGoal(current);
+      if (res.readyToLaunch && res.nextGoal) {
+        saveGoalContract(res.nextGoal);
+        dispatch({ type: "SET_GOAL", goal: res.nextGoal });
+        showToast(
+          `◈ ${res.reason} — launching standing goal (${res.nextGoal.objective.slice(0, 36)})`,
+          "success",
+        );
+        const promptText = buildGoalPrompt(res.nextGoal);
+        void onTriggerPromptRef?.current?.(promptText);
+      } else if (res.nextGoal && res.nextGoal !== current) {
+        saveGoalContract(res.nextGoal);
+        dispatch({ type: "SET_GOAL", goal: res.nextGoal });
+        showToast(`◈ Waiting goal paused: ${res.reason}`, "warning");
+      }
+    };
+    const timer = setInterval(poll, 5_000);
+    return () => clearInterval(timer);
+  }, [dispatch, isOffline, onTriggerPromptRef, showToast, state.goalContract?.status]);
 
   return {
     bgJobsRef,

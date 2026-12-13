@@ -304,13 +304,15 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/rewind",
-    desc: "Rewind last conversation turn + restore matching shadow-git checkpoint (Esc Esc)",
+    usage: "[--new|--files]",
+    desc: "Restore last checkpoint + trim local view (--new starts clean ACP context; --files keeps chat)",
     source: "cockpit",
     busyPolicy: "reject",
   },
   {
     cmd: "/undo",
-    desc: "Alias for /rewind (rewind last turn & workspace checkpoint)",
+    usage: "[--new|--files]",
+    desc: "Alias for /rewind (restore checkpoint + trim view; --new for clean ACP context)",
     source: "cockpit",
     busyPolicy: "reject",
   },

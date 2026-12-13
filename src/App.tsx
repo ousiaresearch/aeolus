@@ -42,7 +42,9 @@ import {
   advanceLoopAfterTurn,
   buildGoalPrompt,
   buildLoopTickPrompt,
+  computeLoopProgressFingerprint,
   evaluateGoalGates,
+  readWorkspaceDiffFingerprint,
   saveGoalContract,
   type GoalContract,
   type LoopState,
@@ -161,6 +163,7 @@ export function App({
   const [kanbanReadyIds, setKanbanReadyIds] = useState<Set<string>>(new Set());
 
   const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
+  const submitPromptRef = useRef<((raw: string) => Promise<void>) | null>(null);
   const queuedPromptsRef = useRef<string[]>(state.queuedPrompts);
   queuedPromptsRef.current = state.queuedPrompts;
   const guardianModeRef = useRef<ApprovalGuardianMode>(state.approvalGuardianMode);
@@ -225,6 +228,7 @@ export function App({
     isOffline,
     clientRef: acp.clientRef,
     ephemeralForkBuffersRef: acp.ephemeralForkBuffersRef,
+    onTriggerPromptRef: submitPromptRef,
     showToast,
   });
 
@@ -383,22 +387,70 @@ export function App({
     }
   }, [acp.clientRef, autonomy, onQuit, renderer]);
 
-  const handleRewindLastTurn = useCallback(() => {
-    const hasUserMsg = state.messages.some((m) => m.role === "user");
-    if (!hasUserMsg) {
-      showToast("Nothing to rewind yet", "info");
-      return;
-    }
-    dispatch({ type: "REWIND_LAST_TURN" });
-    if (!isOffline) {
-      const rb = rollbackToCheckpoint(cwd, "last");
-      if (rb.ok) {
-        showToast(`Rewound turn & restored checkpoint ${rb.restoredSha}`, "success");
+  const handleRewindLastTurn = useCallback(
+    async (rawArg?: string) => {
+      const flag = (rawArg ?? "").trim().toLowerCase();
+      const filesOnly = flag === "--files" || flag === "files";
+      const cleanSession = flag === "--new" || flag === "new" || flag === "fresh";
+      const hasUserMsg = state.messages.some((m) => m.role === "user");
+      if (!hasUserMsg && !filesOnly) {
+        showToast("Nothing to rewind yet", "info");
         return;
       }
-    }
-    showToast("Rewound last conversation turn", "info");
-  }, [cwd, isOffline, showToast, state.messages]);
+
+      let restoredSha: string | null = null;
+      if (!isOffline) {
+        const rb = rollbackToCheckpoint(cwd, "last");
+        if (rb.ok && rb.restoredSha) {
+          restoredSha = rb.restoredSha;
+        }
+      }
+
+      if (cleanSession) {
+        await acp.startNewSession();
+        const fileNote = restoredSha
+          ? `Restored workspace files to checkpoint ${restoredSha} and started a clean ACP session.`
+          : "Started a clean ACP session (no filesystem checkpoint existed for the last turn).";
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `↺ /rewind --new: ${fileNote}` });
+        showToast(
+          restoredSha
+            ? `Rewound files (${restoredSha}) + clean ACP session`
+            : "Started clean ACP session",
+          "success",
+        );
+        return;
+      }
+
+      if (filesOnly) {
+        if (restoredSha) {
+          dispatch({
+            type: "PUSH_SYSTEM_NOTICE",
+            text: `↺ /rewind --files: Restored workspace files to checkpoint ${restoredSha} (conversation transcript kept intact).`,
+          });
+          showToast(`Restored workspace files (${restoredSha})`, "success");
+        } else {
+          showToast("No shadow-git checkpoint available to restore", "warning");
+        }
+        return;
+      }
+
+      dispatch({ type: "REWIND_LAST_TURN" });
+      const filePart = restoredSha
+        ? `Restored workspace files to shadow-git checkpoint ${restoredSha} and trimmed the last turn from local chat.`
+        : "Trimmed the last turn from local chat (no workspace file checkpoint existed).";
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: `↺ /rewind: ${filePart}\nNote: agy acp does not expose mid-session turn truncation, so backend ACP context still retains prior turns. Run \`/rewind --new\` (or \`/new\`) for a clean backend context, or \`/fork\` to branch.`,
+      });
+      showToast(
+        restoredSha
+          ? `Rewound files (${restoredSha}) + local view (ACP context retained · /rewind --new for fresh)`
+          : "Trimmed local view (ACP context retained · /rewind --new for fresh)",
+        "info",
+      );
+    },
+    [acp, cwd, isOffline, showToast, state.messages],
+  );
 
   // Preference actions
   const selectThemeManual = useCallback(
@@ -644,13 +696,22 @@ export function App({
           }
         }
 
-        // Self-paced exponential-backoff /loop tick scheduling
+        // Self-paced exponential-backoff /loop tick scheduling with real progress fingerprinting
         const activeLoop = autonomy.loopStateRef.current;
         if (activeLoop && activeLoop.status === "running") {
           const lastAsst = [...messagesRef.current].reverse().find((m) => m.role === "assistant");
+          const toolSigs = (lastAsst?.toolCalls ?? []).map(
+            (t) => `${t.title}:${t.status}:${t.diffText?.length ?? 0}`,
+          );
+          const progressFingerprint = computeLoopProgressFingerprint(
+            lastAsst?.content ?? "",
+            toolSigs,
+            isOffline ? "" : readWorkspaceDiffFingerprint(cwd),
+          );
           const { nextState, delayMs, reason } = advanceLoopAfterTurn(
             activeLoop,
             lastAsst?.content ?? "",
+            { progressFingerprint },
           );
           dispatch({ type: "SET_LOOP", loop: nextState });
           if (delayMs !== null && nextState.status === "waiting") {
@@ -719,6 +780,8 @@ export function App({
       toggleEikonPreset,
     ],
   );
+
+  submitPromptRef.current = handleSubmitPrompt;
 
   const handlePickSlash = useCallback(
     (entry: SlashCommandEntry) => {

@@ -46,7 +46,7 @@ export interface UseAppKeyboardOptions {
   handlePickAtFile: (filePath: string) => void;
   handleStashToggle: () => void;
   openExternalEditor: () => Promise<void>;
-  handleRewindLastTurn: () => void;
+  handleRewindLastTurn: (arg?: string) => Promise<void> | void;
   handleExit: () => void;
   refreshSessions: () => Promise<void>;
   refreshInsights: (syncFirst?: boolean) => unknown;
@@ -442,7 +442,7 @@ export function useAppKeyboard({
       const now = Date.now();
       if (now - lastEscPressRef.current <= 550) {
         lastEscPressRef.current = 0;
-        handleRewindLastTurn();
+        void handleRewindLastTurn();
       } else {
         lastEscPressRef.current = now;
         if (state.messages.some((m) => m.role === "user")) {
