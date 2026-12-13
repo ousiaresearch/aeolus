@@ -17,6 +17,7 @@ export type CallbackActionKind =
   | "sessions_page"
   | "session_resume"
   | "mode_select"
+  | "effort_select"
   | "verbose_select"
   | "status_action"
   | "daemon_restart"

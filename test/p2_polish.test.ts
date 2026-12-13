@@ -12,8 +12,12 @@ import {
 } from "../src/remote/acpBridge.js";
 import { buildMobileAppHtml } from "../src/remote/mobileAppHtml.js";
 import { RouteSessionStore } from "../src/remote/routeSessionStore.js";
-import { TelegramGateway, type TelegramApiCaller } from "../src/remote/telegram.js";
-import { serializeBridgeEventForWs } from "../src/remote/webServer.js";
+import {
+  TELEGRAM_BOT_COMMANDS,
+  TelegramGateway,
+  type TelegramApiCaller,
+} from "../src/remote/telegram.js";
+import { createMobileWebFetchHandler, serializeBridgeEventForWs } from "../src/remote/webServer.js";
 import {
   MAX_MEMORY_BYTES,
   MAX_RULES_AGENTS_BYTES,
@@ -563,5 +567,125 @@ describe("P2 Pool-Aware Auxiliary Model, ACP Effort & Mechanical Anchor Index", 
     expect(distillRes.modelUsed).toBe("Claude Sonnet 5.5");
     expect(capturedCmd).toContain("Claude Sonnet 5.5");
     expect(capturedCmd[capturedCmd.length - 1]).toContain("39387e7");
+  });
+
+  test("Telegram syncBotCommandMenus registers all broad scopes, clears stale per-chat scopes, and wires /effort on TG + PWA", async () => {
+    // Validate Telegram Bot API command naming/description rules + presence of `effort`
+    expect(TELEGRAM_BOT_COMMANDS.length).toBeLessThanOrEqual(100);
+    expect(TELEGRAM_BOT_COMMANDS.some((c) => c.command === "effort")).toBe(true);
+    for (const c of TELEGRAM_BOT_COMMANDS) {
+      expect(c.command).toMatch(/^[a-z0-9_]{1,32}$/);
+      expect(c.description.length).toBeGreaterThanOrEqual(3);
+      expect(c.description.length).toBeLessThanOrEqual(256);
+    }
+
+    const effortCalls: Array<{ sid: string; effort: string }> = [];
+    const fake = createFakeClient({
+      onSetEffort: (sid, effort) => effortCalls.push({ sid, effort }),
+    });
+    const bridge = new RemoteAcpBridge({
+      cwd: tempDir,
+      channel: "telegram",
+      estopPath: join(tempDir, "ESTOP"),
+      createClient: fake.factory,
+    });
+    await bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    const apiCall: TelegramApiCaller = async <T = unknown>(
+      method: string,
+      body?: Record<string, unknown>,
+    ) => {
+      apiCalls.push({ method, body: body ?? {} });
+      return { ok: true, result: { message_id: apiCalls.length } as unknown as T };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["555111"],
+      groupAllowedChats: ["-100999"],
+      bridge,
+      apiCall,
+    });
+
+    await gw.syncBotCommandMenus();
+
+    const setScopes = apiCalls
+      .filter((c) => c.method === "setMyCommands")
+      .map((c) => (c.body.scope as { type?: string } | undefined)?.type);
+    expect(setScopes).toEqual(["default", "all_private_chats", "all_group_chats"]);
+    expect(apiCalls.some((c) => c.method === "setChatMenuButton")).toBe(true);
+
+    const deletedChatIds = apiCalls
+      .filter((c) => c.method === "deleteMyCommands")
+      .map((c) => (c.body.scope as { chat_id?: number } | undefined)?.chat_id);
+    expect(deletedChatIds).toContain(555111);
+    expect(deletedChatIds).toContain(-100999);
+
+    // 1. `/effort` with no arg opens inline picker
+    apiCalls.length = 0;
+    await gw.handleUpdate({
+      update_id: 101,
+      message: {
+        message_id: 10,
+        chat: { id: 555111, type: "private" },
+        from: { id: 555111, is_bot: false },
+        text: "/effort",
+      },
+    });
+    const pickerCall = apiCalls.find((c) => c.method === "sendMessage");
+    expect(pickerCall).toBeDefined();
+    const kb = (
+      pickerCall?.body.reply_markup as {
+        inline_keyboard?: Array<Array<{ text: string; callback_data: string }>>;
+      }
+    )?.inline_keyboard;
+    expect(kb?.length).toBe(4);
+    const mediumBtn = kb?.flat().find((b) => b.text.includes("Medium"));
+    expect(mediumBtn?.callback_data).toBeTruthy();
+
+    // 2. Tapping Medium updates effort live via ACP
+    await gw.handleUpdate({
+      update_id: 102,
+      callback_query: {
+        id: "cbq-eff",
+        from: { id: 555111, is_bot: false },
+        message: { message_id: 1, chat: { id: 555111, type: "private" } },
+        data: mediumBtn!.callback_data,
+      },
+    });
+    expect(bridge.getSnapshot().currentEffort).toBe("medium");
+    expect(effortCalls[effortCalls.length - 1]?.effort).toBe("medium");
+
+    // 3. Direct `/effort xhigh`
+    await gw.handleUpdate({
+      update_id: 103,
+      message: {
+        message_id: 11,
+        chat: { id: 555111, type: "private" },
+        from: { id: 555111, is_bot: false },
+        text: "/effort xhigh",
+      },
+    });
+    expect(bridge.getSnapshot().currentEffort).toBe("xhigh");
+
+    // 4. PWA `/api/action` `{ type: "effort", effort: "low" }` + HTML control
+    const fetchHandler = createMobileWebFetchHandler({ bridge, token: "secret-tok" });
+    const pwaRes = await fetchHandler(
+      new Request("http://127.0.0.1/api/action", {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer secret-tok",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ type: "effort", effort: "low" }),
+      }),
+    );
+    expect(pwaRes?.status).toBe(200);
+    expect(bridge.getSnapshot().currentEffort).toBe("low");
+    expect(buildMobileAppHtml()).toContain("Thinking Level (/effort)");
+
+    gw.stop();
+    bridge.close();
   });
 });

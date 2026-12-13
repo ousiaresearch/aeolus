@@ -20,6 +20,7 @@ import {
   type CacheWarmthSnapshot,
   type PromptCacheClockState,
 } from "../store/cacheClock.js";
+import { loadTuiConfig, saveTuiConfig } from "../store/discovery.js";
 import {
   evaluatePermissionGuardian,
   normalizeCommandForMatching,
@@ -75,6 +76,7 @@ export interface BridgeSnapshot {
   currentModelId: string;
   modes: AcpModeInfo[];
   currentModeId: string;
+  currentEffort: string;
   sessions: AcpSessionSummary[];
   messages: BridgeMessage[];
   pendingApproval: PendingApproval | null;
@@ -397,6 +399,13 @@ export class RemoteAcpBridge {
       reconnectBaseDelayMs: 2_000,
       ...opts,
     };
+    let initialEffort = "high";
+    try {
+      const saved = loadTuiConfig().effort;
+      if (saved) initialEffort = saved;
+    } catch {
+      // default high
+    }
     this.state = {
       cwd: opts.cwd,
       agentInfo: "Antigravity ACP",
@@ -410,6 +419,7 @@ export class RemoteAcpBridge {
       currentModelId: "",
       modes: [],
       currentModeId: "default",
+      currentEffort: initialEffort,
       sessions: [],
       messages: [],
       pendingApproval: null,
@@ -627,6 +637,10 @@ export class RemoteAcpBridge {
     if (sess.models?.currentModelId) this.state.currentModelId = sess.models.currentModelId;
     if (sess.modes?.availableModes) this.state.modes = sess.modes.availableModes;
     if (sess.modes?.currentModeId) this.state.currentModeId = sess.modes.currentModeId;
+    const thoughtOpt = sess.configOptions?.find((o) => o.id === "thought_level");
+    if (thoughtOpt?.currentValue) {
+      this.state.currentEffort = thoughtOpt.currentValue;
+    }
   }
 
   private ensureStreamingAssistant(): BridgeMessage {
@@ -1141,14 +1155,31 @@ export class RemoteAcpBridge {
 
   async setEffort(effort: string): Promise<{ ok: boolean; message: string; level?: string }> {
     if (!this.client || !this.state.sessionId) return { ok: false, message: "Session not ready" };
+    const norm = effort.trim().toLowerCase();
+    const valid = ["none", "low", "medium", "high", "xhigh", "max"] as const;
+    if (!(valid as readonly string[]).includes(norm)) {
+      return {
+        ok: false,
+        message: `Invalid effort "${effort}". Use: low, medium, high, or xhigh`,
+      };
+    }
     if (typeof this.client.setEffort !== "function") {
       return { ok: false, message: "ACP client does not expose setEffort" };
     }
-    const level = await this.client.setEffort(this.state.sessionId, effort);
+    const level = await this.client.setEffort(this.state.sessionId, norm);
+    this.state.currentEffort = level;
+    if (!this.opts.createClient) {
+      try {
+        saveTuiConfig({ effort: norm as (typeof valid)[number] });
+      } catch {
+        // non-fatal config persistence error
+      }
+    }
+    this.broadcastSnapshot();
     return {
       ok: true,
       level,
-      message: `Reasoning effort set to ${effort}${level !== effort ? ` (ACP thought_level: ${level})` : ""}`,
+      message: `Thinking effort set to ${level}${level !== norm ? ` (mapped from ${norm})` : ""}`,
     };
   }
 

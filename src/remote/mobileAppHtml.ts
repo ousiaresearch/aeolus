@@ -633,6 +633,26 @@ export function buildMobileAppHtml(): string {
           sc.appendChild(row);
         }
       }
+      {
+        const eh = document.createElement("h3");
+        eh.style.marginTop = "14px";
+        eh.textContent = "Thinking Level (/effort)";
+        sc.appendChild(eh);
+        const effortLevels = [
+          { id: "low", label: "Low", desc: "fast / minimal thinking" },
+          { id: "medium", label: "Medium", desc: "balanced reasoning" },
+          { id: "high", label: "High", desc: "deep reasoning" },
+          { id: "xhigh", label: "Extra (xhigh)", desc: "maximum thinking budget" },
+        ];
+        const curEff = String(snap.currentEffort || "high").toLowerCase();
+        for (const ef of effortLevels) {
+          const row = document.createElement("div");
+          row.className = "sheet-row" + (ef.id === curEff ? " active" : "");
+          row.innerHTML = "<span>" + esc(ef.label) + "</span><span style='color:var(--muted);font-size:12px'>" + esc(ef.desc) + "</span>";
+          row.onclick = () => { sendAction({ type: "effort", effort: ef.id }); closeSheet(); };
+          sc.appendChild(row);
+        }
+      }
     } else if (kind === "sessions") {
       sc.innerHTML = "<h3>Sessions</h3>";
       const newBtn = document.createElement("button");

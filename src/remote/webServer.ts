@@ -265,6 +265,8 @@ async function dispatchRemoteAction(
       return bridge.setModel(String(payload.modelId ?? ""));
     case "mode":
       return bridge.setMode(String(payload.modeId ?? ""));
+    case "effort":
+      return bridge.setEffort(String(payload.effort ?? ""));
     case "pivot":
       return bridge.pivotModel(payload.hint ? String(payload.hint) : undefined);
     case "new":

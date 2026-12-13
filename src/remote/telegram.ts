@@ -214,6 +214,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "compact", description: "Compact session context with optional focus" },
   { command: "model", description: "Switch active model (paginated inline picker)" },
   { command: "mode", description: "Switch execution mode (default/plan/auto)" },
+  { command: "effort", description: "Set thinking level (low/medium/high/xhigh)" },
   { command: "yolo", description: "Toggle private-DM auto-approval (keeps hard-deny)" },
   { command: "verbose", description: "Set tool verbosity (off/compact/normal/verbose/log)" },
   { command: "pivot", description: "Smart dual-pool quota pivot" },
@@ -573,6 +574,7 @@ export class TelegramGateway {
   private routeSessions = new Map<string, string>();
   private routeStore: RouteSessionStore | null = null;
   private coldCompactNudgedSessions = new Set<string>();
+  private syncedChatScopes = new Set<number>();
   private pendingAlbums = new Map<
     string,
     {
@@ -747,6 +749,77 @@ export class TelegramGateway {
     return { ok: true, username: res.result.username ?? res.result.first_name };
   }
 
+  /**
+   * Registers Aeolus's native Telegram `/` menu across all broad scopes (`default`,
+   * `all_private_chats`, `all_group_chats`), forces the menu button to `"commands"`, and clears
+   * any stale per-chat (`BotCommandScopeChat`) overrides left behind by prior bots (e.g., Hermes)
+   * which otherwise shadow default-scope commands in Telegram DMs.
+   */
+  async syncBotCommandMenus(extraChatIds: number[] = []): Promise<void> {
+    const scopes: Array<{ type: "default" | "all_private_chats" | "all_group_chats" }> = [
+      { type: "default" },
+      { type: "all_private_chats" },
+      { type: "all_group_chats" },
+    ];
+    for (const scope of scopes) {
+      try {
+        const res = await this.api("setMyCommands", {
+          commands: TELEGRAM_BOT_COMMANDS,
+          scope,
+        });
+        if (!res.ok) {
+          this.log(
+            `[telegram] setMyCommands(${scope.type}) failed (${res.error_code ?? "?"}): ${res.description ?? "unknown error"}`,
+          );
+        }
+      } catch (err) {
+        this.log(
+          `[telegram] setMyCommands(${scope.type}) error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+
+    try {
+      await this.api("setChatMenuButton", { menu_button: { type: "commands" } });
+    } catch {
+      // non-fatal
+    }
+
+    const chatIds = new Set<number>(extraChatIds);
+    for (const uid of this.opts.allowedUsers) {
+      const n = Number.parseInt(String(uid).trim(), 10);
+      if (Number.isFinite(n)) chatIds.add(n);
+    }
+    for (const cid of this.opts.groupAllowedChats) {
+      const n = Number.parseInt(String(cid).trim(), 10);
+      if (Number.isFinite(n)) chatIds.add(n);
+    }
+    for (const routeKey of this.routeSessions.keys()) {
+      const base = routeKey.split(":")[0] ?? "";
+      const n = Number.parseInt(base, 10);
+      if (Number.isFinite(n)) chatIds.add(n);
+    }
+
+    for (const chatId of chatIds) {
+      await this.clearStaleChatCommandScope(chatId);
+    }
+  }
+
+  private async clearStaleChatCommandScope(chatId: number): Promise<void> {
+    if (this.syncedChatScopes.has(chatId)) return;
+    this.syncedChatScopes.add(chatId);
+    for (const extra of [{}, { language_code: "en" }]) {
+      try {
+        await this.api("deleteMyCommands", {
+          scope: { type: "chat", chat_id: chatId },
+          ...extra,
+        });
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
   start(): void {
     if (this.running) return;
     this.running = true;
@@ -762,9 +835,9 @@ export class TelegramGateway {
         });
     });
 
-    // Clear any stale webhook and register native iPhone Telegram slash menu cleanly (non-fatal)
+    // Clear any stale webhook and register native iPhone Telegram slash menu cleanly across all scopes
     void this.api("deleteWebhook", { drop_pending_updates: false }).catch(() => {});
-    void this.api("setMyCommands", { commands: TELEGRAM_BOT_COMMANDS }).catch(() => {});
+    void this.syncBotCommandMenus().catch(() => {});
 
     // Notify requester if this boot was triggered by `/restart`
     void this.flushRestartNotification().catch(() => {});
@@ -1537,6 +1610,9 @@ export class TelegramGateway {
     }
 
     const route = makeTelegramRoute(msg.chat.id, msg.message_thread_id, msg.chat.type === "private");
+    if (this.running && !this.syncedChatScopes.has(msg.chat.id)) {
+      void this.clearStaleChatCommandScope(msg.chat.id);
+    }
     const senderUserId = msg.from ? String(msg.from.id) : undefined;
     const captionOrText = (access.strippedText ?? msg.text ?? msg.caption ?? "").trim();
     let attachmentLine: string | null = null;
@@ -2015,7 +2091,7 @@ export class TelegramGateway {
           "- `/retry` — re-run last prompt · `/title [name]` · `/btw <q>`",
           "",
           "**Models, Safety & Approvals**",
-          "- `/model [name]` · `/mode [name]` · `/pivot [model]`",
+          "- `/model [name]` · `/mode [name]` · `/effort [low|medium|high|xhigh]` · `/pivot [model]`",
           "- `/yolo [on|off|status]` — private-DM auto-approval (hard-deny stays ON)",
           "- `/verbose [off|compact|normal|verbose|log]`",
           "- `/approvals [status|clear]` · `/approve` · `/always` · `/deny`",
@@ -2113,7 +2189,7 @@ export class TelegramGateway {
       const lines = [
         "**Antigravity Status**",
         `> Route: \`${route.key}\` · Session: \`${boundSid?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
-        `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\` · Verbose: \`${this.toolVerbosity}\``,
+        `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\` · Effort: \`${snap.currentEffort}\` · Verbose: \`${this.toolVerbosity}\``,
         `> Context: \`${ctxText}\` · Cache: \`${snap.cacheWarmth.label}${hitStr}\``,
         ...quotaLines,
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
@@ -2290,6 +2366,48 @@ export class TelegramGateway {
         ...threadOpt,
         reply_markup: { inline_keyboard: keyboard },
       });
+      return;
+    }
+
+    if (cmd === "/effort") {
+      if (arg) {
+        const res = await this.opts.bridge.setEffort(arg);
+        await this.sendTextSafe(chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          ...threadOpt,
+          disableHtml: true,
+        });
+        return;
+      }
+      const snap = this.opts.bridge.getSnapshot();
+      const curEffort = (snap.currentEffort || "high").toLowerCase();
+      const levels = [
+        { id: "low", label: "Low (fast)" },
+        { id: "medium", label: "Medium (balanced)" },
+        { id: "high", label: "High (deep)" },
+        { id: "xhigh", label: "Extra / xhigh (max)" },
+      ];
+      const groupId = `eff-${Date.now()}-${randomBytes(2).toString("hex")}`;
+      const keyboard = levels.map((lvl) => [
+        {
+          text: `${lvl.id === curEffort ? "● " : ""}${lvl.label}`,
+          callback_data: this.callbackStore.register({
+            action: "effort_select",
+            payload: { effort: lvl.id },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        },
+      ]);
+      await this.sendTextSafe(
+        chatId,
+        `Active thinking level: \`${snap.currentEffort}\`\nTap a thinking effort level (or run \`/effort low|medium|high|xhigh\`):`,
+        {
+          ...threadOpt,
+          reply_markup: { inline_keyboard: keyboard },
+        },
+      );
       return;
     }
 
@@ -2968,6 +3086,20 @@ export class TelegramGateway {
             await this.editMessageSafe(rec.chatId, msgId, `✓ ${res.message}`, {
               inline_keyboard: [],
             });
+          }
+          return;
+        }
+        case "effort_select": {
+          const effort = String(rec.payload.effort ?? "high");
+          const res = await this.opts.bridge.setEffort(effort);
+          await this.answerCallbackSafe(cb.id, res.message);
+          if (msgId) {
+            await this.editMessageSafe(
+              rec.chatId,
+              msgId,
+              res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`,
+              { inline_keyboard: [] },
+            );
           }
           return;
         }
