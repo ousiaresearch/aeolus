@@ -162,6 +162,64 @@ function sliceUtf16Safe(text: string, maxLen: number): string {
 const MD_LINK_RE = /\[([^\]\n]+)\]\(((?:[^()\s\n]+|\([^()\s\n]*\))+)\)/g;
 const BARE_URL_RE = /(^|[\s([{"'—–-])(https?:\/\/[^\s<>)\]"']+)/gi;
 
+/**
+ * CommonMark-accurate inline code span scanner:
+ * matches an opening run of N backticks ONLY with a closing run of the exact same length N,
+ * preventing nested backticks like `` ` ``` ` `` or ```` ``code with `tick` `` ```` from misfiring.
+ */
+function extractInlineCodeSpans(raw: string, stash: (html: string) => string): string {
+  if (!raw.includes("`")) return raw;
+  let out = "";
+  let i = 0;
+
+  while (i < raw.length) {
+    if (raw[i] !== "`") {
+      out += raw[i];
+      i += 1;
+      continue;
+    }
+
+    let openEnd = i;
+    while (openEnd < raw.length && raw[openEnd] === "`") openEnd += 1;
+    const tickCount = openEnd - i;
+
+    // Scan forward for an exact-length matching run of `tickCount` backticks
+    let j = openEnd;
+    let found = -1;
+    while (j < raw.length) {
+      if (raw[j] === "`") {
+        let closeEnd = j;
+        while (closeEnd < raw.length && raw[closeEnd] === "`") closeEnd += 1;
+        if (closeEnd - j === tickCount) {
+          found = j;
+          break;
+        }
+        j = closeEnd;
+      } else {
+        j += 1;
+      }
+    }
+
+    if (found < 0) {
+      // Unmatched backtick run: emit literally
+      out += raw.slice(i, openEnd);
+      i = openEnd;
+      continue;
+    }
+
+    let code = raw.slice(openEnd, found);
+    if (code.startsWith(" ") && code.endsWith(" ") && code.trim().length > 0) {
+      code = code.slice(1, -1);
+    } else if (tickCount > 1) {
+      code = code.replace(/^ (?=`)/, "").replace(/(?<=`) $/, "");
+    }
+    out += stash(`<code>${escapeTelegramHtml(code)}</code>`);
+    i = found + tickCount;
+  }
+
+  return out;
+}
+
 function formatInlineTelegramHtml(raw: string): string {
   const tokens: string[] = [];
   const stash = (html: string): string => {
@@ -170,16 +228,8 @@ function formatInlineTelegramHtml(raw: string): string {
     return `\x00INL_${idx}\x00`;
   };
 
-  // 1. Protect multi-backtick & single-backtick inline code spans FIRST
-  let work = raw.replace(/(`+)([^\n]+?)\1/g, (_, ticks: string, code: string) => {
-    let trimmed = code;
-    if (trimmed.startsWith(" ") && trimmed.endsWith(" ") && trimmed.trim().length > 0) {
-      trimmed = trimmed.slice(1, -1);
-    } else if (ticks.length > 1) {
-      trimmed = trimmed.replace(/^ (?=`)/, "").replace(/(?<=`) $/, "");
-    }
-    return stash(`<code>${escapeTelegramHtml(trimmed)}</code>`);
-  });
+  // 1. Protect multi-backtick & single-backtick inline code spans FIRST (exact CommonMark run lengths)
+  let work = extractInlineCodeSpans(raw, stash);
 
   // 2. Convert Markdown links [label](url) (supports balanced parens in URLs)
   work = work.replace(MD_LINK_RE, (_, label: string, url: string) => {

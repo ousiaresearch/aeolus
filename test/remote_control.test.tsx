@@ -365,6 +365,16 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
     expect(rich).toContain("<b>Gemini 4 Neon</b>\n• Pool: Gemini\n• Latency: 1.2s\n• Notes: Primary <code>acp</code> default");
     expect(rich).toContain('<pre><code class="language-ts">const unclosed_streaming = true;</code></pre>');
 
+    // Regression: inline triple-backticks inside prose (e.g. ```` ` ``` ` ````) must NEVER open a <pre> code block
+    const inlineTriple = markdownToTelegramHtml(
+      "- **Parser & link fixes:** Line-start fence parsing (` ``` ` and `~~~`), multi-backtick inline code (```` ``code with `tick` `` ````), and **bold** after.",
+    );
+    expect(inlineTriple).not.toContain("<pre>");
+    expect(inlineTriple).toContain("<code>```</code>");
+    expect(inlineTriple).toContain("<code>~~~</code>");
+    expect(inlineTriple).toContain("<code>``code with `tick` ``</code>");
+    expect(inlineTriple).toContain("<b>bold</b> after.");
+
     // Entity-heavy content stays within 4096 HTML chars per chunk via chunkTelegramHtmlAware
     const entityHeavy = Array.from({ length: 180 }, (_, idx) => `Item ${idx}: <tag_${idx}> & **bold_${idx}**`).join("\n");
     const htmlChunks = chunkTelegramHtmlAware(entityHeavy);
