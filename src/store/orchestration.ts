@@ -290,17 +290,47 @@ export function getDueSchedules(
   });
 }
 
+export type ScheduleCommandRunner = (
+  cmd: string[],
+  cwd?: string,
+) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
+
+async function runCommandInCwd(
+  cmd: string[],
+  cwd?: string,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  try {
+    const proc = Bun.spawn(cmd, {
+      cwd: cwd || process.cwd(),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { exitCode, stdout, stderr };
+  } catch (err) {
+    return {
+      exitCode: 127,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function runScheduledAutomation(
   job: ScheduledAutomation,
   options: {
     filePath?: string;
     estopPath?: string;
-    runner?: CommandRunner;
+    runner?: ScheduleCommandRunner;
   } = {},
 ): Promise<AutomationRunResult> {
   const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
   const estopPath = options.estopPath ?? ESTOP_PATH;
-  const runner = options.runner ?? defaultCommandRunner;
+  const runner = options.runner ?? runCommandInCwd;
   const nowIso = new Date().toISOString();
 
   if (isEstopActive(estopPath)) {
@@ -315,16 +345,19 @@ export async function runScheduledAutomation(
     return { job: updated, ok: false, skippedEstop: true, output: updated.lastOutputPreview };
   }
 
-  const res = await runner([
-    "agy",
-    "-p",
-    job.prompt,
-    "--model",
-    job.model,
-    "--effort",
-    job.effort,
-    "--disable-slash-commands",
-  ]);
+  const res = await runner(
+    [
+      "agy",
+      "-p",
+      job.prompt,
+      "--model",
+      job.model,
+      "--effort",
+      job.effort,
+      "--disable-slash-commands",
+    ],
+    job.cwd,
+  );
 
   const safeOut = redactSecrets((res.stdout || res.stderr || "").trim());
   const ok = res.exitCode === 0;
@@ -336,6 +369,35 @@ export async function runScheduledAutomation(
   };
   persistScheduleUpdate(updated, filePath);
   return { job: updated, ok, output: safeOut };
+}
+
+/**
+ * Evaluates all due scheduled automations for the current minute and executes them
+ * sequentially in their configured `job.cwd` (ESTOP-gated). Used by the headless
+ * VPS/background daemon ticker (`runner.ts`), the TUI, and `aeolus schedule tick`.
+ */
+export async function tickDueSchedules(
+  options: {
+    filePath?: string;
+    estopPath?: string;
+    runner?: ScheduleCommandRunner;
+    now?: Date;
+    onRun?: (result: AutomationRunResult) => void;
+  } = {},
+): Promise<AutomationRunResult[]> {
+  const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
+  const due = getDueSchedules(loadSchedules(filePath), options.now ?? new Date());
+  const results: AutomationRunResult[] = [];
+  for (const job of due) {
+    const res = await runScheduledAutomation(job, {
+      filePath,
+      estopPath: options.estopPath,
+      runner: options.runner,
+    });
+    results.push(res);
+    options.onRun?.(res);
+  }
+  return results;
 }
 
 function persistScheduleUpdate(updated: ScheduledAutomation, filePath: string): void {

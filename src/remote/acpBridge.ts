@@ -88,6 +88,15 @@ export interface RemoteAcpBridgeOptions {
   systemPromptAppend?: string;
   createClient?: (opts: AcpClientOptions) => AcpClientLike;
   fetchQuota?: () => Promise<FirstPartyQuotaSnapshot>;
+  /** Automatically respawn `agy acp` with exponential backoff if it exits unexpectedly (default true). */
+  autoReconnect?: boolean;
+  /** Maximum consecutive respawn failures before invoking `onFatalDisconnect` (default 3). */
+  maxReconnectAttempts?: number;
+  /** Initial reconnect backoff delay in ms (default 2000). */
+  reconnectBaseDelayMs?: number;
+  /** Called if `agy acp` crashes repeatedly and cannot recover (allows daemon to exit for systemd/launchd restart). */
+  onFatalDisconnect?: (reason: string) => void;
+  onLog?: (line: string) => void;
 }
 
 function extractText(content: unknown): string {
@@ -129,8 +138,21 @@ export class RemoteAcpBridge {
   private approvalSeq = 0;
   private approvalEpoch = randomBytes(3).toString("hex");
   private approvalTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private reconnecting = false;
+  private closed = false;
   private opts: Required<
-    Pick<RemoteAcpBridgeOptions, "cwd" | "redactOutputs" | "approvalTimeoutMs" | "estopPath">
+    Pick<
+      RemoteAcpBridgeOptions,
+      | "cwd"
+      | "redactOutputs"
+      | "approvalTimeoutMs"
+      | "estopPath"
+      | "autoReconnect"
+      | "maxReconnectAttempts"
+      | "reconnectBaseDelayMs"
+    >
   > &
     RemoteAcpBridgeOptions;
 
@@ -141,6 +163,9 @@ export class RemoteAcpBridge {
       redactOutputs: true,
       approvalTimeoutMs: 300_000,
       estopPath: ESTOP_PATH,
+      autoReconnect: true,
+      maxReconnectAttempts: 3,
+      reconnectBaseDelayMs: 2_000,
       ...opts,
     };
     this.state = {
@@ -199,6 +224,13 @@ export class RemoteAcpBridge {
   }
 
   async start(): Promise<void> {
+    this.closed = false;
+    await this.connectClient(null);
+  }
+
+  private async connectClient(previousSessionId: string | null): Promise<void> {
+    const prevModelId = this.state.currentModelId;
+    const prevModeId = this.state.currentModeId;
     const factory = this.opts.createClient ?? ((cOpts: AcpClientOptions) => new AgyAcpClient(cOpts));
     const client = factory({
       cwd: this.opts.cwd,
@@ -206,9 +238,9 @@ export class RemoteAcpBridge {
       onSessionUpdate: (_sid, update) => this.handleSessionUpdate(update),
       onPermissionRequest: (req) => this.handlePermissionRequest(req),
       onExit: (code) => {
-        this.state.activity = "error";
-        this.state.statusNote = `agy acp exited (${code ?? "?"})`;
-        this.broadcastSnapshot();
+        // Ignore stale exit callbacks from a replaced or intentionally closed client
+        if (this.closed || this.client !== client) return;
+        this.handleUnexpectedClientExit(code);
       },
     });
     this.client = client;
@@ -220,11 +252,107 @@ export class RemoteAcpBridge {
 
     const appendPrompt =
       this.opts.systemPromptAppend ?? buildIdentitySystemPromptAppend().append;
-    const sess = await client.newSession(this.opts.cwd, appendPrompt);
+
+    let sess: AcpNewSessionResult | null = null;
+    if (previousSessionId) {
+      try {
+        sess = await client.resumeSession(previousSessionId, this.opts.cwd);
+      } catch {
+        sess = null;
+      }
+    }
+    if (!sess) {
+      sess = await client.newSession(this.opts.cwd, appendPrompt);
+    }
     this.applySessionResult(sess);
 
+    // Restore previous model/mode preference after respawn if available
+    if (previousSessionId && prevModelId && prevModelId !== this.state.currentModelId) {
+      try {
+        await client.setModel(sess.sessionId, prevModelId);
+        this.state.currentModelId = prevModelId;
+      } catch {
+        // non-fatal
+      }
+    }
+    if (previousSessionId && prevModeId && prevModeId !== this.state.currentModeId) {
+      try {
+        await client.setMode(sess.sessionId, prevModeId);
+        this.state.currentModeId = prevModeId;
+      } catch {
+        // non-fatal
+      }
+    }
+
+    this.reconnectAttempts = 0;
+    this.reconnecting = false;
     await Promise.allSettled([this.refreshSessions(), this.refreshQuota()]);
     this.broadcastSnapshot();
+  }
+
+  private handleUnexpectedClientExit(code: number | null): void {
+    this.clearApprovalTimer();
+    this.state.pendingApproval = null;
+    this.client = null;
+    this.state.activity = "error";
+    const exitLabel = `agy acp exited (${code ?? "?"})`;
+    this.state.statusNote = exitLabel;
+
+    if (!this.opts.autoReconnect || this.opts.maxReconnectAttempts <= 0) {
+      this.emit({ type: "notice", level: "error", message: exitLabel });
+      this.broadcastSnapshot();
+      this.opts.onFatalDisconnect?.(exitLabel);
+      return;
+    }
+
+    if (this.reconnecting) return;
+    this.scheduleReconnect(exitLabel);
+  }
+
+  private scheduleReconnect(reason: string): void {
+    if (this.closed) return;
+    this.reconnectAttempts += 1;
+    if (this.reconnectAttempts > this.opts.maxReconnectAttempts) {
+      const fatalMsg = `${reason} — exceeded ${this.opts.maxReconnectAttempts} reconnect attempts`;
+      this.reconnecting = false;
+      this.state.activity = "error";
+      this.state.statusNote = fatalMsg;
+      this.opts.onLog?.(fatalMsg);
+      this.emit({ type: "notice", level: "error", message: fatalMsg });
+      this.broadcastSnapshot();
+      this.opts.onFatalDisconnect?.(fatalMsg);
+      return;
+    }
+
+    this.reconnecting = true;
+    const delayMs = Math.min(
+      30_000,
+      this.opts.reconnectBaseDelayMs * Math.pow(2, this.reconnectAttempts - 1),
+    );
+    const attemptNote = `${reason} — reconnecting (${this.reconnectAttempts}/${this.opts.maxReconnectAttempts}) in ${Math.round(delayMs / 1000)}s…`;
+    this.state.statusNote = attemptNote;
+    this.opts.onLog?.(attemptNote);
+    this.emit({ type: "notice", level: "warning", message: attemptNote });
+    this.broadcastSnapshot();
+
+    const prevSessionId = this.state.sessionId;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.closed) return;
+      void this.connectClient(prevSessionId)
+        .then(() => {
+          const okMsg = `Reconnected to ${this.state.agentInfo} (session ${this.state.sessionId?.slice(0, 8) ?? "?"})`;
+          this.opts.onLog?.(okMsg);
+          this.emit({ type: "notice", level: "success", message: okMsg });
+          this.broadcastSnapshot();
+        })
+        .catch((err) => {
+          if (this.closed) return;
+          this.reconnecting = false;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.scheduleReconnect(`ACP reconnect failed: ${errMsg}`);
+        });
+    }, delayMs);
   }
 
   private applySessionResult(sess: AcpNewSessionResult): void {
@@ -572,6 +700,12 @@ export class RemoteAcpBridge {
   }
 
   close(): void {
+    this.closed = true;
+    this.reconnecting = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.clearApprovalTimer();
     this.client?.close();
     this.client = null;

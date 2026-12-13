@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 
 export interface CheckpointEntry {
@@ -30,18 +31,111 @@ export interface SessionDiffSnapshot {
 
 export const CHECKPOINTS_STORE_DIR = join(AEOLUS_DIR, "checkpoints", "store");
 
-const SHADOW_EXCLUDES = [
+export const SHADOW_EXCLUDES = [
   ".git/",
+  ".worktrees/",
   "node_modules/",
   "dist/",
   "build/",
   ".next/",
   "target/",
   ".venv/",
+  "venv/",
   "__pycache__/",
   "*.log",
   ".DS_Store",
+  // Secret & credential hygiene — never snapshot into shadow-git or touch during rollback cleanup
+  ".env",
+  ".env.*",
+  "!.env.example",
+  "!.env.sample",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "id_rsa",
+  "id_rsa.*",
+  "id_ed25519",
+  "id_ed25519.*",
+  "id_ecdsa",
+  "id_ecdsa.*",
+  "credentials.json",
+  "auth.json",
+  "telegram.token",
+  "remote.json",
+  "*.sqlite",
+  "*.sqlite-wal",
+  "*.sqlite-shm",
 ];
+
+/**
+ * Refuses overly broad directories (root, home dir, OS roots) so shadow-git never snapshots
+ * an entire home directory or system partition.
+ */
+export function isTooBroadWorkspace(cwd: string): boolean {
+  const abs = resolve(cwd);
+  const home = resolve(homedir());
+  const blocked = new Set([
+    "/",
+    home,
+    "/tmp",
+    "/private/tmp",
+    "/var",
+    "/private/var",
+    "/etc",
+    "/private/etc",
+    "/Users",
+    "/home",
+  ]);
+  return blocked.has(abs);
+}
+
+function agentWriteLedgerPath(repoDir: string): string {
+  return join(repoDir, "agent-writes.json");
+}
+
+export function loadAgentWriteLedger(
+  cwd: string,
+  storeRoot = CHECKPOINTS_STORE_DIR,
+): string[] {
+  const repoDir = shadowRepoPath(cwd, storeRoot);
+  const p = agentWriteLedgerPath(repoDir);
+  if (!existsSync(p)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(p, "utf8"));
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Records a workspace-relative path written or created by the agent so `/rollback`
+ * removes only agent-created files and preserves untouched human untracked files.
+ */
+export function recordAgentWrittenFile(
+  cwd: string,
+  filePath: string,
+  storeRoot = CHECKPOINTS_STORE_DIR,
+): void {
+  const absCwd = resolve(cwd);
+  if (isTooBroadWorkspace(absCwd)) return;
+  const repoDir = ensureShadowRepo(absCwd, storeRoot);
+  if (!repoDir) return;
+  const absFile = isAbsolute(filePath) ? resolve(filePath) : resolve(absCwd, filePath);
+  const rel = relative(absCwd, absFile);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return;
+
+  const existing = new Set(loadAgentWriteLedger(absCwd, storeRoot));
+  existing.add(rel.replace(/\\/g, "/"));
+  const trimmed = [...existing].slice(-2000);
+  try {
+    writeFileSync(agentWriteLedgerPath(repoDir), JSON.stringify(trimmed, null, 2) + "\n", "utf8");
+  } catch {
+    // non-fatal
+  }
+}
 
 function shadowRepoPath(cwd: string, storeRoot = CHECKPOINTS_STORE_DIR): string {
   const hash = createHash("sha256").update(resolve(cwd)).digest("hex").slice(0, 16);
@@ -82,19 +176,21 @@ function ensureShadowRepo(cwd: string, storeRoot = CHECKPOINTS_STORE_DIR): strin
     mkdirSync(repoDir, { recursive: true });
     const init = runGit(["init", "--bare", repoDir], { cwd });
     if (!init.ok) return null;
-    const excludeFile = join(repoDir, "info", "exclude");
-    try {
-      mkdirSync(join(repoDir, "info"), { recursive: true });
-      writeFileSync(excludeFile, SHADOW_EXCLUDES.join("\n") + "\n", "utf8");
-    } catch {
-      // non-fatal
-    }
+  }
+  // Always sync info/exclude so existing shadow repos immediately inherit secret exclusions
+  const excludeFile = join(repoDir, "info", "exclude");
+  try {
+    mkdirSync(join(repoDir, "info"), { recursive: true });
+    writeFileSync(excludeFile, SHADOW_EXCLUDES.join("\n") + "\n", "utf8");
+  } catch {
+    // non-fatal
   }
   return repoDir;
 }
 
 /**
  * Captures a shadow-git checkpoint of `cwd` without touching the repo's real `.git/`.
+ * Excludes `.env` / secret files and refuses overly broad directories (`/`, `$HOME`, etc.).
  */
 export function captureCheckpoint(
   cwd: string,
@@ -103,6 +199,7 @@ export function captureCheckpoint(
   storeRoot = CHECKPOINTS_STORE_DIR,
 ): CheckpointEntry | null {
   const absCwd = resolve(cwd);
+  if (isTooBroadWorkspace(absCwd)) return null;
   const gitDir = ensureShadowRepo(absCwd, storeRoot);
   if (!gitDir) return null;
 
@@ -176,17 +273,26 @@ export function listCheckpoints(
 
 /**
  * Restores workspace files to a prior shadow-git checkpoint (by sha, shortSha, or 1-based index).
+ * Protects `.env`/secret files (excluded in info/exclude; never uses `git clean -x`) and, when an
+ * agent-write ledger exists (or `cleanUntracked: "ledger"`), removes only agent-created post-checkpoint
+ * files so human untracked files are never wiped.
  */
 export function rollbackToCheckpoint(
   cwd: string,
   targetRef: string,
   storeRoot = CHECKPOINTS_STORE_DIR,
+  opts?: { cleanUntracked?: "auto" | "ledger" | "all" | "none" },
 ): { ok: boolean; restoredSha?: string; label?: string; error?: string } {
   const absCwd = resolve(cwd);
+  if (isTooBroadWorkspace(absCwd)) {
+    return { ok: false, error: "Refusing rollback on overly broad directory." };
+  }
   const gitDir = shadowRepoPath(absCwd, storeRoot);
   if (!existsSync(gitDir)) {
     return { ok: false, error: "No shadow-git checkpoints recorded for this workspace yet." };
   }
+  // Ensure secret exclusions are always up-to-date prior to any checkout/clean
+  ensureShadowRepo(absCwd, storeRoot);
 
   const all = listCheckpoints(absCwd, 50, storeRoot);
   if (all.length === 0) {
@@ -210,7 +316,7 @@ export function rollbackToCheckpoint(
     );
   }
 
-  if (!match) {
+  if (!match || !/^[0-9a-f]{40}$/i.test(match.sha)) {
     return { ok: false, error: `Checkpoint not found: ${targetRef}` };
   }
 
@@ -224,8 +330,54 @@ export function rollbackToCheckpoint(
     return { ok: false, error: checkout.stderr.trim() || "Shadow-git checkout failed" };
   }
 
-  // Remove files created after the target checkpoint (never touches .git or excluded dirs)
-  runGit(["clean", "-fd"], { cwd: absCwd, gitDir, workTree: absCwd });
+  const cleanMode = opts?.cleanUntracked ?? "auto";
+  if (cleanMode !== "none") {
+    const ledger = loadAgentWriteLedger(absCwd, storeRoot);
+    const useLedger = cleanMode === "ledger" || (cleanMode === "auto" && ledger.length > 0);
+    if (useLedger) {
+      // Determine files tracked at `match.sha` so we never delete files that existed at the target checkpoint
+      const trackedRes = runGit(["ls-tree", "-r", "--name-only", match.sha], {
+        cwd: absCwd,
+        gitDir,
+        workTree: absCwd,
+      });
+      const existedAtTarget = new Set(
+        trackedRes.stdout
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean),
+      );
+      // Also gather files added in later shadow commits between `match.sha` and HEAD
+      const laterAddedRes = runGit(
+        ["diff", "--name-only", "--diff-filter=A", match.sha, "HEAD"],
+        { cwd: absCwd, gitDir, workTree: absCwd },
+      );
+      const candidates = new Set<string>(ledger);
+      for (const rel of laterAddedRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean)) {
+        candidates.add(rel);
+      }
+      for (const rel of candidates) {
+        if (existedAtTarget.has(rel)) continue;
+        const absTarget = resolve(absCwd, rel);
+        if (!absTarget.startsWith(absCwd + "/") && absTarget !== absCwd) continue;
+        // Skip ignored/secret paths
+        const ign = runGit(["check-ignore", "-q", rel], {
+          cwd: absCwd,
+          gitDir,
+          workTree: absCwd,
+        });
+        if (ign.ok) continue;
+        try {
+          if (existsSync(absTarget)) rmSync(absTarget, { force: true });
+        } catch {
+          // non-fatal
+        }
+      }
+    } else {
+      // No agent ledger present: clean non-excluded untracked files (never uses -x, so .env/keys stay untouched)
+      runGit(["clean", "-fd"], { cwd: absCwd, gitDir, workTree: absCwd });
+    }
+  }
 
   return {
     ok: true,

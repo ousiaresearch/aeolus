@@ -1,6 +1,7 @@
 import { mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
+import { tickDueSchedules } from "../store/orchestration.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
   acquireDaemonPidLock,
@@ -203,7 +204,9 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
       opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto",
     ];
     if (opts.remote.withWeb && opts.remote.withTelegram) childArgs.push("--telegram");
-    if (!opts.remote.withWeb && opts.remote.withWeb) childArgs.push("--web");
+    if (!opts.remote.withWeb && opts.remote.withTelegram) {
+      // gateway subcommand already enables telegram
+    }
 
     const child = Bun.spawn(childArgs, {
       cwd: opts.cwd,
@@ -259,12 +262,33 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     console.log("    aeolus gateway --allow-user <USER_ID>\n");
   }
 
+  let webHandle: MobileWebServerHandle | null = null;
+  let tunnelHandle: TunnelHandle | null = null;
+  let tgGateway: TelegramGateway | null = null;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let scheduleTimer: ReturnType<typeof setInterval> | null = null;
+
   console.log(`✦ Starting first-party Antigravity Remote Hub in ${opts.cwd}…`);
   const bridge = new RemoteAcpBridge({
     cwd: opts.cwd,
     extraAcpArgs: opts.extraAcpArgs,
     redactOutputs: cfg.redactRemoteOutputs,
     approvalTimeoutMs: cfg.telegramApprovalTimeoutMs,
+    autoReconnect: true,
+    maxReconnectAttempts: 3,
+    onLog: (line) => console.log(`[acp] ${line}`),
+    onFatalDisconnect: (reason) => {
+      console.error(`✖ Fatal ACP disconnect (${reason}) — exiting with code 1 so supervisor restarts cleanly.`);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (scheduleTimer) clearInterval(scheduleTimer);
+      tgGateway?.stop();
+      tunnelHandle?.stop();
+      webHandle?.stop();
+      bridge.close();
+      clearRemoteDaemonState();
+      releaseDaemonPidLock();
+      process.exit(1);
+    },
   });
 
   await bridge.start();
@@ -278,8 +302,6 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     `  Native agy remote-control: ${nativeRc.running ? `RUNNING (${nativeRc.instanceName ?? "active"})` : "stopped (start via `agy remote-control start --session`)"}`,
   );
 
-  let webHandle: MobileWebServerHandle | null = null;
-  let tunnelHandle: TunnelHandle | null = null;
   let webToken = "";
   let publicUrlWithToken: string | null = null;
   let telegramBotUsername: string | null = null;
@@ -360,7 +382,6 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     }
   }
 
-  let tgGateway: TelegramGateway | null = null;
   if (wantTelegram && tgToken) {
     tgGateway = new TelegramGateway({
       token: tgToken,
@@ -394,9 +415,29 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   persistState();
 
   // Periodic heartbeat into remote-daemon.json so `daemon status` detects liveness across sleep/wake
-  const heartbeatTimer = setInterval(() => {
+  heartbeatTimer = setInterval(() => {
     persistState();
   }, 30_000);
+
+  // Headless 60s cron schedule ticker so `/schedule` jobs run 24/7 on a VPS without an open TUI
+  let scheduleTicking = false;
+  scheduleTimer = setInterval(() => {
+    if (scheduleTicking) return;
+    scheduleTicking = true;
+    void tickDueSchedules({
+      onRun: (res) => {
+        console.log(
+          `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
+        );
+      },
+    })
+      .catch((err) => {
+        console.error(`[schedule] tick error: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .finally(() => {
+        scheduleTicking = false;
+      });
+  }, 60_000);
 
   if (!opts.remote.daemonChild) {
     console.log("\nTip: Run `aeolus daemon install` so this runs automatically in the background.");
@@ -404,11 +445,12 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   }
 
   const shutdown = () => {
-    // Hard-exit watchdog (Hermes `shutdown_watchdog` pattern) so launchd stop/restart never hangs
+    // Hard-exit watchdog (Hermes `shutdown_watchdog` pattern) so launchd/systemd stop/restart never hangs
     const hardExit = setTimeout(() => process.exit(0), 5000);
     hardExit.unref();
-    clearInterval(heartbeatTimer);
-    console.log("\nShutting down Antigravity Remote Hub…");
+    if (heartbeatTimer) clearInterval(heartbeatTimer);
+    if (scheduleTimer) clearInterval(scheduleTimer);
+    console.log("\nShutting down Aeolus Remote Hub…");
     tgGateway?.stop();
     tunnelHandle?.stop();
     webHandle?.stop();

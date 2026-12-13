@@ -112,6 +112,7 @@ import {
 import {
   captureCheckpoint,
   listCheckpoints,
+  recordAgentWrittenFile,
   rollbackToCheckpoint,
 } from "./store/checkpoints.js";
 import {
@@ -868,6 +869,30 @@ export function App({
             }
           }
           return;
+        }
+        if (
+          update.sessionUpdate === "tool_call" ||
+          update.sessionUpdate === "tool_call_update"
+        ) {
+          const kindStr = String(update.kind ?? "").toLowerCase();
+          const titleStr = String(update.title ?? "").toLowerCase();
+          if (
+            kindStr === "edit" ||
+            /(write_file|edit_file|replace_file_content|multi_replace_file_content)/.test(titleStr)
+          ) {
+            const locs = Array.isArray(update.locations) ? update.locations : [];
+            for (const loc of locs) {
+              if (loc && typeof loc === "object" && typeof (loc as { path?: unknown }).path === "string") {
+                recordAgentWrittenFile(cwd, (loc as { path: string }).path);
+              }
+            }
+            const raw = update.rawInput;
+            if (raw && typeof raw === "object") {
+              const r = raw as Record<string, unknown>;
+              const p = r.Path ?? r.TargetFile ?? r.path ?? r.file_path;
+              if (typeof p === "string") recordAgentWrittenFile(cwd, p);
+            }
+          }
         }
         dispatch({ type: "ACP_SESSION_UPDATE", update });
       },

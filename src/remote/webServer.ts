@@ -108,7 +108,17 @@ export function createMobileWebFetchHandler(opts: {
     }
 
     if (url.pathname === "/health") {
-      return Response.json({ ok: true, service: "aeolus-remote" });
+      const snap = opts.bridge.getSnapshot();
+      const healthy = snap.activity !== "error";
+      return Response.json(
+        {
+          ok: healthy,
+          service: "aeolus-remote",
+          activity: snap.activity,
+          sessionId: snap.sessionId,
+        },
+        { status: healthy ? 200 : 503 },
+      );
     }
 
     // Authenticated WebSocket upgrade
