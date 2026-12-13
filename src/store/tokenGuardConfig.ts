@@ -29,6 +29,8 @@ export interface TokenGuardConfig {
   lspCheckEnabled: boolean;
   lspCheckTimeoutMs: number;
   verifyOnStopEnabled: boolean;
+  /** User-defined fnmatch glob patterns unconditionally blocking matching shell commands. */
+  denyRules: string[];
 }
 
 export const TOKEN_GUARD_CONFIG_PATH = join(AEOLUS_DIR, "token-guard.json");
@@ -57,6 +59,7 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   lspCheckEnabled: false,
   lspCheckTimeoutMs: 80,
   verifyOnStopEnabled: false,
+  denyRules: [],
 };
 
 export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): TokenGuardConfig {
@@ -66,6 +69,9 @@ export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): Toke
     return {
       ...DEFAULT_TOKEN_GUARD_CONFIG,
       ...parsed,
+      denyRules: Array.isArray(parsed.denyRules)
+        ? parsed.denyRules.map((r) => String(r).trim()).filter(Boolean)
+        : [],
     };
   } catch {
     return { ...DEFAULT_TOKEN_GUARD_CONFIG };

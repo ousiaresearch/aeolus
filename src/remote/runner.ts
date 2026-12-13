@@ -27,6 +27,7 @@ import {
   readRemoteDaemonState,
   REMOTE_LOGS_DIR,
   resolveTelegramAllowedUsers,
+  resolveTelegramGroupPolicy,
   saveRemoteConfig,
   saveTelegramBotToken,
   TELEGRAM_TOKEN_PATH,
@@ -295,6 +296,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     extraAcpArgs: opts.extraAcpArgs,
     redactOutputs: cfg.redactRemoteOutputs,
     approvalTimeoutMs: cfg.telegramApprovalTimeoutMs,
+    supervisedDaemon: Boolean(opts.remote.daemonChild || process.env.AEOLUS_SUPERVISED_DAEMON === "1"),
     autoReconnect: true,
     maxReconnectAttempts: 3,
     onLog: (line) => console.log(`[acp] ${line}`),
@@ -324,6 +326,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   );
 
   let webToken = "";
+  let publicBaseUrl: string | null = null;
   let publicUrlWithToken: string | null = null;
   let telegramBotUsername: string | null = null;
 
@@ -365,11 +368,13 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         cloudflaredTunnelToken: opts.remote.tunnelToken ?? cfg.cloudflaredTunnelToken,
         onLog: (line) => console.log(`[tunnel] ${line}`),
         onUrlChanged: (newBase) => {
+          publicBaseUrl = newBase;
           publicUrlWithToken = `${newBase}${tokenSuffix}`;
           persistState();
         },
       });
       if (tunnelHandle.publicBaseUrl) {
+        publicBaseUrl = tunnelHandle.publicBaseUrl;
         publicUrlWithToken = `${tunnelHandle.publicBaseUrl}${tokenSuffix}`;
       } else if (tunnelHandle.error) {
         console.log(`⚠ Cellular tunnel unavailable: ${tunnelHandle.error}`);
@@ -404,13 +409,27 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   }
 
   if (wantTelegram && tgToken) {
+    const groupPolicy = resolveTelegramGroupPolicy();
     tgGateway = new TelegramGateway({
       token: tgToken,
       allowedUsers: tgAllowed,
+      groupAllowedUsers: groupPolicy.groupAllowedUsers,
+      groupAllowedChats: groupPolicy.groupAllowedChats,
+      requireMention: groupPolicy.requireMention,
+      unauthorizedDmBehavior: groupPolicy.unauthorizedDmBehavior,
+      declineMessage: groupPolicy.declineMessage,
       bridge,
       streamDebounceMs: cfg.telegramStreamDebounceMs,
       redactOutputs: cfg.redactRemoteOutputs,
-      getPublicWebUrl: () => publicUrlWithToken ?? webHandle?.tailscaleUrl ?? webHandle?.lanUrl ?? null,
+      getPublicWebUrl: () => {
+        if (!webHandle) return null;
+        const base =
+          publicBaseUrl ??
+          webHandle.tailscaleUrl?.replace(/\?.*$/, "") ??
+          webHandle.lanUrl?.replace(/\?.*$/, "") ??
+          null;
+        return base ? webHandle.mintLoginUrl(base, 60_000) : null;
+      },
       onLog: (line) => console.log(`[telegram] ${line}`),
     });
 

@@ -11,9 +11,16 @@ import type {
   AcpToolCall,
   AgentActivityState,
 } from "../acp/types.js";
+import {
+  evaluatePermissionGuardian,
+  staticScreenPermission,
+  type ApprovalGuardianMode,
+  type GuardianVerdict,
+} from "../store/guardian.js";
 import { fetchFirstPartyQuota, suggestPivotModel, type FirstPartyQuotaSnapshot } from "../store/quota.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
-import { redactSecrets } from "../store/redact.js";
+import { redactSecrets, redactUnknownSecrets } from "../store/redact.js";
+import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
 import { buildUnifiedDiff } from "../utils/format.js";
 import { ESTOP_PATH, isEstopActive, setEstopState } from "./remoteConfig.js";
 
@@ -35,6 +42,7 @@ export interface PendingApproval {
   kind?: string;
   rawInput?: unknown;
   options: Array<{ optionId: string; name: string; kind: string }>;
+  guardianVerdict?: GuardianVerdict | null;
   createdAt: number;
 }
 
@@ -85,6 +93,14 @@ export interface RemoteAcpBridgeOptions {
   redactOutputs?: boolean;
   approvalTimeoutMs?: number;
   estopPath?: string;
+  /** Approval guardian mode for remote requests (default: "advisory" — always-on hard-deny floor + denyRules). */
+  guardianMode?: ApprovalGuardianMode;
+  /** User-defined shell glob deny rules (falls back to `token-guard.json` when omitted). */
+  denyRules?: string[];
+  /** When true, blocks commands that stop/kill the supervised daemon process itself. */
+  supervisedDaemon?: boolean;
+  /** Injectable guardian evaluator for deterministic tests. */
+  evaluateGuardian?: typeof evaluatePermissionGuardian;
   systemPromptAppend?: string;
   createClient?: (opts: AcpClientOptions) => AcpClientLike;
   fetchQuota?: () => Promise<FirstPartyQuotaSnapshot>;
@@ -149,6 +165,8 @@ export class RemoteAcpBridge {
       | "redactOutputs"
       | "approvalTimeoutMs"
       | "estopPath"
+      | "guardianMode"
+      | "supervisedDaemon"
       | "autoReconnect"
       | "maxReconnectAttempts"
       | "reconnectBaseDelayMs"
@@ -163,6 +181,8 @@ export class RemoteAcpBridge {
       redactOutputs: true,
       approvalTimeoutMs: 300_000,
       estopPath: ESTOP_PATH,
+      guardianMode: "advisory",
+      supervisedDaemon: process.env.AEOLUS_SUPERVISED_DAEMON === "1",
       autoReconnect: true,
       maxReconnectAttempts: 3,
       reconnectBaseDelayMs: 2_000,
@@ -452,31 +472,38 @@ export class RemoteAcpBridge {
     }
   }
 
-  private handlePermissionRequest(req: AcpPermissionRequest): void {
-    // ESTOP active -> immediately deny/cancel automated tool approval!
-    if (isEstopActive(this.opts.estopPath)) {
-      this.client?.respondPermission(req.rpcId, null);
-      this.emit({
-        type: "notice",
-        level: "warning",
-        message: `Blocked tool permission '${req.toolCall.title ?? "tool"}' while ESTOP /pause is active`,
-      });
-      return;
+  private resolveDenyRules(): string[] {
+    if (Array.isArray(this.opts.denyRules)) {
+      return this.opts.denyRules;
     }
+    try {
+      return loadTokenGuardConfig().denyRules;
+    } catch {
+      return [];
+    }
+  }
 
+  private presentPermissionRequest(
+    req: AcpPermissionRequest,
+    guardianVerdict: GuardianVerdict | null = null,
+  ): void {
     this.clearApprovalTimer();
     const approvalId = `ap-${this.approvalEpoch}-${++this.approvalSeq}`;
+    const scrubbedInput = this.opts.redactOutputs
+      ? redactUnknownSecrets(req.toolCall.rawInput)
+      : req.toolCall.rawInput;
     const approval: PendingApproval = {
       approvalId,
       rpcId: req.rpcId,
       title: this.scrub(req.toolCall.title ?? "Tool Permission"),
       kind: req.toolCall.kind,
-      rawInput: req.toolCall.rawInput,
+      rawInput: scrubbedInput,
       options: req.options.map((o) => ({
         optionId: o.optionId,
         name: o.name,
         kind: o.kind ?? "allow_once",
       })),
+      guardianVerdict,
       createdAt: Date.now(),
     };
     this.state.pendingApproval = approval;
@@ -491,6 +518,81 @@ export class RemoteAcpBridge {
 
     this.emit({ type: "permission_request", approval });
     this.broadcastSnapshot();
+  }
+
+  private handlePermissionRequest(req: AcpPermissionRequest): void {
+    // 1. ESTOP active -> immediately deny/cancel automated tool approval!
+    if (isEstopActive(this.opts.estopPath)) {
+      this.client?.respondPermission(req.rpcId, null);
+      this.emit({
+        type: "notice",
+        level: "warning",
+        message: `Blocked tool permission '${this.scrub(req.toolCall.title ?? "tool")}' while ESTOP /pause is active`,
+      });
+      return;
+    }
+
+    const denyRules = this.resolveDenyRules();
+    const supervisedDaemon = this.opts.supervisedDaemon;
+
+    // 2. Always-on 0ms static hard-deny floor + user denyRules + supervised-daemon self-kill guard
+    //    (cannot be bypassed even if guardianMode is "off").
+    const staticHit = staticScreenPermission(req, { denyRules, supervisedDaemon });
+    if (staticHit?.decision === "deny") {
+      this.client?.respondPermission(req.rpcId, null);
+      this.emit({
+        type: "notice",
+        level: "warning",
+        message: `🛡 Guardian blocked '${this.scrub(req.toolCall.title ?? "tool")}': ${staticHit.reason}`,
+      });
+      return;
+    }
+
+    // 3. Smart guardian mode: auto-allow verified low-risk calls or escalate/deny via LLM classifier
+    if (this.opts.guardianMode === "smart") {
+      const evaluator = this.opts.evaluateGuardian ?? evaluatePermissionGuardian;
+      void evaluator(req, "smart", this.opts.cwd, { denyRules, supervisedDaemon })
+        .then((verdict) => {
+          if (this.closed) return;
+          if (isEstopActive(this.opts.estopPath)) {
+            this.client?.respondPermission(req.rpcId, null);
+            return;
+          }
+          if (verdict?.decision === "deny") {
+            this.client?.respondPermission(req.rpcId, null);
+            this.emit({
+              type: "notice",
+              level: "warning",
+              message: `🛡 Smart Guardian denied '${this.scrub(req.toolCall.title ?? "tool")}': ${verdict.reason}`,
+            });
+            return;
+          }
+          if (verdict?.decision === "allow" && verdict.risk === "low") {
+            const allowOpt =
+              req.options.find((o) => o.kind === "allow_once" || Boolean(o.kind?.includes("allow"))) ??
+              req.options[0];
+            if (allowOpt) {
+              this.client?.respondPermission(req.rpcId, allowOpt.optionId);
+              this.emit({
+                type: "notice",
+                level: "info",
+                message: `🛡 Smart Guardian auto-allowed '${this.scrub(req.toolCall.title ?? "tool")}' (${verdict.reason})`,
+              });
+              return;
+            }
+          }
+          this.presentPermissionRequest(req, verdict ?? staticHit);
+        })
+        .catch(() => {
+          if (!this.closed) {
+            this.presentPermissionRequest(req, staticHit);
+          }
+        });
+      return;
+    }
+
+    // 4. Advisory / Off mode: present interactive approval card with redacted input
+    this.presentPermissionRequest(req, this.opts.guardianMode === "advisory" ? staticHit : null);
   }
 
   private clearApprovalTimer(): void {

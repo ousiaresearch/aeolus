@@ -30,6 +30,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "lspCheckEnabled": False,
     "lspCheckTimeoutMs": 80,
     "verifyOnStopEnabled": False,
+    "denyRules": [],
     "skipExtensions": [
         ".png",
         ".jpg",

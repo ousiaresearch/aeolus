@@ -8,6 +8,7 @@ Enforces:
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import re
@@ -31,7 +32,25 @@ CREDENTIAL_PATH_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("netrc", re.compile(r"(^|/)\.netrc$", re.IGNORECASE)),
     ("gnupg-private", re.compile(r"(^|/)\.gnupg/private-keys", re.IGNORECASE)),
     ("etc-shadow", re.compile(r"^/etc/shadow$")),
-    ("mcp-secret-config", re.compile(r"(^|/)\.gemini/antigravity/mcp_config\.json$", re.IGNORECASE)),
+    ("aeolus-remote-secret", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/(?:telegram\.token|remote\.json)$", re.IGNORECASE)),
+    ("aeolus-pairing-store", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/pairing/", re.IGNORECASE)),
+    ("mcp-secret-config", re.compile(r"(^|/)\.gemini/(?:config|antigravity)/mcp_config\.json$", re.IGNORECASE)),
+)
+
+# Invisible / bidirectional Unicode controls (Trojan-Source command spoofing)
+BIDI_OR_INVISIBLE_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF\U000E0000-\U000E007F]")
+
+# Outbound curl/wget uploading secret env vars or credential files in request body
+SECRET_EXFIL_BODY_RE = re.compile(
+    r"\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~/|/[^\s]*)?(?:\.env(?:\.|\s|['\"]|$)|\.ssh/id_|telegram\.token|remote\.json|mcp_config\.json)))",
+    re.IGNORECASE,
+)
+
+# Non-overridable supervised-daemon self-kill guard (when AEOLUS_SUPERVISED_DAEMON=1)
+SUPERVISED_DAEMON_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("daemon-pkill", re.compile(r"\b(?:pkill|killall)\b[^\n]*(?:\baeolus\b|\bbun\b|\bagy-tui\b)", re.IGNORECASE)),
+    ("daemon-launchctl", re.compile(r"\blaunchctl\s+(?:bootout|unload|remove|kill|kickstart|bootstrap|submit)\b[^\n]*(?:com\.aeolus|com\.agy-tui)", re.IGNORECASE)),
+    ("daemon-systemctl", re.compile(r"\bsystemctl\b[^\n]*\b(?:stop|restart|disable|mask)\b[^\n]*aeolus", re.IGNORECASE)),
 )
 
 # 25 zero-token static security rules: (rule_id, name, scope, regex, description)
@@ -267,13 +286,43 @@ def check_credential_path(path_or_cmd: str) -> Optional[str]:
     return None
 
 
+def _normalize_shell_cmd(cmd: str) -> str:
+    s = re.sub(r'""|\'\'', "", cmd)
+    s = re.sub(r'(^|\s)(["\'])([A-Za-z0-9._/@:+-]+)\2(?=\s|$)', r"\1\3", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def match_deny_rules(cmd: str, deny_rules: list[str]) -> Optional[str]:
+    if not cmd or not deny_rules:
+        return None
+    raw_collapsed = re.sub(r"\s+", " ", cmd).strip()
+    normalized = _normalize_shell_cmd(cmd)
+    variants: set[str] = set()
+    for base in (raw_collapsed, normalized):
+        if base:
+            variants.add(base.lower())
+        for seg in re.split(r"\s*(?:&&|\|\||;|\|)\s*", base):
+            cleaned = re.sub(r"^(?:sudo|env|nohup|command|exec|time)\s+", "", seg.strip(), flags=re.IGNORECASE).strip()
+            if cleaned:
+                variants.add(cleaned.lower())
+    for rule in deny_rules:
+        pat = str(rule or "").strip().lower()
+        if not pat:
+            continue
+        for cand in variants:
+            if fnmatch.fnmatchcase(cand, pat):
+                return str(rule).strip()
+    return None
+
+
 def scan_credential_command(cmd: str) -> Optional[str]:
-    # Check path-like tokens inside shell command
-    tokens = re.findall(r"[^\s'\"`|;&<>]+", cmd)
-    for tok in tokens:
-        hit = check_credential_path(tok)
-        if hit:
-            return f"{hit} ({tok})"
+    # Check path-like tokens inside shell command (including quote-normalized form)
+    for variant in (cmd, _normalize_shell_cmd(cmd)):
+        tokens = re.findall(r"[^\s'\"`|;&<>]+", variant)
+        for tok in tokens:
+            hit = check_credential_path(tok)
+            if hit:
+                return f"{hit} ({tok})"
     return None
 
 
@@ -342,7 +391,38 @@ def evaluate_security(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str,
             if cmd_hit:
                 return {
                     "decision": "deny",
-                    "reason": f"[agy-security-guard] Blocked shell command referencing protected credential path: {cmd_hit}",
+                    "reason": f"[aeolus-security-guard] Blocked shell command referencing protected credential path: {cmd_hit}",
+                }
+
+    # 1b. Always-on shell hard-deny checks (Trojan-Source bidi Unicode, secret exfil uploads,
+    #     supervised daemon self-kill guard, and user-defined denyRules globs).
+    if name in SHELL_TOOLS:
+        cmd = str(args.get("CommandLine") or args.get("command") or "")
+        if BIDI_OR_INVISIBLE_RE.search(cmd):
+            return {
+                "decision": "deny",
+                "reason": "[aeolus-security-guard] Blocked shell command containing invisible or bidirectional Unicode control characters",
+            }
+        if SECRET_EXFIL_BODY_RE.search(cmd):
+            return {
+                "decision": "deny",
+                "reason": "[aeolus-security-guard] Blocked curl/wget command uploading secret variable or credential file",
+            }
+        if os.environ.get("AEOLUS_SUPERVISED_DAEMON") == "1":
+            norm_cmd = _normalize_shell_cmd(cmd)
+            for label, pat in SUPERVISED_DAEMON_PATTERNS:
+                if pat.search(cmd) or pat.search(norm_cmd):
+                    return {
+                        "decision": "deny",
+                        "reason": f"[aeolus-security-guard] Blocked supervised-daemon self-termination command ({label})",
+                    }
+        raw_deny_rules = cfg.get("denyRules")
+        if isinstance(raw_deny_rules, list) and raw_deny_rules:
+            matched_rule = match_deny_rules(cmd, [str(r) for r in raw_deny_rules])
+            if matched_rule:
+                return {
+                    "decision": "deny",
+                    "reason": f"[aeolus-security-guard] Blocked by user deny rule: {matched_rule}",
                 }
 
     if not cfg.get("securityGuardEnabled", True):

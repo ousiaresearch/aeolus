@@ -371,6 +371,8 @@ describe("P1 Remote, Telegram & Hermes SQLite Search Fixes", () => {
     const gw = new TelegramGateway({
       token: "123:test",
       allowedUsers: ["42"],
+      groupAllowedChats: ["-1001"],
+      requireMention: false,
       bridge,
       streamDebounceMs: 10,
       albumDebounceMs: 25,

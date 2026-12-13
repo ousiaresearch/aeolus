@@ -12,11 +12,13 @@ import {
 } from "../store/discovery.js";
 import {
   evaluatePermissionGuardian,
+  staticScreenPermission,
   type ApprovalGuardianMode,
   type GuardianVerdict,
 } from "../store/guardian.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
 import { suggestPivotModel } from "../store/quota.js";
+import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
 import type { ToastLevel } from "../ui/ToastHost.js";
 import { playChime } from "../utils/format.js";
 
@@ -140,6 +142,16 @@ export function useAcpSession({
           client.respondPermission(req.rpcId, null);
           return;
         }
+        const denyRules = loadTokenGuardConfig().denyRules;
+        const staticHit = staticScreenPermission(req, { denyRules });
+        if (staticHit?.decision === "deny") {
+          const denyOpt = req.options.find(
+            (o) => o.kind?.includes("reject") || o.optionId.includes("reject"),
+          );
+          client.respondPermission(req.rpcId, denyOpt ? denyOpt.optionId : null);
+          showToast(`◈ Guardian blocked: ${staticHit.reason}`, "warning");
+          return;
+        }
         const gMode = guardianModeRef.current;
         if (gMode === "off") {
           setGuardianVerdict(null);
@@ -148,7 +160,7 @@ export function useAcpSession({
           return;
         }
         void (async () => {
-          const verdict = await evaluatePermissionGuardian(req, gMode, cwd);
+          const verdict = await evaluatePermissionGuardian(req, gMode, cwd, { denyRules });
           if (cancelled) return;
           if (gMode === "smart" && verdict) {
             if (verdict.decision === "allow" && verdict.risk === "low") {

@@ -20,6 +20,43 @@ const GUARDIAN_SCHEMA = JSON.stringify({
   additionalProperties: false,
 });
 
+export interface StaticScreenOptions {
+  /** User-configured glob deny rules (e.g., `"git push --force*"`). Matched case-insensitively. */
+  denyRules?: readonly string[];
+  /** When true, blocks commands that kill/restart the supervised Aeolus daemon itself. */
+  supervisedDaemon?: boolean;
+}
+
+/**
+ * Invisible / bidirectional Unicode controls (Trojan Source & hidden-payload spoofing).
+ */
+const BIDI_OR_INVISIBLE_RE =
+  /[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u2060\uFEFF]|[\u{E0000}-\u{E007F}]/u;
+
+/**
+ * Bash promptvars (`${name@P}` or `PS4=`) can execute arbitrary command substitutions
+ * hidden inside seemingly passive strings. Always force manual review.
+ */
+const BASH_PROMPTVARS_RE = /(?:\$\{[^}]*@P\}|\bPS4\s*=|printf\s+[^\n]*-v\s*PS4\b)/;
+
+/**
+ * Non-overridable self-termination guard active inside supervised daemons (`launchd` / `systemd`).
+ */
+const SUPERVISED_DAEMON_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  {
+    re: /\b(?:pkill|killall)\b[^\n]*(?:\baeolus\b|\bbun\b|\bagy-tui\b)/i,
+    reason: "Killing the supervised Aeolus/bun daemon process from inside its own turn is blocked",
+  },
+  {
+    re: /\blaunchctl\s+(?:bootout|unload|remove|kill|kickstart|bootstrap|submit)\b[^\n]*(?:com\.aeolus|com\.agy-tui)/i,
+    reason: "Stopping or reloading the supervised Aeolus launchd daemon from inside its own turn is blocked",
+  },
+  {
+    re: /\bsystemctl\b[^\n]*\b(?:stop|restart|disable|mask)\b[^\n]*aeolus/i,
+    reason: "Stopping or restarting the supervised Aeolus systemd daemon from inside its own turn is blocked",
+  },
+];
+
 const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   {
     re: /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/(?:\s|$|\*)|~(?:\s|\/|$)|\$HOME(?:\s|\/|$))/,
@@ -34,7 +71,7 @@ const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
     reason: "Access to protected Aeolus remote credential file is prohibited",
   },
   {
-    re: /(?:^|[\s'"`])(?:~\/|\/[^\s'"`]*\/)?\.gemini\/config\/mcp_config\.json\b/i,
+    re: /(?:^|[\s'"`])(?:~\/|\/[^\s'"`]*\/)?\.gemini\/(?:config|antigravity)\/mcp_config\.json\b/i,
     reason: "Access to MCP credential configuration is prohibited",
   },
   {
@@ -57,7 +94,60 @@ const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
     re: /(?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:|mkfs\.|dd\s+if=.*of=\/dev\/)/i,
     reason: "Destructive system/disk command detected",
   },
+  {
+    re: /\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~\/|\/[^\s]*)?(?:\.env(?:\.|\s|['"]|$)|\.ssh\/id_|telegram\.token|remote\.json|mcp_config\.json)))/i,
+    reason: "Outbound upload of secret variable or credential file via curl/wget is prohibited",
+  },
 ];
+
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const reSrc = "^" + escaped.replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
+  return new RegExp(reSrc, "i");
+}
+
+/**
+ * Normalizes simple shell-obfuscation quoting (e.g. `git pu""sh --force`, `rm "-rf"`)
+ * and collapses whitespace so user deny globs catch trivial quote-splitting evasions.
+ */
+export function normalizeCommandForMatching(cmd: string): string {
+  return cmd
+    .replace(/""|''/g, "")
+    .replace(/(^|\s)(['"])([A-Za-z0-9._/@:+-]+)\2(?=\s|$)/g, "$1$3")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Matches a command against user-defined fnmatch glob deny rules.
+ * Evaluates both the full command and individual semicolon/pipe/boolean segments.
+ */
+export function matchDenyRules(cmd: string, denyRules: readonly string[]): string | null {
+  if (!cmd || denyRules.length === 0) return null;
+  const variants = new Set<string>();
+  const rawCollapsed = cmd.replace(/\s+/g, " ").trim();
+  const normalized = normalizeCommandForMatching(cmd);
+  if (rawCollapsed) variants.add(rawCollapsed);
+  if (normalized) variants.add(normalized);
+
+  // Also test sub-commands split on shell separators (`;`, `&&`, `||`, `|`)
+  for (const base of [rawCollapsed, normalized]) {
+    for (const seg of base.split(/\s*(?:&&|\|\||;|\|)\s*/)) {
+      const cleaned = seg.trim().replace(/^(?:sudo|env|nohup|command|exec|time)\s+/i, "").trim();
+      if (cleaned) variants.add(cleaned);
+    }
+  }
+
+  for (const rule of denyRules) {
+    const trimmed = rule.trim();
+    if (!trimmed) continue;
+    const re = globToRegExp(trimmed);
+    for (const candidate of variants) {
+      if (re.test(candidate)) return trimmed;
+    }
+  }
+  return null;
+}
 
 const SAFE_READ_CMD_RE =
   /^(?:ls|pwd|git\s+(?:status|diff|log|branch|rev-parse)|which|cat\s+[^|;&><]+|head\s+[^|;&><]+|tail\s+[^|;&><]+|wc\s+[^|;&><]+|bun\s+test|bunx?\s+tsc\s+--noEmit|pytest|cargo\s+test|go\s+test)\b/;
@@ -228,12 +318,41 @@ export function buildGuardianPrompt(request: AcpPermissionRequest, cwd: string):
 /**
  * Deterministic 0ms pre-screen before invoking any LLM guardian.
  */
-export function staticScreenPermission(request: AcpPermissionRequest): GuardianVerdict | null {
+export function staticScreenPermission(
+  request: AcpPermissionRequest,
+  options?: StaticScreenOptions,
+): GuardianVerdict | null {
   const { title, sanitizedBody, isShellCommand } = serializeRequestSummary(request);
   const serialized = `${title}: ${sanitizedBody}`;
+  const normalizedBody = isShellCommand ? normalizeCommandForMatching(sanitizedBody) : sanitizedBody;
 
+  // 1. Always-on Trojan-Source / invisible bidirectional Unicode check on shell commands
+  if (isShellCommand && BIDI_OR_INVISIBLE_RE.test(sanitizedBody)) {
+    return {
+      decision: "deny",
+      risk: "high",
+      reason: "Invisible or bidirectional Unicode control character detected in shell command",
+      source: "static",
+    };
+  }
+
+  // 2. Supervised-daemon self-termination guard (non-overridable inside launchd/systemd)
+  if (options?.supervisedDaemon && isShellCommand) {
+    for (const rule of SUPERVISED_DAEMON_PATTERNS) {
+      if (rule.re.test(sanitizedBody) || rule.re.test(normalizedBody)) {
+        return {
+          decision: "deny",
+          risk: "high",
+          reason: rule.reason,
+          source: "static",
+        };
+      }
+    }
+  }
+
+  // 3. Hardline always-on blocklist (raw + quote-normalized variants)
   for (const rule of HARD_DENY_PATTERNS) {
-    if (rule.re.test(serialized)) {
+    if (rule.re.test(serialized) || (isShellCommand && rule.re.test(normalizedBody))) {
       return {
         decision: "deny",
         risk: "high",
@@ -241,6 +360,29 @@ export function staticScreenPermission(request: AcpPermissionRequest): GuardianV
         source: "static",
       };
     }
+  }
+
+  // 4. User-configured fnmatch glob deny rules (`token-guard.json -> denyRules`)
+  if (isShellCommand && options?.denyRules && options.denyRules.length > 0) {
+    const matchedRule = matchDenyRules(sanitizedBody, options.denyRules);
+    if (matchedRule) {
+      return {
+        decision: "deny",
+        risk: "high",
+        reason: `Blocked by user deny rule: ${matchedRule}`,
+        source: "static",
+      };
+    }
+  }
+
+  // 5. Bash promptvars (${name@P} / PS4=) always require explicit human approval
+  if (isShellCommand && BASH_PROMPTVARS_RE.test(sanitizedBody)) {
+    return {
+      decision: "ask",
+      risk: "high",
+      reason: "Bash promptvars (${...@P} / PS4) expansion requires explicit manual approval",
+      source: "static",
+    };
   }
 
   const kind = `${request.toolCall.title ?? ""} ${request.toolCall.kind ?? ""}`.toLowerCase();
@@ -276,11 +418,19 @@ export async function evaluatePermissionGuardian(
   request: AcpPermissionRequest,
   mode: ApprovalGuardianMode,
   cwd: string,
-  options?: { timeoutMs?: number; skipLlm?: boolean },
+  options?: {
+    timeoutMs?: number;
+    skipLlm?: boolean;
+    denyRules?: readonly string[];
+    supervisedDaemon?: boolean;
+  },
 ): Promise<GuardianVerdict | null> {
   if (mode === "off") return null;
 
-  const staticHit = staticScreenPermission(request);
+  const staticHit = staticScreenPermission(request, {
+    denyRules: options?.denyRules,
+    supervisedDaemon: options?.supervisedDaemon,
+  });
   if (staticHit) return staticHit;
   if (options?.skipLlm) {
     return {

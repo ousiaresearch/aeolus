@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { ServerWebSocket } from "bun";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import {
@@ -21,7 +22,176 @@ export interface MobileWebServerHandle {
   tailscaleUrl: string | null;
   lanUrl: string | null;
   preferredUrl: string;
+  /** Mints a single-use, short-lived `?ticket=` login URL so the master bearer token never enters Telegram chat history. */
+  mintLoginUrl: (baseUrl: string, ttlMs?: number) => string;
   stop: () => void;
+}
+
+export interface AuthRateLimitOptions {
+  maxFailures?: number;
+  windowMs?: number;
+  lockoutMs?: number;
+}
+
+const DEFAULT_TICKET_TTL_MS = 60_000;
+const MAX_ACTIVE_TICKETS = 64;
+
+/**
+ * Single-use, short-lived login ticket registry for `/web` Telegram links.
+ * Exchanges `/?ticket=<hex>` into an `HttpOnly; SameSite=Strict` session cookie
+ * without ever transmitting the permanent master bearer token into chat history.
+ */
+export class WebTicketStore {
+  private tickets = new Map<string, number>();
+
+  private prune(now: number): void {
+    for (const [k, exp] of this.tickets) {
+      if (exp <= now) this.tickets.delete(k);
+    }
+  }
+
+  mint(ttlMs = DEFAULT_TICKET_TTL_MS, now = Date.now()): string {
+    this.prune(now);
+    while (this.tickets.size >= MAX_ACTIVE_TICKETS) {
+      const oldest = this.tickets.keys().next().value;
+      if (oldest === undefined) break;
+      this.tickets.delete(oldest);
+    }
+    const ticket = randomBytes(16).toString("hex");
+    this.tickets.set(ticket, now + Math.max(5_000, ttlMs));
+    return ticket;
+  }
+
+  consume(candidate: string, now = Date.now()): boolean {
+    if (!candidate) return false;
+    this.prune(now);
+    let matchedKey: string | null = null;
+    for (const key of this.tickets.keys()) {
+      if (constantTimeTokenEqual(candidate, key)) {
+        matchedKey = key;
+      }
+    }
+    if (!matchedKey) return false;
+    this.tickets.delete(matchedKey);
+    return true;
+  }
+
+  size(now = Date.now()): number {
+    this.prune(now);
+    return this.tickets.size;
+  }
+}
+
+class AuthFailureLimiter {
+  private entries = new Map<string, { failures: number[]; lockedUntil: number }>();
+  private maxFailures: number;
+  private windowMs: number;
+  private lockoutMs: number;
+
+  constructor(opts?: AuthRateLimitOptions) {
+    this.maxFailures = Math.max(2, opts?.maxFailures ?? 10);
+    this.windowMs = Math.max(1_000, opts?.windowMs ?? 5 * 60_000);
+    this.lockoutMs = Math.max(1_000, opts?.lockoutMs ?? 15 * 60_000);
+  }
+
+  checkLocked(key: string, now = Date.now()): { locked: boolean; retryAfterSec: number } {
+    const rec = this.entries.get(key);
+    if (!rec) return { locked: false, retryAfterSec: 0 };
+    if (rec.lockedUntil > now) {
+      return { locked: true, retryAfterSec: Math.max(1, Math.ceil((rec.lockedUntil - now) / 1000)) };
+    }
+    return { locked: false, retryAfterSec: 0 };
+  }
+
+  recordFailure(key: string, now = Date.now()): { locked: boolean; retryAfterSec: number } {
+    const rec = this.entries.get(key) ?? { failures: [], lockedUntil: 0 };
+    const cutoff = now - this.windowMs;
+    rec.failures = rec.failures.filter((ts) => ts > cutoff);
+    rec.failures.push(now);
+    if (rec.failures.length >= this.maxFailures) {
+      rec.lockedUntil = now + this.lockoutMs;
+      rec.failures = [];
+      this.entries.set(key, rec);
+      return { locked: true, retryAfterSec: Math.max(1, Math.ceil(this.lockoutMs / 1000)) };
+    }
+    this.entries.set(key, rec);
+    return { locked: false, retryAfterSec: 0 };
+  }
+
+  reset(key: string): void {
+    this.entries.delete(key);
+  }
+}
+
+const PWA_CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "connect-src 'self' ws: wss:",
+  "img-src 'self' data:",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+].join("; ");
+
+function isHttpsRequest(req: Request, url: URL): boolean {
+  return (
+    url.protocol === "https:" ||
+    (req.headers.get("x-forwarded-proto") ?? "").toLowerCase().split(",")[0]?.trim() === "https"
+  );
+}
+
+function withSecurityHeaders(res: Response, req: Request, url: URL, isHtml = false): Response {
+  const headers = new Headers(res.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  if (isHtml && !headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", PWA_CSP);
+  }
+  if (isHttpsRequest(req, url)) {
+    headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
+function getClientIpKey(req: Request): string {
+  const cf = req.headers.get("cf-connecting-ip")?.trim();
+  if (cf) return cf;
+  const xff = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+  if (xff) return xff;
+  return "local";
+}
+
+/**
+ * Validates the HTTP `Origin` header on state-changing POST endpoints and WebSocket upgrades
+ * to defend against cross-site WebSocket hijacking (CSWSH) and cross-origin CSRF.
+ * Requests without an `Origin` header (e.g. CLI/curl/native WS clients) are allowed.
+ */
+export function isAllowedRequestOrigin(req: Request, url: URL): boolean {
+  const origin = req.headers.get("origin")?.trim();
+  if (!origin) return true;
+  if (origin === "null") return false;
+  let parsedOrigin: URL;
+  try {
+    parsedOrigin = new URL(origin);
+  } catch {
+    return false;
+  }
+  const allowedHosts = new Set<string>();
+  const addHost = (h: string | null | undefined) => {
+    const clean = (h ?? "").trim().toLowerCase();
+    if (clean) allowedHosts.add(clean);
+  };
+  addHost(url.host);
+  addHost(req.headers.get("host"));
+  const fwdHost = req.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  addHost(fwdHost);
+  return allowedHosts.has(parsedOrigin.host.toLowerCase());
 }
 
 interface WsData {
@@ -117,36 +287,104 @@ export function createMobileWebFetchHandler(opts: {
   bridge: RemoteAcpBridge;
   token: string;
   html?: string;
+  ticketStore?: WebTicketStore;
+  authRateLimit?: AuthRateLimitOptions;
 }): (req: Request, srv?: { upgrade: (req: Request, opts: { data: WsData }) => boolean }) => Response | Promise<Response> | undefined {
   const html = opts.html ?? buildMobileAppHtml();
+  const ticketStore = opts.ticketStore ?? new WebTicketStore();
+  const authLimiter = new AuthFailureLimiter(opts.authRateLimit);
 
   return (req, srv) => {
     const url = new URL(req.url);
+    const wrap = (res: Response, isHtml = false) => withSecurityHeaders(res, req, url, isHtml);
 
     if (url.pathname === "/" || url.pathname === "/index.html") {
-      // One-time `?token=` exchange: mint HttpOnly cookie and 302-strip token from browser URL/history
-      const queryToken = url.searchParams.get("token")?.trim() ?? "";
-      if (queryToken && constantTimeTokenEqual(queryToken, opts.token)) {
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: url.pathname,
-            "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
-            "Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer",
-          },
-        });
+      // 1. Short-lived single-use `?ticket=` exchange (used by Telegram `/web` buttons)
+      const queryTicket = url.searchParams.get("ticket")?.trim() ?? "";
+      if (queryTicket) {
+        const ipKey = getClientIpKey(req);
+        const lock = authLimiter.checkLocked(ipKey);
+        if (lock.locked) {
+          return wrap(
+            new Response("Too many failed authentication attempts. Try again later.", {
+              status: 429,
+              headers: { "Retry-After": String(lock.retryAfterSec), "Cache-Control": "no-store" },
+            }),
+          );
+        }
+        if (ticketStore.consume(queryTicket)) {
+          authLimiter.reset(ipKey);
+          return wrap(
+            new Response(null, {
+              status: 302,
+              headers: {
+                Location: url.pathname,
+                "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
+                "Cache-Control": "no-store",
+              },
+            }),
+          );
+        }
+        authLimiter.recordFailure(ipKey);
       }
-      return new Response(html, {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-          "Referrer-Policy": "no-referrer",
-        },
-      });
+
+      // 2. Direct `?token=` exchange (local QR code / CLI launch) -> mint HttpOnly cookie & 302-strip URL
+      const queryToken = url.searchParams.get("token")?.trim() ?? "";
+      if (queryToken) {
+        const ipKey = getClientIpKey(req);
+        const lock = authLimiter.checkLocked(ipKey);
+        if (lock.locked) {
+          return wrap(
+            new Response("Too many failed authentication attempts. Try again later.", {
+              status: 429,
+              headers: { "Retry-After": String(lock.retryAfterSec), "Cache-Control": "no-store" },
+            }),
+          );
+        }
+        if (constantTimeTokenEqual(queryToken, opts.token)) {
+          authLimiter.reset(ipKey);
+          return wrap(
+            new Response(null, {
+              status: 302,
+              headers: {
+                Location: url.pathname,
+                "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
+                "Cache-Control": "no-store",
+              },
+            }),
+          );
+        }
+        authLimiter.recordFailure(ipKey);
+      }
+
+      return wrap(
+        new Response(html, {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+          },
+        }),
+        true,
+      );
     }
 
     if (url.pathname === "/api/auth" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
+      }
+      const ipKey = getClientIpKey(req);
+      const lock = authLimiter.checkLocked(ipKey);
+      if (lock.locked) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Too many failed attempts", retryAfterSec: lock.retryAfterSec },
+            {
+              status: 429,
+              headers: { "Retry-After": String(lock.retryAfterSec), "Cache-Control": "no-store" },
+            },
+          ),
+        );
+      }
       return req
         .json()
         .then((body) => {
@@ -155,82 +393,127 @@ export function createMobileWebFetchHandler(opts: {
               ? String((body as Record<string, unknown>).token).trim()
               : "";
           if (!constantTimeTokenEqual(candidate, opts.token)) {
-            return Response.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+            const failState = authLimiter.recordFailure(ipKey);
+            if (failState.locked) {
+              return wrap(
+                Response.json(
+                  { ok: false, error: "Too many failed attempts", retryAfterSec: failState.retryAfterSec },
+                  {
+                    status: 429,
+                    headers: { "Retry-After": String(failState.retryAfterSec), "Cache-Control": "no-store" },
+                  },
+                ),
+              );
+            }
+            return wrap(Response.json({ ok: false, error: "Unauthorized" }, { status: 401 }));
           }
-          return Response.json(
-            { ok: true },
-            {
-              headers: {
-                "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
-                "Cache-Control": "no-store",
+          authLimiter.reset(ipKey);
+          return wrap(
+            Response.json(
+              { ok: true },
+              {
+                headers: {
+                  "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
+                  "Cache-Control": "no-store",
+                },
               },
-            },
+            ),
           );
         })
-        .catch(() => Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 }));
+        .catch(() => wrap(Response.json({ ok: false, error: "Invalid JSON body" }, { status: 400 })));
     }
 
     if (url.pathname === "/api/logout" && req.method === "POST") {
-      return Response.json(
-        { ok: true },
-        {
-          headers: {
-            "Set-Cookie": buildClearCookieHeader(req, url),
-            "Cache-Control": "no-store",
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
+      }
+      return wrap(
+        Response.json(
+          { ok: true },
+          {
+            headers: {
+              "Set-Cookie": buildClearCookieHeader(req, url),
+              "Cache-Control": "no-store",
+            },
           },
-        },
+        ),
       );
     }
 
     if (url.pathname === "/manifest.webmanifest") {
-      return new Response(MOBILE_MANIFEST_JSON, {
-        headers: { "Content-Type": "application/manifest+json; charset=utf-8" },
-      });
+      return wrap(
+        new Response(MOBILE_MANIFEST_JSON, {
+          headers: { "Content-Type": "application/manifest+json; charset=utf-8" },
+        }),
+      );
     }
 
     if (url.pathname === "/icon.svg") {
-      return new Response(MOBILE_ICON_SVG, {
-        headers: { "Content-Type": "image/svg+xml; charset=utf-8" },
-      });
+      return wrap(
+        new Response(MOBILE_ICON_SVG, {
+          headers: { "Content-Type": "image/svg+xml; charset=utf-8" },
+        }),
+      );
     }
 
     if (url.pathname === "/health") {
       const snap = opts.bridge.getSnapshot();
       const healthy = snap.activity !== "error";
-      return Response.json(
-        {
-          ok: healthy,
-          service: "aeolus-remote",
-          activity: snap.activity,
-          sessionId: snap.sessionId,
-        },
-        { status: healthy ? 200 : 503 },
+      const provided = extractRequestToken(req, url);
+      const authed = constantTimeTokenEqual(provided, opts.token);
+      return wrap(
+        Response.json(
+          authed
+            ? {
+                ok: healthy,
+                service: "aeolus-remote",
+                activity: snap.activity,
+                sessionId: snap.sessionId,
+              }
+            : {
+                ok: healthy,
+                service: "aeolus-remote",
+                activity: healthy ? "ok" : "error",
+              },
+          { status: healthy ? 200 : 503, headers: { "Cache-Control": "no-store" } },
+        ),
       );
     }
 
-    // Authenticated WebSocket upgrade
+    // Authenticated WebSocket upgrade (with strict Origin check against CSWSH)
     if (url.pathname === "/ws") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(new Response("Forbidden origin", { status: 403 }));
+      }
       const provided = extractRequestToken(req, url);
       if (!constantTimeTokenEqual(provided, opts.token)) {
-        return new Response("Unauthorized", { status: 401 });
+        return wrap(new Response("Unauthorized", { status: 401 }));
       }
       if (srv?.upgrade(req, { data: { authorized: true } })) return undefined;
-      return new Response("WebSocket upgrade failed", { status: 400 });
+      return wrap(new Response("WebSocket upgrade failed", { status: 400 }));
     }
 
     // Authenticated REST endpoints
     if (url.pathname === "/api/state" && req.method === "GET") {
       const provided = extractRequestToken(req, url);
       if (!constantTimeTokenEqual(provided, opts.token)) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
-      return Response.json({ ok: true, snapshot: opts.bridge.getSnapshot() });
+      return wrap(
+        Response.json(
+          { ok: true, snapshot: opts.bridge.getSnapshot() },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
     }
 
     if (url.pathname === "/api/action" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
+      }
       const provided = extractRequestToken(req, url);
       if (!constantTimeTokenEqual(provided, opts.token)) {
-        return Response.json({ error: "Unauthorized" }, { status: 401 });
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
       return req
         .json()
@@ -239,25 +522,32 @@ export function createMobileWebFetchHandler(opts: {
             opts.bridge,
             (body && typeof body === "object" ? body : {}) as Record<string, unknown>,
           );
-          return Response.json({ ...res, snapshot: opts.bridge.getSnapshot() });
+          return wrap(
+            Response.json(
+              { ...res, snapshot: opts.bridge.getSnapshot() },
+              { headers: { "Cache-Control": "no-store" } },
+            ),
+          );
         })
-        .catch(() => Response.json({ ok: false, message: "Invalid JSON body" }, { status: 400 }));
+        .catch(() => wrap(Response.json({ ok: false, message: "Invalid JSON body" }, { status: 400 })));
     }
 
-    return new Response("Not Found", { status: 404 });
+    return wrap(new Response("Not Found", { status: 404 }));
   };
 }
 
 /**
  * Starts the zero-dependency Bun HTTP + WebSocket server for the iPhone Mobile Web Companion PWA.
- * Every API/WS call is gated with constant-time bearer token verification.
+ * Every API/WS call is gated with constant-time bearer token verification, Origin checks, and security headers.
  */
 export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebServerHandle {
   const hostname = opts.hostname ?? "0.0.0.0";
   const requestedPort = opts.port ?? 8787;
+  const ticketStore = new WebTicketStore();
   const fetchHandler = createMobileWebFetchHandler({
     bridge: opts.bridge,
     token: opts.token,
+    ticketStore,
   });
   const sockets = new Set<ServerWebSocket<WsData>>();
 
@@ -327,6 +617,11 @@ export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebSer
     tailscaleUrl,
     lanUrl,
     preferredUrl,
+    mintLoginUrl: (baseUrl: string, ttlMs = DEFAULT_TICKET_TTL_MS): string => {
+      const cleanBase = baseUrl.replace(/\?.*$/, "").replace(/\/+$/, "");
+      const ticket = ticketStore.mint(ttlMs);
+      return `${cleanBase}/?ticket=${encodeURIComponent(ticket)}`;
+    },
     stop: () => {
       unsubscribe();
       for (const ws of sockets) {

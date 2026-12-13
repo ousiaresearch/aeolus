@@ -139,6 +139,7 @@ export interface ParsedCliArgs {
     | "insights"
     | "schedule"
     | "kanban"
+    | "pairing"
     | "plugin"
     | "passthrough"
     | "version"
@@ -522,6 +523,7 @@ export function parseCliArgs(
     first === "insights" ||
     first === "schedule" ||
     first === "kanban" ||
+    first === "pairing" ||
     first === "plugin"
   ) {
     command = first;
@@ -620,6 +622,7 @@ export function parseCliArgs(
       command === "insights" ||
       command === "schedule" ||
       command === "kanban" ||
+      command === "pairing" ||
       command === "plugin"
     ) {
       subArgs.push(a);

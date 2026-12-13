@@ -2,6 +2,7 @@ import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
 import { useState } from "react";
 import { App } from "./App.js";
+import { PairingStore } from "./remote/pairing.js";
 import { runRemoteDaemon } from "./remote/runner.js";
 import { getAeolusVersionString, resolveBundledPluginDir } from "./runtime/selfBinary.js";
 import {
@@ -47,6 +48,7 @@ Usage:
   aeolus insights                       Print pool, cache-hit, tool & workspace telemetry summary
   aeolus schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
   aeolus kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
+  aeolus pairing [list|approve|revoke|clear] Manage Telegram DM pairing codes & approved users
   aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
   aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, mcp, login, models, -p, ...)
 
@@ -278,6 +280,71 @@ async function main() {
   if (opts.command === "remote" || opts.command === "gateway" || opts.command === "daemon") {
     await runRemoteDaemon(opts);
     return;
+  }
+
+  if (opts.command === "pairing") {
+    const store = new PairingStore();
+    const action = (opts.subArgs[0] ?? "list").toLowerCase();
+    const platform = (opts.subArgs[1] ?? "telegram").toLowerCase();
+    if (action === "list") {
+      const approved = store.listApproved(platform);
+      const pending = store.listPending(platform);
+      console.log(`Approved ${platform} users (${approved.length}):`);
+      if (approved.length === 0) console.log("  (none)");
+      for (const a of approved) {
+        console.log(
+          `  - ${a.userId}${a.username ? ` (@${a.username})` : ""} · approved ${new Date(a.approvedAt).toISOString()}`,
+        );
+      }
+      console.log(`Pending ${platform} requests (${pending.length}):`);
+      if (pending.length === 0) console.log("  (none)");
+      for (const p of pending) {
+        const minsLeft = Math.max(1, Math.ceil((p.expiresAt - Date.now()) / 60_000));
+        console.log(
+          `  - user_id=${p.userId}${p.username ? ` (@${p.username})` : ""} · expires in ${minsLeft}m`,
+        );
+      }
+      return;
+    }
+    if (action === "approve") {
+      const code = opts.subArgs[2] ?? opts.subArgs[1];
+      const targetPlatform = opts.subArgs[2] ? platform : "telegram";
+      if (!code) {
+        console.error("Usage: aeolus pairing approve [telegram] <CODE>");
+        process.exit(1);
+      }
+      const res = store.approveCode(targetPlatform, code);
+      if (res.ok) {
+        console.log(
+          `✓ Approved ${targetPlatform} user ${res.entry.userId}${res.entry.username ? ` (@${res.entry.username})` : ""}`,
+        );
+        return;
+      }
+      console.error(
+        res.reason === "locked_out"
+          ? `✖ Pairing approval temporarily locked out (retry in ${res.retryAfterSec ?? 3600}s)`
+          : "✖ Invalid or expired pairing code",
+      );
+      process.exit(1);
+    }
+    if (action === "revoke") {
+      const userId = opts.subArgs[2] ?? opts.subArgs[1];
+      const targetPlatform = opts.subArgs[2] ? platform : "telegram";
+      if (!userId) {
+        console.error("Usage: aeolus pairing revoke [telegram] <USER_ID>");
+        process.exit(1);
+      }
+      const removed = store.revokeUser(targetPlatform, userId);
+      console.log(removed ? `✓ Revoked ${targetPlatform} user ${userId}` : `User ${userId} not found.`);
+      return;
+    }
+    if (action === "clear" || action === "clear-pending") {
+      const cleared = store.clearPending(platform);
+      console.log(`✓ Cleared ${cleared} pending ${platform} pairing request(s).`);
+      return;
+    }
+    console.error("Usage: aeolus pairing [list|approve|revoke|clear] [telegram] [arg]");
+    process.exit(1);
   }
 
   if (opts.command === "search") {

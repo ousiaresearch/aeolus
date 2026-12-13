@@ -89,3 +89,22 @@ export function redactSecretsWithCount(input: string): RedactionResult {
 export function redactSecrets(input: string): string {
   return redactSecretsWithCount(input).text;
 }
+
+/**
+ * Recursively redacts secrets from arbitrary JSON-like values (strings, arrays, objects)
+ * so structured payloads such as `PendingApproval.rawInput` never leak credentials
+ * over WebSockets, Telegram, or logs.
+ */
+export function redactUnknownSecrets(value: unknown, maxDepth = 8): unknown {
+  if (value === null || value === undefined) return value;
+  if (typeof value === "string") return redactSecrets(value);
+  if (typeof value !== "object" || maxDepth <= 0) return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => redactUnknownSecrets(item, maxDepth - 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = redactUnknownSecrets(v, maxDepth - 1);
+  }
+  return out;
+}

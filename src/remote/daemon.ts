@@ -210,6 +210,7 @@ export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
   const envEntries: Array<[string, string]> = [
     ["HOME", home],
     ["PATH", pathParts],
+    ["AEOLUS_SUPERVISED_DAEMON", "1"],
   ];
   if (profilePaths?.profile) {
     envEntries.push(["AEOLUS_PROFILE", profilePaths.profile]);
@@ -321,6 +322,7 @@ export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
   const envLines = [
     `Environment="HOME=${home}"`,
     `Environment="PATH=${pathParts}"`,
+    `Environment="AEOLUS_SUPERVISED_DAEMON=1"`,
   ];
   if (profilePaths?.profile) {
     envLines.push(`Environment="AEOLUS_PROFILE=${profilePaths.profile}"`);

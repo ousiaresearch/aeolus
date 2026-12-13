@@ -6,6 +6,8 @@ import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
+import { PairingStore } from "./pairing.js";
+import type { UnauthorizedDmBehavior } from "./remoteConfig.js";
 
 export interface TelegramUser {
   id: number;
@@ -34,6 +36,7 @@ export interface TelegramMessage {
   media_group_id?: string;
   from?: TelegramUser;
   chat: { id: number; type: string };
+  reply_to_message?: { from?: TelegramUser; text?: string };
   text?: string;
   caption?: string;
   photo?: TelegramPhotoSize[];
@@ -70,6 +73,20 @@ export type TelegramApiCaller = <T = unknown>(
 export interface TelegramGatewayOptions {
   token: string;
   allowedUsers: string[];
+  /** Sender-scoped group allowlist (separate from DM `allowedUsers`). */
+  groupAllowedUsers?: string[];
+  /** Chat-scoped hard gate for groups/supergroups/channels (fail-closed: empty denies all groups). */
+  groupAllowedChats?: string[];
+  /** Require `@botUsername` mention or reply-to-bot in groups/supergroups (default: true). */
+  requireMention?: boolean;
+  /** How unauthorized DMs are handled: fail-closed `ignore` (default), `pair` (8-char code), or `decline` (once/24h). */
+  unauthorizedDmBehavior?: UnauthorizedDmBehavior;
+  /** Custom polite decline text when `unauthorizedDmBehavior === "decline"`. */
+  declineMessage?: string;
+  /** Optional bot username (also populated automatically by `verifyBot()`). */
+  botUsername?: string;
+  /** Optional DM pairing store (defaults to `~/.gemini/aeolus/pairing/`). */
+  pairingStore?: PairingStore;
   bridge: RemoteAcpBridge;
   streamDebounceMs?: number;
   /** Debounce window (ms) for batching multi-photo Telegram albums (`media_group_id`). Default: 1200ms. */
@@ -676,6 +693,100 @@ export function isAuthorizedTelegramUser(
   return allowedUsers.includes(String(user.id));
 }
 
+export interface TelegramAccessContext {
+  allowedUsers: readonly string[];
+  groupAllowedUsers: readonly string[];
+  groupAllowedChats: readonly string[];
+  requireMention: boolean;
+  botUsername?: string;
+  pairingStore?: PairingStore;
+}
+
+export interface TelegramAccessDecision {
+  allowed: boolean;
+  isPrivate: boolean;
+  reason?: "bot_or_missing_user" | "unauthorized_dm" | "unauthorized_group_chat" | "unauthorized_group_sender" | "missing_mention";
+  strippedText?: string;
+}
+
+/**
+ * Evaluates DM vs. Group/Supergroup/Channel access control:
+ * - Always rejects bots and missing senders.
+ * - Private DMs: sender must be in `allowedUsers` or approved in `pairingStore`.
+ * - Groups/Supergroups/Channels:
+ *   1. Chat ID MUST be in `groupAllowedChats` (strict fail-closed).
+ *   2. If `groupAllowedUsers` is non-empty, sender must be in `groupAllowedUsers`, `allowedUsers`, or `pairingStore`.
+ *   3. When `requireMention` is true and `msgText` is provided, requires `@botUsername`, `/cmd@botUsername`, or reply to the bot.
+ */
+export function evaluateTelegramAccess(
+  msg: Pick<TelegramMessage, "from" | "chat" | "reply_to_message" | "text" | "caption">,
+  ctx: TelegramAccessContext,
+  opts?: { skipMentionCheck?: boolean },
+): TelegramAccessDecision {
+  const isPrivate = msg.chat.type === "private";
+  if (!msg.from || msg.from.is_bot) {
+    return { allowed: false, isPrivate, reason: "bot_or_missing_user" };
+  }
+  const uid = String(msg.from.id);
+  const isDmApproved =
+    ctx.allowedUsers.includes(uid) || Boolean(ctx.pairingStore?.isApproved("telegram", uid));
+
+  if (isPrivate) {
+    return isDmApproved
+      ? { allowed: true, isPrivate: true }
+      : { allowed: false, isPrivate: true, reason: "unauthorized_dm" };
+  }
+
+  // Non-private (group / supergroup / channel): strict chat hard-gate
+  const chatIdStr = String(msg.chat.id);
+  if (!ctx.groupAllowedChats.includes(chatIdStr)) {
+    return { allowed: false, isPrivate: false, reason: "unauthorized_group_chat" };
+  }
+
+  // Optional sender-scoped group restriction
+  if (ctx.groupAllowedUsers.length > 0) {
+    const senderOk = isDmApproved || ctx.groupAllowedUsers.includes(uid);
+    if (!senderOk) {
+      return { allowed: false, isPrivate: false, reason: "unauthorized_group_sender" };
+    }
+  }
+
+  // Mention gate in groups/supergroups
+  const rawText = (msg.text ?? msg.caption ?? "").trim();
+  if (ctx.requireMention && !opts?.skipMentionCheck && rawText) {
+    const botUname = ctx.botUsername?.replace(/^@/, "").trim().toLowerCase();
+    const replyFrom = msg.reply_to_message?.from;
+    const isReplyToBot = Boolean(
+      replyFrom?.is_bot &&
+        (!botUname || (replyFrom.username ?? "").toLowerCase() === botUname),
+    );
+    let mentioned = isReplyToBot;
+    let stripped = rawText;
+
+    if (botUname) {
+      const mentionRe = new RegExp(`(^|\\s)@${botUname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+      const cmdMentionRe = new RegExp(`^(\\/[a-z0-9_]+)@${botUname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+      if (cmdMentionRe.test(rawText)) {
+        mentioned = true;
+        stripped = rawText.replace(cmdMentionRe, "$1");
+      } else if (mentionRe.test(rawText)) {
+        mentioned = true;
+        stripped = rawText.replace(mentionRe, " ").replace(/\s+/g, " ").trim();
+      }
+    } else if (rawText.startsWith("/")) {
+      // If botUsername wasn't fetched yet, allow explicit slash commands
+      mentioned = true;
+    }
+
+    if (!mentioned) {
+      return { allowed: false, isPrivate: false, reason: "missing_mention" };
+    }
+    return { allowed: true, isPrivate: false, strippedText: stripped };
+  }
+
+  return { allowed: true, isPrivate: false };
+}
+
 export function createFetchTelegramApi(token: string): TelegramApiCaller {
   const baseUrl = `https://api.telegram.org/bot${token}`;
   return async <T = unknown>(
@@ -722,6 +833,10 @@ export class TelegramGateway {
       TelegramGatewayOptions,
       | "token"
       | "allowedUsers"
+      | "groupAllowedUsers"
+      | "groupAllowedChats"
+      | "requireMention"
+      | "unauthorizedDmBehavior"
       | "bridge"
       | "streamDebounceMs"
       | "albumDebounceMs"
@@ -730,6 +845,8 @@ export class TelegramGateway {
     >
   > &
     TelegramGatewayOptions;
+  private botUsername: string | undefined;
+  private pairingStore: PairingStore;
   private api: TelegramApiCaller;
   private running = false;
   private pollAbort: AbortController | null = null;
@@ -776,12 +893,18 @@ export class TelegramGateway {
 
   constructor(opts: TelegramGatewayOptions) {
     this.opts = {
+      groupAllowedUsers: [],
+      groupAllowedChats: [],
+      requireMention: true,
+      unauthorizedDmBehavior: "ignore",
       streamDebounceMs: 900,
       albumDebounceMs: 1200,
       pollTimeoutSeconds: 25,
       redactOutputs: true,
       ...opts,
     };
+    this.botUsername = opts.botUsername?.replace(/^@/, "").trim() || undefined;
+    this.pairingStore = opts.pairingStore ?? new PairingStore();
     this.api = opts.apiCall ?? createFetchTelegramApi(opts.token);
     this.receiptsPath =
       opts.receiptsPath !== undefined
@@ -854,6 +977,9 @@ export class TelegramGateway {
     const res = await this.api<{ username?: string; first_name?: string }>("getMe");
     if (!res.ok || !res.result) {
       return { ok: false, error: res.description ?? "getMe failed" };
+    }
+    if (res.result.username) {
+      this.botUsername = res.result.username.replace(/^@/, "").trim();
     }
     return { ok: true, username: res.result.username ?? res.result.first_name };
   }
@@ -1337,17 +1463,64 @@ export class TelegramGateway {
     const msg = update.message;
     if (!msg) return;
 
-    if (!isAuthorizedTelegramUser(msg.from, this.opts.allowedUsers)) {
+    const access = evaluateTelegramAccess(msg, {
+      allowedUsers: this.opts.allowedUsers,
+      groupAllowedUsers: this.opts.groupAllowedUsers,
+      groupAllowedChats: this.opts.groupAllowedChats,
+      requireMention: this.opts.requireMention,
+      botUsername: this.botUsername,
+      pairingStore: this.pairingStore,
+    });
+
+    if (!access.allowed) {
       const uid = msg.from?.id ?? "unknown";
       const uname = msg.from?.username ? `@${msg.from.username}` : "";
+      if (access.reason === "missing_mention") {
+        // Silent drop for unmentioned chatter in an allowed group
+        return;
+      }
+      if (access.isPrivate && access.reason === "unauthorized_dm" && msg.from) {
+        const behavior = this.opts.unauthorizedDmBehavior;
+        if (behavior === "pair") {
+          const req = this.pairingStore.requestCode(
+            "telegram",
+            String(msg.from.id),
+            msg.from.username,
+          );
+          if (req.ok) {
+            // Security invariant: never log the pairing code to stdout/logs
+            this.log(
+              `[authz] Issued DM pairing request for user_id=${uid} ${uname} (approve via: aeolus pairing list)`,
+            );
+            await this.sendTextSafe(
+              msg.chat.id,
+              `🔐 **Pairing required**\n\nYour one-time pairing code (valid 1 hour): \`${req.code}\`\n\nAsk the owner to approve it on the host:\n\`aeolus pairing approve telegram ${req.code}\``,
+            );
+          } else if (req.reason === "rate_limited") {
+            this.log(`[authz] Rate-limited DM pairing request from user_id=${uid} ${uname}`);
+          } else if (req.reason === "pending_full") {
+            this.log(`[authz] Pairing queue full; dropped request from user_id=${uid} ${uname}`);
+          }
+          return;
+        }
+        if (behavior === "decline") {
+          if (this.pairingStore.shouldSendDecline("telegram", String(msg.from.id))) {
+            const declineMsg =
+              this.opts.declineMessage?.trim() || "This Aeolus bot only responds to its owner.";
+            await this.sendTextSafe(msg.chat.id, declineMsg, { disableHtml: true });
+          }
+          this.log(`[authz] Declined unauthorized Telegram DM from user_id=${uid} ${uname}`);
+          return;
+        }
+      }
       this.log(
-        `[authz] Blocked unauthorized Telegram message from user_id=${uid} ${uname} (add via: aeolus gateway --allow-user ${uid})`,
+        `[authz] Blocked unauthorized Telegram message (${access.reason}) from user_id=${uid} ${uname} chat_id=${msg.chat.id} type=${msg.chat.type} (add via: aeolus gateway --allow-user ${uid})`,
       );
       return;
     }
 
     const route = makeTelegramRoute(msg.chat.id, msg.message_thread_id);
-    const captionOrText = (msg.text ?? msg.caption ?? "").trim();
+    const captionOrText = (access.strippedText ?? msg.text ?? msg.caption ?? "").trim();
     let attachmentLine: string | null = null;
 
     // Handle iPhone photos & documents by saving locally and annotating the prompt
@@ -1495,10 +1668,13 @@ export class TelegramGateway {
         return;
       }
       const isHttps = publicUrl.startsWith("https://");
+      const isTicket = publicUrl.includes("?ticket=");
       await this.sendTextSafe(
         chatId,
         isHttps
-          ? "**Antigravity Mobile Web Companion (Cellular HTTPS)**\nTap below on your iPhone (works over 5G/LTE anywhere — Add to Home Screen in Safari):"
+          ? isTicket
+            ? "**Antigravity Mobile Web Companion (Cellular HTTPS)**\nTap below within 60s to sign in (single-use ticket — master token is never sent to Telegram):"
+            : "**Antigravity Mobile Web Companion (Cellular HTTPS)**\nTap below on your iPhone (works over 5G/LTE anywhere — Add to Home Screen in Safari):"
           : `**Antigravity Mobile Web Companion**\n${publicUrl}`,
         isHttps
           ? {
@@ -1676,7 +1852,20 @@ export class TelegramGateway {
   }
 
   private async handleCallbackQuery(cb: TelegramCallbackQuery): Promise<void> {
-    if (!isAuthorizedTelegramUser(cb.from, this.opts.allowedUsers)) {
+    const cbChat = cb.message?.chat ?? { id: cb.from.id, type: "private" };
+    const cbAccess = evaluateTelegramAccess(
+      { from: cb.from, chat: cbChat },
+      {
+        allowedUsers: this.opts.allowedUsers,
+        groupAllowedUsers: this.opts.groupAllowedUsers,
+        groupAllowedChats: this.opts.groupAllowedChats,
+        requireMention: false,
+        botUsername: this.botUsername,
+        pairingStore: this.pairingStore,
+      },
+      { skipMentionCheck: true },
+    );
+    if (!cbAccess.allowed) {
       await this.answerCallbackSafe(cb.id, "Unauthorized", true);
       return;
     }

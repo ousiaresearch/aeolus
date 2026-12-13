@@ -26,6 +26,8 @@ export type RemoteTunnelMode =
   | "tailscale"
   | "none";
 
+export type UnauthorizedDmBehavior = "ignore" | "pair" | "decline";
+
 export interface RemoteConfig {
   webPort: number;
   webHost: string;
@@ -39,6 +41,16 @@ export interface RemoteConfig {
   cloudflaredTunnelToken?: string;
   daemonCwd?: string;
   telegramAllowedUsers: string[];
+  /** Sender-scoped group allowlist (numeric user IDs). Separate from DM `telegramAllowedUsers`. */
+  telegramGroupAllowedUsers: string[];
+  /** Chat-scoped hard gate for groups/supergroups/channels (numeric chat IDs; empty = deny all groups). */
+  telegramGroupAllowedChats: string[];
+  /** Require `@botusername` mention or reply-to-bot in group chats (default: true). */
+  telegramRequireMention: boolean;
+  /** How unauthorized DMs are handled: fail-closed `ignore` (default), `pair` (8-char code), or `decline` (once/24h). */
+  telegramUnauthorizedDmBehavior: UnauthorizedDmBehavior;
+  /** Custom polite decline message when `telegramUnauthorizedDmBehavior === "decline"`. */
+  telegramDeclineMessage?: string;
   telegramStreamDebounceMs: number;
   telegramApprovalTimeoutMs: number;
   redactRemoteOutputs: boolean;
@@ -50,6 +62,10 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   webToken: "",
   tunnelMode: "auto",
   telegramAllowedUsers: [],
+  telegramGroupAllowedUsers: [],
+  telegramGroupAllowedChats: [],
+  telegramRequireMention: true,
+  telegramUnauthorizedDmBehavior: "ignore",
   telegramStreamDebounceMs: 900,
   telegramApprovalTimeoutMs: 300_000,
   redactRemoteOutputs: true,
@@ -134,12 +150,29 @@ export function loadRemoteConfig(configPath = REMOTE_CONFIG_PATH): RemoteConfig 
   try {
     if (!existsSync(configPath)) return { ...DEFAULT_REMOTE_CONFIG };
     const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<RemoteConfig>;
+    const dmBehavior =
+      parsed.telegramUnauthorizedDmBehavior === "pair" ||
+      parsed.telegramUnauthorizedDmBehavior === "decline" ||
+      parsed.telegramUnauthorizedDmBehavior === "ignore"
+        ? parsed.telegramUnauthorizedDmBehavior
+        : DEFAULT_REMOTE_CONFIG.telegramUnauthorizedDmBehavior;
     return {
       ...DEFAULT_REMOTE_CONFIG,
       ...parsed,
       telegramAllowedUsers: Array.isArray(parsed.telegramAllowedUsers)
         ? parsed.telegramAllowedUsers.map((id) => String(id).trim()).filter(Boolean)
         : [],
+      telegramGroupAllowedUsers: Array.isArray(parsed.telegramGroupAllowedUsers)
+        ? parsed.telegramGroupAllowedUsers.map((id) => String(id).trim()).filter(Boolean)
+        : [],
+      telegramGroupAllowedChats: Array.isArray(parsed.telegramGroupAllowedChats)
+        ? parsed.telegramGroupAllowedChats.map((id) => String(id).trim()).filter(Boolean)
+        : [],
+      telegramRequireMention:
+        typeof parsed.telegramRequireMention === "boolean"
+          ? parsed.telegramRequireMention
+          : DEFAULT_REMOTE_CONFIG.telegramRequireMention,
+      telegramUnauthorizedDmBehavior: dmBehavior,
     };
   } catch {
     return { ...DEFAULT_REMOTE_CONFIG };
@@ -228,6 +261,53 @@ export function resolveTelegramAllowedUsers(
     if (trimmed) set.add(trimmed);
   }
   return [...set];
+}
+
+export interface TelegramGroupPolicy {
+  groupAllowedUsers: string[];
+  groupAllowedChats: string[];
+  requireMention: boolean;
+  unauthorizedDmBehavior: UnauthorizedDmBehavior;
+  declineMessage?: string;
+}
+
+/**
+ * Resolve Telegram group & DM pairing policy combining `remote.json` with environment overrides.
+ */
+export function resolveTelegramGroupPolicy(
+  configPath = REMOTE_CONFIG_PATH,
+  env: Record<string, string | undefined> = process.env,
+): TelegramGroupPolicy {
+  const cfg = loadRemoteConfig(configPath);
+  const gUsers = new Set<string>(cfg.telegramGroupAllowedUsers);
+  for (const part of (env.AEOLUS_TELEGRAM_GROUP_ALLOWED_USERS ?? "").split(",")) {
+    const t = part.trim();
+    if (t) gUsers.add(t);
+  }
+  const gChats = new Set<string>(cfg.telegramGroupAllowedChats);
+  for (const part of (env.AEOLUS_TELEGRAM_GROUP_ALLOWED_CHATS ?? "").split(",")) {
+    const t = part.trim();
+    if (t) gChats.add(t);
+  }
+  const envMention = env.AEOLUS_TELEGRAM_REQUIRE_MENTION?.trim().toLowerCase();
+  const requireMention =
+    envMention === "false" || envMention === "0"
+      ? false
+      : envMention === "true" || envMention === "1"
+        ? true
+        : cfg.telegramRequireMention;
+  const envDm = env.AEOLUS_TELEGRAM_DM_POLICY?.trim().toLowerCase();
+  const unauthorizedDmBehavior: UnauthorizedDmBehavior =
+    envDm === "pair" || envDm === "decline" || envDm === "ignore"
+      ? envDm
+      : cfg.telegramUnauthorizedDmBehavior;
+  return {
+    groupAllowedUsers: [...gUsers],
+    groupAllowedChats: [...gChats],
+    requireMention,
+    unauthorizedDmBehavior,
+    declineMessage: cfg.telegramDeclineMessage,
+  };
 }
 
 // ── Global ESTOP (`/pause`) file shared across TUI, PWA, and Telegram ──
