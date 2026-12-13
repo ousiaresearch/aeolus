@@ -159,11 +159,6 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     source: "cockpit",
   },
   {
-    cmd: "/skills",
-    desc: "Open the Skills, Agents, Rules, Hooks & MCP tab",
-    source: "cockpit",
-  },
-  {
     cmd: "/thought",
     desc: "Toggle the Thought Cloud overlay",
     source: "cockpit",
@@ -420,7 +415,15 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   {
     cmd: "/skills",
     usage: "[audit|lint|curator]",
-    desc: "Run skills_guard security audit, authoring linter, or open the Skills Curator",
+    desc: "Open the Skills tab, or run skills_guard audit, authoring linter, or Skills Curator",
+    source: "cockpit",
+    insertSpace: true,
+    busyPolicy: "dispatch",
+  },
+  {
+    cmd: "/verbose",
+    usage: "[off|compact|normal|verbose]",
+    desc: "Set tool & transcript verbosity level (cycles compact/verbose with no arg)",
     source: "cockpit",
     insertSpace: true,
     busyPolicy: "dispatch",

@@ -162,7 +162,7 @@ describe("aeolus-guard context_governor.py", () => {
     expect(second).toEqual({});
   });
 
-  test("fires hard-pin banner + terse model nudge, then resets after /compact", () => {
+  test("fires hard-pin banner (opt-in model nudge), then resets after /compact", () => {
     const dir = makeTempDir();
     const transcript = writeTranscript(dir, {
       stepIndex: 99,
@@ -177,10 +177,35 @@ describe("aeolus-guard context_governor.py", () => {
       artifactDirectoryPath: dir,
     };
 
-    const hard = runHook(CONTEXT_GOV, payload) as any;
-    expect(hard.injectSteps).toHaveLength(1);
-    expect(hard.injectSteps[0].systemMessage.systemMessage).toContain("[aeolus-guard]");
-    expect(hard.injectSteps[0].systemMessage.metadata.user_markdown).toContain("hard pin");
+    // Default config: user-facing hard-pin banner only (model-facing nudge is opt-in)
+    const hardDefault = runHook(CONTEXT_GOV, payload) as any;
+    expect(hardDefault.injectSteps).toHaveLength(1);
+    expect(hardDefault.injectSteps[0].systemMessage.systemMessage).toBe("");
+    expect(hardDefault.injectSteps[0].systemMessage.metadata.user_markdown).toContain("hard pin");
+
+    // Opt-in injectModelNudgeOnHardPin: true emits terse model-facing nudge too
+    const dir2 = makeTempDir();
+    const cfgPath2 = join(dir2, "token-guard.json");
+    writeFileSync(cfgPath2, JSON.stringify({ injectModelNudgeOnHardPin: true }), "utf8");
+    const transcript2 = writeTranscript(dir2, {
+      stepIndex: 99,
+      inputTokens: 6000,
+      cacheReadTokens: 250000,
+      ageSeconds: 30,
+    });
+    const hardNudge = runHook(
+      CONTEXT_GOV,
+      {
+        conversationId: "conv-hard-nudge",
+        invocationNum: 0,
+        transcriptPath: transcript2,
+        artifactDirectoryPath: dir2,
+      },
+      { AEOLUS_GUARD_CONFIG: cfgPath2 },
+    ) as any;
+    expect(hardNudge.injectSteps).toHaveLength(1);
+    expect(hardNudge.injectSteps[0].systemMessage.systemMessage).toContain("[aeolus-guard]");
+    expect(hardNudge.injectSteps[0].systemMessage.metadata.user_markdown).toContain("hard pin");
 
     // Simulate /compact dropping context to 28k -> clears saved alert level
     writeTranscript(dir, {

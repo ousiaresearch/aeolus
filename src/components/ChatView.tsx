@@ -420,8 +420,9 @@ const ToolCallRow = memo(function ToolCallRow({
           ) : outputLines.length > 0 ? (
             <text>
               <span fg={tc.status === "failed" ? p.error : p.text}>
-                {outputLines.slice(0, 14).join("\n")}
-                {outputLines.length > 14 ? `\n… (+${outputLines.length - 14} more lines)` : ""}
+                {outputLines.length > 16
+                  ? `${outputLines.slice(0, 8).join("\n")}\n… (${outputLines.length - 16} lines omitted) …\n${outputLines.slice(-8).join("\n")}`
+                  : outputLines.join("\n")}
               </span>
             </text>
           ) : null}

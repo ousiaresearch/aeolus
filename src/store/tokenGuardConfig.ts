@@ -24,6 +24,9 @@ export interface TokenGuardConfig {
   loopRepeatThreshold: number;
   duplicateStubEnabled: boolean;
   duplicateStubMinChars: number;
+  toolOutputClipEnabled: boolean;
+  maxToolOutputChars: number;
+  toolOutputArchiveMaxDays: number;
   tagInjectionScanEnabled: boolean;
   subdirAgentsHintsEnabled: boolean;
   lspCheckEnabled: boolean;
@@ -45,7 +48,7 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   hardContextPinTokens: 240000,
   coldCacheIdleSeconds: 270,
   coldCacheCompactMinTokens: 100000,
-  injectModelNudgeOnHardPin: true,
+  injectModelNudgeOnHardPin: false,
   securityGuardEnabled: true,
   securityGuardAction: "ask",
   credentialPathGuardEnabled: true,
@@ -54,6 +57,9 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   loopRepeatThreshold: 3,
   duplicateStubEnabled: true,
   duplicateStubMinChars: 512,
+  toolOutputClipEnabled: true,
+  maxToolOutputChars: 16000,
+  toolOutputArchiveMaxDays: 7,
   tagInjectionScanEnabled: true,
   subdirAgentsHintsEnabled: true,
   lspCheckEnabled: false,

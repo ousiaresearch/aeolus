@@ -188,7 +188,7 @@ def evaluate_invocation(
     hard_pin = int(cfg.get("hardContextPinTokens", 240000))
     cold_idle = float(cfg.get("coldCacheIdleSeconds", 270))
     cold_min = int(cfg.get("coldCacheCompactMinTokens", 100000))
-    nudge_hard = bool(cfg.get("injectModelNudgeOnHardPin", True))
+    nudge_hard = bool(cfg.get("injectModelNudgeOnHardPin", False))
 
     s_path = state_file_path(payload)
     state = load_state(s_path)

@@ -1,0 +1,593 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AcpClientOptions } from "../src/acp/client.js";
+import type { AcpPermissionRequest } from "../src/acp/types.js";
+import { RemoteAcpBridge, type AcpClientLike } from "../src/remote/acpBridge.js";
+import { CallbackStore } from "../src/remote/callbackStore.js";
+import {
+  parseStructuredChoices,
+  TelegramGateway,
+  type TelegramApiCaller,
+} from "../src/remote/telegram.js";
+import { inferDefaultWarmTtlSeconds } from "../src/store/cacheClock.js";
+import { COCKPIT_SLASH_COMMANDS } from "../src/store/slashCommands.js";
+
+function makeRichMockBridge(opts?: {
+  models?: Array<{ modelId: string; name: string }>;
+  sessions?: Array<{ sessionId: string; title: string; cwd: string }>;
+  onPrompt?: (text: string, emitUpdate: (u: Record<string, unknown>) => void) => Promise<void>;
+}) {
+  let onUpdate: ((u: Record<string, unknown>) => void) | undefined;
+  let onPermission: ((req: AcpPermissionRequest) => void) | undefined;
+  const models = opts?.models ?? [
+    { modelId: "gemini-4-neon", name: "Gemini 4 Neon" },
+    { modelId: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+    { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+    { modelId: "gemini-4-helium", name: "Gemini 4 Helium" },
+    { modelId: "claude-opus-4-6", name: "Claude Opus 4.6" },
+    { modelId: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+    { modelId: "gpt-5-4", name: "GPT-5.4" },
+    { modelId: "gpt-5-4-mini", name: "GPT-5.4 Mini" },
+  ];
+  const sessions = opts?.sessions ?? [
+    { sessionId: "sess-01", title: "Session One", cwd: "/repo" },
+    { sessionId: "sess-02", title: "Session Two", cwd: "/repo" },
+    { sessionId: "sess-03", title: "Session Three", cwd: "/repo" },
+    { sessionId: "sess-04", title: "Session Four", cwd: "/repo" },
+    { sessionId: "sess-05", title: "Session Five", cwd: "/repo" },
+    { sessionId: "sess-06", title: "Session Six", cwd: "/repo" },
+    { sessionId: "sess-07", title: "Session Seven", cwd: "/repo" },
+  ];
+  const prompts: string[] = [];
+  let switchedModel = "";
+  let switchedMode = "";
+  let resumedSid = "";
+  const permissionResponses: Array<{ rpcId: number | string; optionId: string | null }> = [];
+
+  const bridge = new RemoteAcpBridge({
+    cwd: process.cwd(),
+    redactOutputs: true,
+    approvalTimeoutMs: 5_000,
+    estopPath: join(tmpdir(), `aeolus-p1-no-estop-${Date.now()}-${Math.random()}`),
+    fetchQuota: async () => ({
+      available: true,
+      fetchedAt: Date.now(),
+      groups: [],
+    }),
+    createClient: (clientOpts: AcpClientOptions): AcpClientLike => {
+      onUpdate = (u) => clientOpts.onSessionUpdate?.("sess-01", u);
+      onPermission = clientOpts.onPermissionRequest;
+      return {
+        async start() {
+          return { protocolVersion: 1, agentInfo: { name: "MockAgy", version: "1.0" } };
+        },
+        async newSession() {
+          return {
+            sessionId: "sess-01",
+            models: { availableModels: models, currentModelId: models[0]!.modelId },
+            modes: {
+              availableModes: [
+                { id: "default", name: "Default" },
+                { id: "plan", name: "Plan" },
+                { id: "auto", name: "Auto" },
+              ],
+              currentModeId: "default",
+            },
+          };
+        },
+        async listSessions() {
+          return sessions;
+        },
+        async resumeSession(sid) {
+          resumedSid = sid;
+          return {
+            sessionId: sid,
+            models: { availableModels: models, currentModelId: models[0]!.modelId },
+            modes: {
+              availableModes: [
+                { id: "default", name: "Default" },
+                { id: "plan", name: "Plan" },
+                { id: "auto", name: "Auto" },
+              ],
+              currentModeId: "default",
+            },
+          };
+        },
+        async setMode(_sid, modeId) {
+          switchedMode = modeId;
+        },
+        async setModel(_sid, modelId) {
+          switchedModel = modelId;
+        },
+        async prompt(_sid, text) {
+          prompts.push(text);
+          if (opts?.onPrompt && onUpdate) {
+            await opts.onPrompt(text, onUpdate);
+          }
+          return { stopReason: "end_turn" };
+        },
+        cancel() {},
+        respondPermission(rpcId, optionId) {
+          permissionResponses.push({ rpcId, optionId });
+        },
+        close() {},
+      };
+    },
+  });
+
+  return {
+    bridge,
+    prompts,
+    permissionResponses,
+    get switchedModel() {
+      return switchedModel;
+    },
+    get switchedMode() {
+      return switchedMode;
+    },
+    get resumedSid() {
+      return resumedSid;
+    },
+    emitUpdate: (u: Record<string, unknown>) => onUpdate?.(u),
+    triggerPermission: (req: AcpPermissionRequest) => onPermission?.(req),
+  };
+}
+
+describe("P1-A: First-time oversized tool-output clipper + byte-exact spill archive", () => {
+  const hookPath = join(process.cwd(), "plugins/aeolus-guard/hooks/post_tool_guard.py");
+
+  test("clips oversized run_command output (60% head + 30% tail) and archives byte-exact original at 0600", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "aeolus-p1a-"));
+    try {
+      const cfgPath = join(tmp, "token-guard.json");
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          toolOutputClipEnabled: true,
+          maxToolOutputChars: 2000,
+          duplicateStubEnabled: true,
+        }),
+        "utf8",
+      );
+      const lines = Array.from({ length: 200 }, (_, i) => `LOG_LINE_${String(i).padStart(4, "0")}: ${"x".repeat(40)}`);
+      const bigOutput = lines.join("\n"); // ~11,000 chars
+
+      const payload = {
+        conversationId: "conv-clip-test",
+        stepIdx: 7,
+        cwd: tmp,
+        artifactDirectoryPath: tmp,
+        toolCall: { id: "tc-big", name: "run_command", args: { CommandLine: "bun test" } },
+        result: bigOutput,
+      };
+      const proc = Bun.spawnSync(["python3", hookPath], {
+        stdin: new TextEncoder().encode(JSON.stringify(payload)),
+        env: { ...process.env, AEOLUS_HOME: tmp, AEOLUS_GUARD_CONFIG: cfgPath },
+      });
+      const res = JSON.parse(new TextDecoder().decode(proc.stdout).trim()) as {
+        overwriteResult?: string;
+      };
+      expect(typeof res.overwriteResult).toBe("string");
+      const clipped = res.overwriteResult!;
+      expect(clipped.length).toBeLessThan(bigOutput.length);
+      expect(clipped).toContain("LOG_LINE_0000"); // head preserved
+      expect(clipped).toContain("LOG_LINE_0199"); // tail preserved
+      expect(clipped).toContain("aeolus-guard clipped");
+      const pathMatch = clipped.match(/archived at: ([^\s]+?\.txt)/);
+      expect(pathMatch).not.toBeNull();
+      const archivedPath = pathMatch![1]!;
+      expect(existsSync(archivedPath)).toBe(true);
+      expect(readFileSync(archivedPath, "utf8")).toBe(bigOutput);
+      expect(statSync(archivedPath).mode & 0o777).toBe(0o600);
+
+      // read_file is exempt from clipping (read_guard handles line slicing)
+      const readRes = Bun.spawnSync(["python3", hookPath], {
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            ...payload,
+            stepIdx: 8,
+            toolCall: { id: "tc-read", name: "read_file", args: { Path: "/tmp/a.ts" } },
+            result: bigOutput + "\nunique",
+          }),
+        ),
+        env: { ...process.env, AEOLUS_HOME: tmp, AEOLUS_GUARD_CONFIG: cfgPath },
+      });
+      const parsedRead = JSON.parse(new TextDecoder().decode(readRes.stdout).trim()) as Record<string, unknown>;
+      expect(parsedRead.overwriteResult).toBeUndefined();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("P1-B: CallbackStore, Paginated Pickers, [Deny & Steer], & Multiple-Choice Inline Keyboards", () => {
+  let tempDir: string;
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "aeolus-p1b-"));
+  });
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("CallbackStore enforces compact tokens, TTL expiry, owner binding, and atomic group invalidation", () => {
+    const store = new CallbackStore();
+    const t0 = 1_700_000_000_000;
+    const tok1 = store.register(
+      { action: "model_select", payload: { modelId: "m1" }, ownerUserId: "42", chatId: 1, groupId: "g1", ttlMs: 10_000 },
+      t0,
+    );
+    const tok2 = store.register(
+      { action: "model_select", payload: { modelId: "m2" }, ownerUserId: "42", chatId: 1, groupId: "g1", ttlMs: 10_000 },
+      t0,
+    );
+    expect(tok1.length).toBeLessThanOrEqual(20);
+    // Different user blocked
+    const wrongUser = store.resolve(tok1, "999", t0 + 100);
+    expect(wrongUser).toEqual({ ok: false, reason: "not_owner" });
+    // Owner resolves tok1 -> atomically invalidates sibling tok2 in group g1
+    const ok = store.resolve(tok1, "42", t0 + 100);
+    expect(ok.ok).toBe(true);
+    expect(store.resolve(tok2, "42", t0 + 100)).toEqual({ ok: false, reason: "not_found_or_expired" });
+
+    // Expiry check
+    const tokExp = store.register(
+      { action: "menu_close", ownerUserId: "42", chatId: 1, ttlMs: 5_000 },
+      t0,
+    );
+    expect(store.resolve(tokExp, "42", t0 + 10_000)).toEqual({
+      ok: false,
+      reason: "not_found_or_expired",
+    });
+  });
+
+  test("parseStructuredChoices extracts single/multi-select options and strips XML cleanly", () => {
+    const single = parseStructuredChoices(
+      'Pick a framework:\n\n<aeolus-choices mode="single" question="Framework?">\n- Next.js\n- Remix\n- Astro\n</aeolus-choices>',
+    );
+    expect(single.cleanText).toBe("Pick a framework:");
+    expect(single.choices).toEqual({
+      mode: "single",
+      question: "Framework?",
+      options: ["Next.js", "Remix", "Astro"],
+    });
+
+    const multi = parseStructuredChoices(
+      'Select targets:\n<aeolus-choices mode="multi">["macOS", "Linux", "Docker"]</aeolus-choices>',
+    );
+    expect(multi.cleanText).toBe("Select targets:");
+    expect(multi.choices?.mode).toBe("multi");
+    expect(multi.choices?.options).toEqual(["macOS", "Linux", "Docker"]);
+  });
+
+  test("paginated /model (pool -> model), /mode, /sessions, [Deny & Steer], and multi-select choices work end-to-end", async () => {
+    const mock = makeRichMockBridge({
+      onPrompt: async (text, emitUpdate) => {
+        if (text === "ask choices") {
+          emitUpdate({
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: 'Choose platforms:\n<aeolus-choices mode="multi" question="Platforms">\n- macOS\n- Linux\n- Windows\n</aeolus-choices>',
+            },
+          });
+        } else {
+          emitUpdate({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `Echo: ${text}` },
+          });
+        }
+      },
+    });
+    await mock.bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 100;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      bridge: mock.bridge,
+      receiptsPath: join(tempDir, "receipts.json"),
+      streamingTransport: "edit",
+      streamDebounceMs: 10,
+      apiCall,
+    });
+    gw.start();
+
+    try {
+      // 1. /model opens Step 1 pool picker -> tap Claude/GPT pool -> select Claude Opus 4.6
+      await gw.handleUpdate({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/model" },
+      });
+      const poolSend = apiCalls.filter((c) => c.method === "sendMessage").pop()!;
+      const poolKb = (poolSend.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const thirdPartyBtn = poolKb.flat().find((b) => b.text.includes("Claude / GPT"))!;
+      expect(thirdPartyBtn.callback_data.startsWith("cb:")).toBe(true);
+
+      await gw.handleUpdate({
+        update_id: 2,
+        callback_query: {
+          id: "q-pool",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: thirdPartyBtn.callback_data,
+        },
+      });
+      const pageEdit = apiCalls.filter((c) => c.method === "editMessageText").pop()!;
+      const modelKb = (pageEdit.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const opusBtn = modelKb.flat().find((b) => b.text.includes("Claude Opus 4.6"))!;
+      await gw.handleUpdate({
+        update_id: 3,
+        callback_query: {
+          id: "q-opus",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: opusBtn.callback_data,
+        },
+      });
+      expect(mock.switchedModel).toBe("claude-opus-4-6");
+
+      // 2. /mode inline picker -> select "plan"
+      await gw.handleUpdate({
+        update_id: 4,
+        message: { message_id: 4, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/mode" },
+      });
+      const modeSend = apiCalls.filter((c) => c.method === "sendMessage").pop()!;
+      const modeKb = (modeSend.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const planBtn = modeKb.flat().find((b) => b.text.includes("(plan)"))!;
+      await gw.handleUpdate({
+        update_id: 5,
+        callback_query: {
+          id: "q-mode",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: planBtn.callback_data,
+        },
+      });
+      expect(mock.switchedMode).toBe("plan");
+
+      // 3. /sessions pagination (7 sessions -> page 1 has 6 + Next ▶ -> page 2 has sess-07)
+      await gw.handleUpdate({
+        update_id: 6,
+        message: { message_id: 6, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/sessions" },
+      });
+      const sessSend = apiCalls.filter((c) => c.method === "sendMessage").pop()!;
+      const sessKb1 = (sessSend.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const nextBtn = sessKb1.flat().find((b) => b.text.includes("Next"))!;
+      await gw.handleUpdate({
+        update_id: 7,
+        callback_query: {
+          id: "q-snext",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: nextBtn.callback_data,
+        },
+      });
+      const sessEdit2 = apiCalls.filter((c) => c.method === "editMessageText").pop()!;
+      const sessKb2 = (sessEdit2.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const s7Btn = sessKb2.flat().find((b) => b.text.includes("Session Seven"))!;
+      await gw.handleUpdate({
+        update_id: 8,
+        callback_query: {
+          id: "q-s7",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: s7Btn.callback_data,
+        },
+      });
+      expect(mock.resumedSid).toBe("sess-07");
+
+      // 4. Multi-select `<aeolus-choices>` -> toggle macOS + Linux -> Submit -> dispatches "macOS, Linux"
+      await gw.handleUpdate({
+        update_id: 9,
+        message: { message_id: 9, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "ask choices" },
+      });
+      await gw.waitForIdle();
+      const choiceSend = apiCalls
+        .filter((c) => (c.method === "sendMessage" || c.method === "editMessageText") && c.body.reply_markup)
+        .pop()!;
+      const choiceMsgId = msgSeq;
+      const kb0 = (choiceSend.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      expect(String(choiceSend.body.text)).not.toContain("<aeolus-choices");
+      const macBtn = kb0.flat().find((b) => b.text.includes("macOS"))!;
+      await gw.handleUpdate({
+        update_id: 10,
+        callback_query: {
+          id: "q-mac",
+          from: { id: 42 },
+          message: { message_id: choiceMsgId, chat: { id: 42, type: "private" } },
+          data: macBtn.callback_data,
+        },
+      });
+      const toggledMarkup1 = apiCalls.filter((c) => c.method === "editMessageReplyMarkup").pop()!;
+      const kb1 = (toggledMarkup1.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      expect(kb1.flat().some((b) => b.text.includes("☑ 1. macOS"))).toBe(true);
+      const linuxBtn = kb1.flat().find((b) => b.text.includes("Linux"))!;
+      await gw.handleUpdate({
+        update_id: 11,
+        callback_query: {
+          id: "q-linux",
+          from: { id: 42 },
+          message: { message_id: choiceMsgId, chat: { id: 42, type: "private" } },
+          data: linuxBtn.callback_data,
+        },
+      });
+      const toggledMarkup2 = apiCalls.filter((c) => c.method === "editMessageReplyMarkup").pop()!;
+      const kb2 = (toggledMarkup2.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const submitBtn = kb2.flat().find((b) => b.text.includes("Submit (2)"))!;
+      await gw.handleUpdate({
+        update_id: 12,
+        callback_query: {
+          id: "q-submit",
+          from: { id: 42 },
+          message: { message_id: choiceMsgId, chat: { id: 42, type: "private" } },
+          data: submitBtn.callback_data,
+        },
+      });
+      await gw.waitForIdle();
+      expect(mock.prompts).toContain("macOS, Linux");
+
+      // 5. [💬 Deny & Steer…] on approval card denies tool & routes next reply as steering prompt
+      mock.triggerPermission({
+        rpcId: 55,
+        sessionId: "sess-07",
+        toolCall: { toolCallId: "tc-55", title: "deploy_prod", kind: "execute", rawInput: { CommandLine: "deploy" } },
+        options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const apCard = apiCalls
+        .filter((c) => c.method === "sendMessage" && String(c.body.text).includes("deploy_prod"))
+        .pop()!;
+      const apKb = (apCard.body.reply_markup as { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }).inline_keyboard;
+      const steerBtn = apKb.flat().find((b) => b.text.includes("Deny & Steer"))!;
+      await gw.handleUpdate({
+        update_id: 13,
+        callback_query: {
+          id: "q-steer",
+          from: { id: 42 },
+          message: { message_id: msgSeq, chat: { id: 42, type: "private" } },
+          data: steerBtn.callback_data,
+        },
+      });
+      expect(mock.permissionResponses).toEqual([{ rpcId: 55, optionId: null }]);
+      await gw.handleUpdate({
+        update_id: 14,
+        message: { message_id: 14, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "deploy to staging instead" },
+      });
+      await gw.waitForIdle();
+      expect(mock.prompts.some((p) => p.includes("deploy to staging instead") && p.includes("deploy_prod"))).toBe(true);
+    } finally {
+      gw.stop();
+      mock.bridge.close();
+    }
+  });
+});
+
+describe("P1-C & P1-D: /verbose log, Bot API 9.5 sendMessageDraft, .md overflow, & Remote Cache Telemetry", () => {
+  let tempDir: string;
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), "aeolus-p1cd-"));
+  });
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  test("supports /verbose log (redacted audit file), Bot API 9.5 sendMessageDraft, >6-chunk .md upload, and live context/cache in /status", async () => {
+    const bigReply = Array.from({ length: 700 }, (_, i) => `Paragraph ${i}: ${"lorem ipsum ".repeat(6)}`).join("\n\n");
+    const mock = makeRichMockBridge({
+      onPrompt: async (text, emitUpdate) => {
+        emitUpdate({
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-log-1",
+          title: "run_command",
+          kind: "execute",
+          status: "in_progress",
+          rawInput: { CommandLine: "curl -H 'Authorization: Bearer secretbearertoken987654321' https://api.test" },
+        });
+        emitUpdate({
+          sessionUpdate: "usage_update",
+          used: 48_000,
+          size: 200_000,
+          _meta: {
+            antigravity: {
+              turnUsage: { inputTokens: 6_000, cachedReadTokens: 42_000, outputTokens: 800 },
+            },
+          },
+        });
+        if (text === "huge") {
+          emitUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: bigReply } });
+        } else {
+          emitUpdate({
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Streaming draft reply with enough characters to flush!" },
+          });
+        }
+      },
+    });
+    await mock.bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 200;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage" || method === "sendDocument") {
+        return { ok: true, result: { message_id: ++msgSeq } as never };
+      }
+      return { ok: true, result: true as never };
+    };
+
+    const toolLogPath = join(tempDir, "tool_calls.log");
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      bridge: mock.bridge,
+      receiptsPath: join(tempDir, "receipts.json"),
+      toolVerbosity: "log",
+      toolLogPath,
+      streamingTransport: "auto",
+      streamDebounceMs: 0,
+      apiCall,
+    });
+    gw.start();
+
+    try {
+      // 1. Private DM turn uses Bot API 9.5 `sendMessageDraft` + writes redacted tool_calls.log (no chat progress bubble!)
+      await gw.handleUpdate({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "stream test" },
+      });
+      await gw.waitForIdle();
+      expect(apiCalls.some((c) => c.method === "sendMessageDraft")).toBe(true);
+      expect(existsSync(toolLogPath)).toBe(true);
+      const logContent = readFileSync(toolLogPath, "utf8");
+      expect(logContent).toContain("run_command");
+      expect(logContent).not.toContain("secretbearertoken987654321");
+      expect(logContent).toContain("[REDACTED:BEARER]");
+
+      // 2. /status displays live Context + Cache warmth + inline quick-action bar
+      await gw.handleUpdate({
+        update_id: 2,
+        message: { message_id: 2, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/status" },
+      });
+      const statusSend = apiCalls.filter((c) => c.method === "sendMessage").pop()!;
+      expect(String(statusSend.body.text)).toContain("Context:");
+      expect(String(statusSend.body.text)).toContain("24%");
+      expect(String(statusSend.body.text)).toContain("◎88%");
+      expect(statusSend.body.reply_markup).toBeDefined();
+
+      // 3. >6-chunk response uploads cleanly as `.md` via `sendDocument`
+      await gw.handleUpdate({
+        update_id: 3,
+        message: { message_id: 3, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "huge" },
+      });
+      await gw.waitForIdle();
+      const docCall = apiCalls.find((c) => c.method === "sendDocument");
+      expect(docCall).toBeDefined();
+      expect(String(docCall!.body.filename)).toEndWith(".md");
+
+      // 4. Switching model while warm (>=20K ctx) reports warm cache reset
+      const sw = await mock.bridge.setModel("claude-opus-4-6");
+      expect(sw.ok).toBe(true);
+      expect(sw.message).toContain("warm cache reset");
+
+      // 5. Model-aware cache TTL & deduped /skills + new /verbose in slash catalog
+      expect(inferDefaultWarmTtlSeconds("claude-opus-4-6")).toBe(300);
+      expect(inferDefaultWarmTtlSeconds("gpt-5-4-codex")).toBe(1800);
+      expect(inferDefaultWarmTtlSeconds("gemini-4-neon")).toBe(270);
+
+      expect(COCKPIT_SLASH_COMMANDS.filter((c) => c.cmd === "/skills").length).toBe(1);
+      expect(COCKPIT_SLASH_COMMANDS.some((c) => c.cmd === "/verbose")).toBe(true);
+    } finally {
+      gw.stop();
+      mock.bridge.close();
+    }
+  });
+});

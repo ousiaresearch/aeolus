@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Optional, Tuple
 
 from token_guard_config import (
+    aeolus_home,
     guardrail_state_path,
     load_config,
     load_json_dict,
@@ -33,6 +34,7 @@ from token_guard_config import (
 TAIL_READ_BYTES = 262_144
 MAX_RECENT_CALLS = 24
 MAX_SEEN_OUTPUTS = 64
+READ_SLICE_TOOLS = {"read_file", "view_file"}
 
 FILE_TOOLS = {
     "read_file",
@@ -326,6 +328,97 @@ def _update_verify_ledger(
     save_json_dict(l_path, ledger)
 
 
+def _prune_old_archives(archive_root: Path, max_days: int) -> None:
+    """Bounded periodic retention sweep (runs at most once per 10 minutes)."""
+    try:
+        marker = archive_root / ".last_prune"
+        now = time.time()
+        if marker.is_file() and (now - marker.stat().st_mtime) < 600:
+            return
+        cutoff = now - max(1, int(max_days)) * 86400
+        for p in archive_root.rglob("*.txt"):
+            try:
+                if p.is_file() and p.stat().st_mtime < cutoff:
+                    p.unlink(missing_ok=True)
+            except Exception:
+                pass
+        marker.write_text(str(int(now)), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def archive_and_clip_tool_output(
+    output_text: str,
+    *,
+    tool_name: str,
+    conv_id: str,
+    step_idx: int,
+    max_chars: int = 16000,
+    max_days: int = 7,
+) -> Optional[Tuple[str, str]]:
+    """Head+tail clip oversized first-time tool outputs while archiving the byte-exact original.
+
+    Returns (clipped_text, archive_path_str) when clipped, else None.
+    """
+    budget = max(1000, int(max_chars))
+    if not output_text or len(output_text) <= budget:
+        return None
+
+    archive_root = aeolus_home() / "cache" / "tool-outputs"
+    safe_conv = re.sub(r"[^A-Za-z0-9._-]+", "_", conv_id or "default")[:48] or "default"
+    safe_tool = re.sub(r"[^A-Za-z0-9._-]+", "_", tool_name or "tool")[:32] or "tool"
+    out_hash = hashlib.sha256(output_text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    conv_dir = archive_root / safe_conv
+    archive_path = conv_dir / f"step_{step_idx}_{safe_tool}_{out_hash}.txt"
+
+    archive_note = ""
+    try:
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(archive_root, 0o700)
+            os.chmod(conv_dir, 0o700)
+        except Exception:
+            pass
+        tmp = archive_path.with_suffix(f".tmp.{os.getpid()}")
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write(output_text)
+        tmp.replace(archive_path)
+        _prune_old_archives(archive_root, max_days)
+        archive_note = (
+            f"\n[Full byte-exact output archived at: {archive_path} — "
+            f"use read_file with StartLine/EndLine to inspect]\n"
+        )
+    except Exception:
+        archive_note = "\n[Full output could not be archived to disk]\n"
+
+    head_budget = int(budget * 0.60)
+    tail_budget = int(budget * 0.30)
+
+    head = output_text[:head_budget]
+    nl_head = head.rfind("\n")
+    if nl_head > int(head_budget * 0.65):
+        head = head[:nl_head]
+
+    tail_start = max(len(head), len(output_text) - tail_budget)
+    tail = output_text[tail_start:]
+    nl_tail = tail.find("\n")
+    if 0 <= nl_tail < int(tail_budget * 0.35):
+        tail = tail[nl_tail + 1 :]
+        tail_start += nl_tail + 1
+
+    omitted_slice = output_text[len(head) : tail_start]
+    omitted_chars = len(omitted_slice)
+    omitted_lines = omitted_slice.count("\n")
+
+    marker = (
+        f"\n\n[... aeolus-guard clipped {omitted_chars:,} chars (~{omitted_lines:,} lines) "
+        f"from `{tool_name}` output ({len(output_text):,} chars total) ...]"
+        f"{archive_note}\n"
+    )
+    return head + marker + tail, str(archive_path)
+
+
 def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     if not cfg.get("enabled", True) or not cfg.get("postToolGuardEnabled", True):
         return {}
@@ -413,6 +506,26 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
                 for old_k in list(seen_outputs.keys())[:-MAX_SEEN_OUTPUTS]:
                     seen_outputs.pop(old_k, None)
             conv["seenOutputs"] = seen_outputs
+
+    # 3b. First-Time Oversized Tool Output Head+Tail Clipper + Byte-Exact Spill Archive
+    #     (exempts read_file/view_file, which read_guard.py already slices cleanly).
+    if (
+        cfg.get("toolOutputClipEnabled", True)
+        and tool_name not in READ_SLICE_TOOLS
+    ):
+        clip_target = overwrite_result if overwrite_result is not None else output_text
+        max_chars = int(cfg.get("maxToolOutputChars", 16000))
+        if clip_target and len(clip_target) > max_chars:
+            clipped = archive_and_clip_tool_output(
+                clip_target,
+                tool_name=tool_name,
+                conv_id=conv_id,
+                step_idx=step_idx,
+                max_chars=max_chars,
+                max_days=int(cfg.get("toolOutputArchiveMaxDays", 7)),
+            )
+            if clipped is not None:
+                overwrite_result, _archive_path = clipped
 
     # 4. Progressive Subdirectory AGENTS.md Hints (once per dir)
     target_path = _extract_target_path(args) if tool_name in FILE_TOOLS else None

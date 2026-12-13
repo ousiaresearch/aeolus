@@ -25,6 +25,24 @@ export interface CacheWarmthSnapshot {
   hitRatePct: number | null;
 }
 
+/**
+ * Infers provider/model-appropriate warm prompt-cache TTL in seconds:
+ * - Anthropic / Claude: 300s (5m standard prompt cache window)
+ * - OpenAI / GPT / Codex / o-series: 1800s (30m server prefix cache)
+ * - Gemini / default: fallbackSec (270s conservative implicit cache window)
+ */
+export function inferDefaultWarmTtlSeconds(modelId: string, fallbackSec = 270): number {
+  const lower = (modelId || "").toLowerCase();
+  if (!lower) return fallbackSec;
+  if (lower.includes("claude") || lower.includes("anthropic") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("haiku")) {
+    return 300;
+  }
+  if (lower.includes("gpt") || lower.includes("codex") || /\bo[134](?:-|\b)/.test(lower) || lower.includes("openai")) {
+    return 1800;
+  }
+  return fallbackSec;
+}
+
 export function createInitialCacheClock(warmTtlSeconds = 270): PromptCacheClockState {
   return {
     lastTurnAtMs: null,
@@ -38,7 +56,7 @@ export function createInitialCacheClock(warmTtlSeconds = 270): PromptCacheClockS
 
 export function recordTurnInCacheClock(
   prev: PromptCacheClockState,
-  turnUsage: AcpTurnUsage | undefined,
+  turnUsage: Partial<AcpTurnUsage> | undefined,
   modelId: string,
   nowMs = Date.now(),
 ): PromptCacheClockState {
@@ -51,10 +69,14 @@ export function recordTurnInCacheClock(
   const denom = fresh + cached;
   const lastTurnHitRatePct = denom > 0 ? (cached / denom) * 100 : prev.lastTurnHitRatePct;
 
+  const nextModelId = modelId || prev.modelId;
+  const adaptiveTtl = nextModelId ? inferDefaultWarmTtlSeconds(nextModelId, prev.warmTtlSeconds) : prev.warmTtlSeconds;
+
   return {
     ...prev,
     lastTurnAtMs: nowMs,
-    modelId: modelId || prev.modelId,
+    modelId: nextModelId,
+    warmTtlSeconds: adaptiveTtl,
     windowInputTokens: baseInput + fresh,
     windowCachedReadTokens: baseCached + cached,
     lastTurnHitRatePct,
@@ -65,10 +87,12 @@ export function resetCacheClock(
   prev: PromptCacheClockState,
   nextModelId?: string,
 ): PromptCacheClockState {
+  const modelId = nextModelId ?? prev.modelId;
   return {
     ...prev,
     lastTurnAtMs: null,
-    modelId: nextModelId ?? prev.modelId,
+    modelId,
+    warmTtlSeconds: modelId ? inferDefaultWarmTtlSeconds(modelId, prev.warmTtlSeconds) : prev.warmTtlSeconds,
     windowInputTokens: 0,
     windowCachedReadTokens: 0,
     lastTurnHitRatePct: null,

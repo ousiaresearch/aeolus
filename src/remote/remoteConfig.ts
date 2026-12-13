@@ -27,6 +27,9 @@ export type RemoteTunnelMode =
   | "none";
 
 export type UnauthorizedDmBehavior = "ignore" | "pair" | "decline";
+export type ToolVerbosityMode = "off" | "compact" | "normal" | "verbose" | "log";
+export type TelegramNotificationMode = "important" | "all";
+export type TelegramStreamingTransport = "auto" | "draft" | "edit" | "off";
 
 export interface RemoteConfig {
   webPort: number;
@@ -51,6 +54,14 @@ export interface RemoteConfig {
   telegramUnauthorizedDmBehavior: UnauthorizedDmBehavior;
   /** Custom polite decline message when `telegramUnauthorizedDmBehavior === "decline"`. */
   telegramDeclineMessage?: string;
+  /** Tool progress verbosity mode in Telegram (`off | compact | normal | verbose | log`). */
+  telegramToolVerbosity: ToolVerbosityMode;
+  /** Push notification volume (`important`: silent progress/streams, only final replies & approvals ring; `all`: every message rings). */
+  telegramNotifications: TelegramNotificationMode;
+  /** Delete transient tool-progress bubbles when a turn finishes cleanly (preserved on failure). */
+  telegramCleanupProgress: boolean;
+  /** Streaming transport (`auto`: Bot API 9.5 `sendMessageDraft` in DMs + `edit` fallback; `draft`; `edit`; `off`). */
+  telegramStreamingTransport: TelegramStreamingTransport;
   telegramStreamDebounceMs: number;
   telegramApprovalTimeoutMs: number;
   redactRemoteOutputs: boolean;
@@ -66,6 +77,10 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   telegramGroupAllowedChats: [],
   telegramRequireMention: true,
   telegramUnauthorizedDmBehavior: "ignore",
+  telegramToolVerbosity: "compact",
+  telegramNotifications: "important",
+  telegramCleanupProgress: true,
+  telegramStreamingTransport: "auto",
   telegramStreamDebounceMs: 900,
   telegramApprovalTimeoutMs: 300_000,
   redactRemoteOutputs: true,

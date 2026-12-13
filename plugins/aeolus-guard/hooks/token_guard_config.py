@@ -15,7 +15,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hardContextPinTokens": 240000,
     "coldCacheIdleSeconds": 270,
     "coldCacheCompactMinTokens": 100000,
-    "injectModelNudgeOnHardPin": True,
+    "injectModelNudgeOnHardPin": False,
     # Phase 2+ Unified Guardrails
     "securityGuardEnabled": True,
     "securityGuardAction": "ask",  # "ask" | "deny" | "warn"
@@ -25,6 +25,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "loopRepeatThreshold": 3,
     "duplicateStubEnabled": True,
     "duplicateStubMinChars": 512,
+    "toolOutputClipEnabled": True,
+    "maxToolOutputChars": 16000,
+    "toolOutputArchiveMaxDays": 7,
     "tagInjectionScanEnabled": True,
     "subdirAgentsHintsEnabled": True,
     "lspCheckEnabled": False,

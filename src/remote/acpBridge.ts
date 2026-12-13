@@ -12,6 +12,15 @@ import type {
   AgentActivityState,
 } from "../acp/types.js";
 import {
+  createInitialCacheClock,
+  getCacheWarmth,
+  recordTurnInCacheClock,
+  resetCacheClock,
+  willBustWarmCache,
+  type CacheWarmthSnapshot,
+  type PromptCacheClockState,
+} from "../store/cacheClock.js";
+import {
   evaluatePermissionGuardian,
   staticScreenPermission,
   type ApprovalGuardianMode,
@@ -62,6 +71,8 @@ export interface BridgeSnapshot {
   messages: BridgeMessage[];
   pendingApproval: PendingApproval | null;
   quota: FirstPartyQuotaSnapshot | null;
+  contextUsage: { used: number; size: number };
+  cacheWarmth: CacheWarmthSnapshot;
 }
 
 export type BridgeEvent =
@@ -175,6 +186,7 @@ export class RemoteAcpBridge {
     RemoteAcpBridgeOptions;
 
   private state: BridgeSnapshot;
+  private cacheClock: PromptCacheClockState = createInitialCacheClock();
 
   constructor(opts: RemoteAcpBridgeOptions) {
     this.opts = {
@@ -204,6 +216,8 @@ export class RemoteAcpBridge {
       messages: [],
       pendingApproval: null,
       quota: null,
+      contextUsage: { used: 0, size: 0 },
+      cacheWarmth: getCacheWarmth(this.cacheClock),
     };
   }
 
@@ -232,6 +246,8 @@ export class RemoteAcpBridge {
     return {
       ...this.state,
       paused: isEstopActive(this.opts.estopPath),
+      contextUsage: { ...this.state.contextUsage },
+      cacheWarmth: getCacheWarmth(this.cacheClock),
       messages: this.state.messages.map((m) => ({
         ...m,
         toolCalls: m.toolCalls.map((tc) => ({ ...tc })),
@@ -456,7 +472,26 @@ export class RemoteAcpBridge {
       this.state.activity = "tool_use";
       this.state.statusNote = nextCall.title;
       this.emit({ type: "tool_call", toolCall: nextCall });
-      this.broadcastSnapshot();
+      return;
+    }
+
+    if (kind === "usage_update") {
+      const used = typeof update.used === "number" ? update.used : this.state.contextUsage.used;
+      const size = typeof update.size === "number" ? update.size : this.state.contextUsage.size;
+      this.state.contextUsage = { used, size };
+      const meta = update._meta as Record<string, unknown> | undefined;
+      const agyMeta = meta?.antigravity as Record<string, unknown> | undefined;
+      const turnUsage = agyMeta?.turnUsage as
+        | { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; cachedWriteTokens?: number }
+        | undefined;
+      if (turnUsage && typeof turnUsage === "object") {
+        this.cacheClock = recordTurnInCacheClock(
+          this.cacheClock,
+          turnUsage,
+          this.state.currentModelId,
+        );
+        this.state.cacheWarmth = getCacheWarmth(this.cacheClock);
+      }
       return;
     }
 
@@ -663,6 +698,12 @@ export class RemoteAcpBridge {
 
     try {
       const res = await this.client.prompt(this.state.sessionId, text);
+      this.cacheClock = recordTurnInCacheClock(
+        this.cacheClock,
+        res.usage,
+        this.state.currentModelId,
+      );
+      this.state.cacheWarmth = getCacheWarmth(this.cacheClock);
       const last = this.state.messages[this.state.messages.length - 1];
       let assistantText = "";
       if (last && last.role === "assistant") {
@@ -710,10 +751,24 @@ export class RemoteAcpBridge {
         (m) => m.modelId.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
       );
     const targetId = match?.modelId ?? modelIdOrQuery.trim();
+    const bustedWarmCache = willBustWarmCache(
+      this.cacheClock,
+      targetId,
+      this.state.contextUsage.used,
+    );
     await this.client.setModel(this.state.sessionId, targetId);
     this.state.currentModelId = targetId;
+    if (bustedWarmCache) {
+      this.cacheClock = resetCacheClock(this.cacheClock, targetId);
+      this.state.cacheWarmth = getCacheWarmth(this.cacheClock);
+    }
     this.broadcastSnapshot();
-    return { ok: true, message: `Switched model to ${match?.name ?? targetId}` };
+    return {
+      ok: true,
+      message: bustedWarmCache
+        ? `Switched model to ${match?.name ?? targetId} (warm cache reset)`
+        : `Switched model to ${match?.name ?? targetId}`,
+    };
   }
 
   async setMode(modeId: string): Promise<{ ok: boolean; message: string }> {
@@ -743,6 +798,8 @@ export class RemoteAcpBridge {
     const sess = await this.client.newSession(this.opts.cwd, append);
     this.state.messages = [];
     this.state.sessionTitle = "Remote Session";
+    this.state.contextUsage = { used: 0, size: 0 };
+    this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
     this.applySessionResult(sess);
     await this.refreshSessions();
     this.broadcastSnapshot();
@@ -758,6 +815,8 @@ export class RemoteAcpBridge {
     const sess = await this.client.resumeSession(targetId, match?.cwd ?? this.opts.cwd);
     this.state.messages = [];
     this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;
+    this.state.contextUsage = { used: 0, size: 0 };
+    this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
     this.applySessionResult(sess);
     this.broadcastSnapshot();
     return { ok: true, message: `Resumed session ${targetId.slice(0, 8)}` };

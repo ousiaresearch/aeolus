@@ -655,6 +655,51 @@ export async function dispatchSlashCommand(
     showToast(`Tool details ${next ? "EXPANDED" : "compact"}`, "info");
     return { handled: true };
   }
+  if (lower === "/verbose") {
+    const mode = arg.trim().toLowerCase();
+    if (!mode) {
+      // Cycle compact <-> verbose (mirrors Telegram /verbose)
+      const nextExpanded = !state.showDetails;
+      dispatch({ type: "TOGGLE_DETAILS", value: nextExpanded });
+      saveTuiConfig({ detailsExpanded: nextExpanded });
+      showToast(`Verbosity: ${nextExpanded ? "verbose (tool details expanded)" : "compact"}`, "info");
+      return { handled: true };
+    }
+    if (mode === "off" || mode === "focus") {
+      dispatch({ type: "TOGGLE_DETAILS", value: false });
+      dispatch({ type: "SET_DENSITY", density: "compact" });
+      dispatch({ type: "TOGGLE_FOCUS_MODE", value: true });
+      saveTuiConfig({ detailsExpanded: false, density: "compact" });
+      showToast("Verbosity: off (focus mode ON, tool details collapsed)", "info");
+      return { handled: true };
+    }
+    if (mode === "compact") {
+      dispatch({ type: "TOGGLE_FOCUS_MODE", value: false });
+      dispatch({ type: "TOGGLE_DETAILS", value: false });
+      dispatch({ type: "SET_DENSITY", density: "compact" });
+      saveTuiConfig({ detailsExpanded: false, density: "compact" });
+      showToast("Verbosity: compact", "info");
+      return { handled: true };
+    }
+    if (mode === "normal") {
+      dispatch({ type: "TOGGLE_FOCUS_MODE", value: false });
+      dispatch({ type: "TOGGLE_DETAILS", value: false });
+      dispatch({ type: "SET_DENSITY", density: "comfortable" });
+      saveTuiConfig({ detailsExpanded: false, density: "comfortable" });
+      showToast("Verbosity: normal", "info");
+      return { handled: true };
+    }
+    if (mode === "verbose" || mode === "all") {
+      dispatch({ type: "TOGGLE_FOCUS_MODE", value: false });
+      dispatch({ type: "TOGGLE_DETAILS", value: true });
+      dispatch({ type: "SET_DENSITY", density: "comfortable" });
+      saveTuiConfig({ detailsExpanded: true, density: "comfortable" });
+      showToast("Verbosity: verbose (tool details expanded)", "info");
+      return { handled: true };
+    }
+    showToast("Usage: /verbose [off|compact|normal|verbose]", "warning");
+    return { handled: true };
+  }
   if (lower === "/goal") {
     const parsed = parseGoalArgs(arg);
     if (parsed.subcommand === "status") {

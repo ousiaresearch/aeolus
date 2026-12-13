@@ -1,13 +1,22 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
+import { fmtTokens } from "../utils/format.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
+import { CallbackStore } from "./callbackStore.js";
+import { rotateLogFile } from "./daemon.js";
 import { PairingStore } from "./pairing.js";
-import type { UnauthorizedDmBehavior } from "./remoteConfig.js";
+import {
+  REMOTE_LOGS_DIR,
+  type TelegramNotificationMode,
+  type TelegramStreamingTransport,
+  type ToolVerbosityMode,
+  type UnauthorizedDmBehavior,
+} from "./remoteConfig.js";
 
 export interface TelegramUser {
   id: number;
@@ -87,6 +96,18 @@ export interface TelegramGatewayOptions {
   botUsername?: string;
   /** Optional DM pairing store (defaults to `~/.gemini/aeolus/pairing/`). */
   pairingStore?: PairingStore;
+  /** Tool progress verbosity mode (`off | compact | normal | verbose | log`). Default: `compact`. */
+  toolVerbosity?: ToolVerbosityMode;
+  /** Push notification volume (`important`: silent progress/streams; `all`: ring everything). Default: `important`. */
+  notifications?: TelegramNotificationMode;
+  /** Auto-delete transient progress bubbles on clean turn completion (preserved on failure). Default: `true`. */
+  cleanupProgress?: boolean;
+  /** Streaming transport (`auto`: Bot API 9.5 `sendMessageDraft` in DMs + `edit` fallback; `draft`; `edit`; `off`). Default: `auto`. */
+  streamingTransport?: TelegramStreamingTransport;
+  /** Rotating redacted tool-call audit log path (used when `toolVerbosity === "log"`). */
+  toolLogPath?: string;
+  /** Optional shared CallbackStore for opaque TTL/owner-bound inline keyboards. */
+  callbackStore?: CallbackStore;
   bridge: RemoteAcpBridge;
   streamDebounceMs?: number;
   /** Debounce window (ms) for batching multi-photo Telegram albums (`media_group_id`). Default: 1200ms. */
@@ -115,10 +136,12 @@ const POLL_STALL_WATCHDOG_MS = 90_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
 export const TELEGRAM_BOT_COMMANDS = [
-  { command: "web", description: "Open Mobile Web Companion PWA (HTTPS cellular link)" },
-  { command: "status", description: "Active session, model, mode & ESTOP state" },
+  { command: "web", description: "Open Mobile Web Companion PWA (single-use ticket)" },
+  { command: "status", description: "Session, context, cache warmth & quick actions" },
   { command: "quota", description: "Live Gemini & Claude/GPT dual-pool headroom" },
-  { command: "model", description: "Switch active model with inline buttons" },
+  { command: "model", description: "Switch active model (paginated inline picker)" },
+  { command: "mode", description: "Switch execution mode (default/plan/auto)" },
+  { command: "verbose", description: "Set tool verbosity (off/compact/normal/verbose/log)" },
   { command: "pivot", description: "Smart dual-pool quota pivot" },
   { command: "sessions", description: "Browse and resume recent sessions" },
   { command: "new", description: "Start a fresh Antigravity ACP session" },
@@ -130,6 +153,88 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "unpause", description: "Clear global ESTOP" },
   { command: "help", description: "Show command reference" },
 ];
+
+export interface StructuredChoiceSpec {
+  mode: "single" | "multi";
+  question?: string;
+  options: string[];
+}
+
+/**
+ * Extracts an optional `<aeolus-choices mode="single|multi" question="...">...</aeolus-choices>`
+ * block from assistant prose so Telegram can render native multiple-choice inline buttons
+ * (`[1. Option] ... [✏️ Other]`) without exposing raw XML markup to the user.
+ */
+export function parseStructuredChoices(text: string): {
+  cleanText: string;
+  choices: StructuredChoiceSpec | null;
+} {
+  const re = /<aeolus-choices\b([^>]*)>([\s\S]*?)<\/aeolus-choices>/i;
+  const match = text.match(re);
+  if (!match) return { cleanText: text, choices: null };
+
+  const attrs = match[1] ?? "";
+  const body = (match[2] ?? "").trim();
+  const modeMatch = attrs.match(/\bmode\s*=\s*["']?(multi|single)["']?/i);
+  const mode: "single" | "multi" =
+    modeMatch?.[1]?.toLowerCase() === "multi" ? "multi" : "single";
+  const qMatch = attrs.match(/\bquestion\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const question = (qMatch?.[1] ?? qMatch?.[2] ?? "").trim() || undefined;
+
+  let rawOptions: string[] = [];
+  if (body.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(body);
+      if (Array.isArray(parsed)) {
+        rawOptions = parsed.map((v) => String(v ?? "").trim()).filter(Boolean);
+      }
+    } catch {
+      // Fall through to line parser
+    }
+  }
+  if (rawOptions.length === 0) {
+    rawOptions = body
+      .split(/\r?\n/)
+      .map((line) => line.trim().replace(/^(?:[-*•]|\d+[.)])\s+/, "").trim())
+      .filter(Boolean);
+  }
+
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const opt of rawOptions) {
+    const clean = opt.slice(0, 80);
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      deduped.push(clean);
+    }
+    if (deduped.length >= 8) break;
+  }
+
+  if (deduped.length < 2) {
+    return { cleanText: text, choices: null };
+  }
+
+  const cleanText = text.replace(re, "").replace(/\n{3,}/g, "\n\n").trim();
+  return {
+    cleanText,
+    choices: { mode, question, options: deduped },
+  };
+}
+
+function formatCompactToolArgs(rawInput: unknown): string {
+  if (!rawInput) return "";
+  if (typeof rawInput === "string") return rawInput.replace(/\s+/g, " ").trim().slice(0, 72);
+  if (typeof rawInput === "object") {
+    const obj = rawInput as Record<string, unknown>;
+    const primary =
+      obj.CommandLine ?? obj.command ?? obj.cmd ?? obj.Path ?? obj.path ?? obj.query ?? obj.url;
+    if (typeof primary === "string" && primary.trim()) {
+      return primary.replace(/\s+/g, " ").trim().slice(0, 72);
+    }
+  }
+  return "";
+}
 
 export function escapeTelegramHtml(text: string): string {
   return text
@@ -794,6 +899,27 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
+    if (method === "sendDocument" && body && typeof body.content === "string") {
+      const form = new FormData();
+      form.append("chat_id", String(body.chat_id ?? ""));
+      if (body.message_thread_id !== undefined) {
+        form.append("message_thread_id", String(body.message_thread_id));
+      }
+      if (typeof body.caption === "string" && body.caption) {
+        form.append("caption", body.caption);
+      }
+      if (body.disable_notification) {
+        form.append("disable_notification", "true");
+      }
+      const filename = typeof body.filename === "string" ? body.filename : "reply.md";
+      form.append("document", new Blob([body.content], { type: "text/markdown; charset=utf-8" }), filename);
+      const res = await fetch(`${baseUrl}/sendDocument`, {
+        method: "POST",
+        body: form,
+        signal,
+      });
+      return (await res.json()) as TelegramApiResponse<T>;
+    }
     const res = await fetch(`${baseUrl}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -816,16 +942,39 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
 interface TelegramRoute {
   chatId: number;
   threadId?: number;
+  isPrivate: boolean;
   key: string;
 }
 
-function makeTelegramRoute(chatId: number, threadId?: number): TelegramRoute {
+function makeTelegramRoute(chatId: number, threadId?: number, isPrivate = true): TelegramRoute {
   return {
     chatId,
     threadId,
+    isPrivate,
     key: threadId !== undefined ? `${chatId}:${threadId}` : String(chatId),
   };
 }
+
+interface ActiveMultiChoiceState {
+  groupId: string;
+  chatId: number;
+  threadId?: number;
+  messageId: number;
+  ownerUserId?: string;
+  baseText: string;
+  spec: StructuredChoiceSpec;
+  selected: Set<number>;
+}
+
+const VALID_VERBOSITY_MODES: readonly ToolVerbosityMode[] = [
+  "off",
+  "compact",
+  "normal",
+  "verbose",
+  "log",
+];
+const PAGE_SIZE = 6;
+const MAX_CHUNKS_BEFORE_MD_UPLOAD = 6;
 
 export class TelegramGateway {
   private opts: Required<
@@ -837,6 +986,10 @@ export class TelegramGateway {
       | "groupAllowedChats"
       | "requireMention"
       | "unauthorizedDmBehavior"
+      | "toolVerbosity"
+      | "notifications"
+      | "cleanupProgress"
+      | "streamingTransport"
       | "bridge"
       | "streamDebounceMs"
       | "albumDebounceMs"
@@ -847,6 +1000,21 @@ export class TelegramGateway {
     TelegramGatewayOptions;
   private botUsername: string | undefined;
   private pairingStore: PairingStore;
+  private callbackStore: CallbackStore;
+  private toolVerbosity: ToolVerbosityMode;
+  private toolLogPath: string;
+  private activeOwnerUserId: string | undefined;
+  private pendingFreeTextReply = new Map<
+    string,
+    { userId: string; kind: "other_choice" | "deny_steer"; label: string; createdAt: number }
+  >();
+  private multiChoices = new Map<string, ActiveMultiChoiceState>();
+  // Joint Bot API rate-budget tracker (20 calls / 5s, 40 calls / 30s across sendMessageDraft + sendChatAction)
+  private ephemeralCallTimestamps = new Map<number, number[]>();
+  private draftSeq = 1;
+  private activeDraftId = 1;
+  private usedNativeDraft = false;
+  private draftDowngradedThisTurn = false;
   private api: TelegramApiCaller;
   private running = false;
   private pollAbort: AbortController | null = null;
@@ -874,7 +1042,7 @@ export class TelegramGateway {
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
-  private streamTools: Array<{ title: string; count: number; status: string }> = [];
+  private streamTools: Array<{ title: string; count: number; status: string; args?: string; snippet?: string }> = [];
   private streamHasProse = false;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
   private bridgeEventQueue: Promise<void> = Promise.resolve();
@@ -897,6 +1065,10 @@ export class TelegramGateway {
       groupAllowedChats: [],
       requireMention: true,
       unauthorizedDmBehavior: "ignore",
+      toolVerbosity: "compact",
+      notifications: "important",
+      cleanupProgress: true,
+      streamingTransport: "auto",
       streamDebounceMs: 900,
       albumDebounceMs: 1200,
       pollTimeoutSeconds: 25,
@@ -905,6 +1077,9 @@ export class TelegramGateway {
     };
     this.botUsername = opts.botUsername?.replace(/^@/, "").trim() || undefined;
     this.pairingStore = opts.pairingStore ?? new PairingStore();
+    this.callbackStore = opts.callbackStore ?? new CallbackStore();
+    this.toolVerbosity = this.opts.toolVerbosity;
+    this.toolLogPath = opts.toolLogPath ?? join(REMOTE_LOGS_DIR, "tool_calls.log");
     this.api = opts.apiCall ?? createFetchTelegramApi(opts.token);
     this.receiptsPath =
       opts.receiptsPath !== undefined
@@ -1116,10 +1291,44 @@ export class TelegramGateway {
     }
   }
 
+  /**
+   * Joint Bot API 9.5 rate meter across `sendMessageDraft` and `sendChatAction`:
+   * enforces max 20 calls per 5s and 40 calls per 30s per chat.
+   */
+  private consumeEphemeralBudget(chatId: number, now = Date.now()): boolean {
+    const prev = (this.ephemeralCallTimestamps.get(chatId) ?? []).filter((ts) => now - ts < 30_000);
+    const in5s = prev.filter((ts) => now - ts < 5_000).length;
+    if (in5s >= 20 || prev.length >= 40) {
+      this.ephemeralCallTimestamps.set(chatId, prev);
+      return false;
+    }
+    prev.push(now);
+    this.ephemeralCallTimestamps.set(chatId, prev);
+    return true;
+  }
+
+  private logToolCallAudit(title: string, status: string, rawInput: unknown): void {
+    try {
+      mkdirSync(dirname(this.toolLogPath), { recursive: true, mode: 0o700 });
+      rotateLogFile(this.toolLogPath, { maxBytes: 5 * 1024 * 1024, maxFiles: 3 });
+      const argsSummary = this.scrub(formatCompactToolArgs(rawInput));
+      const line = `${new Date().toISOString()} [${status}] ${this.scrub(title)}${argsSummary ? ` :: ${argsSummary}` : ""}\n`;
+      appendFileSync(this.toolLogPath, line, { encoding: "utf8", mode: 0o600 });
+      try {
+        chmodSync(this.toolLogPath, 0o600);
+      } catch {
+        // ignore
+      }
+    } catch {
+      // non-fatal audit log error
+    }
+  }
+
   private startTyping(chatId: number, threadId?: number): void {
     this.stopTyping();
     const sendTyping = () => {
       if (this.opts.bridge.getSnapshot().pendingApproval) return;
+      if (!this.consumeEphemeralBudget(chatId)) return;
       void this.api("sendChatAction", {
         chat_id: chatId,
         action: "typing",
@@ -1151,6 +1360,7 @@ export class TelegramGateway {
       replyToMessageId?: number;
       enableLinkPreview?: boolean;
       isStreamBubble?: boolean;
+      disableNotification?: boolean;
     },
   ): Promise<number | null> {
     const clean = this.scrub(rawText);
@@ -1174,6 +1384,7 @@ export class TelegramGateway {
         text: useHtml ? htmlText : sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
         ...(useHtml ? { parse_mode: "HTML" } : {}),
         ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+        ...(extra?.disableNotification ? { disable_notification: true } : {}),
         ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
         ...(markup ? { reply_markup: markup } : {}),
       };
@@ -1190,6 +1401,7 @@ export class TelegramGateway {
           ...threadParam,
           text: sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
           ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+          ...(extra?.disableNotification ? { disable_notification: true } : {}),
           ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
           ...(markup ? { reply_markup: markup } : {}),
         });
@@ -1519,7 +1731,8 @@ export class TelegramGateway {
       return;
     }
 
-    const route = makeTelegramRoute(msg.chat.id, msg.message_thread_id);
+    const route = makeTelegramRoute(msg.chat.id, msg.message_thread_id, msg.chat.type === "private");
+    const senderUserId = msg.from ? String(msg.from.id) : undefined;
     const captionOrText = (access.strippedText ?? msg.text ?? msg.caption ?? "").trim();
     let attachmentLine: string | null = null;
 
@@ -1577,6 +1790,23 @@ export class TelegramGateway {
     }
     if (!this.activeTurnPromise) {
       this.activeRoute = route;
+      this.activeOwnerUserId = senderUserId;
+    }
+
+    // Intercept pending "Other (type answer)" or "Deny & Steer" free-text reply from the same user/route
+    if (senderUserId && !text.startsWith("/")) {
+      const freeKey = `${route.key}:${senderUserId}`;
+      const awaiting = this.pendingFreeTextReply.get(freeKey);
+      if (awaiting && Date.now() - awaiting.createdAt < 10 * 60_000) {
+        this.pendingFreeTextReply.delete(freeKey);
+        const forwarded =
+          awaiting.kind === "deny_steer"
+            ? `Previous tool call "${awaiting.label}" was denied by the operator. Follow this instruction instead:\n${text}`
+            : text;
+        this.enqueuePrompt(route, forwarded);
+        return;
+      }
+      if (awaiting) this.pendingFreeTextReply.delete(freeKey);
     }
 
     // Quick text-based approval shortcuts while a permission card is pending (`y`, `n`, `always`)
@@ -1617,7 +1847,7 @@ export class TelegramGateway {
     }
 
     if (text.startsWith("/")) {
-      await this.handleSlashCommand(route, text);
+      await this.handleSlashCommand(route, text, senderUserId);
       return;
     }
 
@@ -1625,7 +1855,345 @@ export class TelegramGateway {
     this.enqueuePrompt(route, text);
   }
 
-  private async handleSlashCommand(route: TelegramRoute, raw: string): Promise<void> {
+  private buildModelPoolMenu(
+    route: TelegramRoute,
+    ownerUserId?: string,
+  ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const snap = this.opts.bridge.getSnapshot();
+    const models = snap.models;
+    const gemini = models.filter((m) => m.modelId.toLowerCase().includes("gemini") || m.name.toLowerCase().includes("gemini"));
+    const thirdParty = models.filter((m) => !gemini.includes(m));
+    const groupId = `mp-${Date.now()}-${randomBytes(2).toString("hex")}`;
+
+    // If only one pool exists (or <= 6 total models), skip straight to paginated model list
+    if (gemini.length === 0 || thirdParty.length === 0 || models.length <= PAGE_SIZE) {
+      return this.buildModelPageMenu(route, "all", 0, ownerUserId);
+    }
+
+    const gHeadroom = snap.quota?.gemini?.fiveHour ? ` · ${snap.quota.gemini.fiveHour.remainingPct}%` : "";
+    const cHeadroom = snap.quota?.thirdParty?.fiveHour ? ` · ${snap.quota.thirdParty.fiveHour.remainingPct}%` : "";
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
+      [
+        {
+          text: `✨ Gemini Pool (${gemini.length})${gHeadroom}`,
+          callback_data: this.callbackStore.register({
+            action: "model_pool",
+            payload: { pool: "gemini" },
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+      ],
+      [
+        {
+          text: `◈ Claude / GPT Pool (${thirdParty.length})${cHeadroom}`,
+          callback_data: this.callbackStore.register({
+            action: "model_pool",
+            payload: { pool: "third_party" },
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+      ],
+      [
+        {
+          text: `📋 All Models (${models.length})`,
+          callback_data: this.callbackStore.register({
+            action: "model_pool",
+            payload: { pool: "all" },
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+        {
+          text: "✕ Close",
+          callback_data: this.callbackStore.register({
+            action: "menu_close",
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+      ],
+    ];
+    const warmWarn =
+      snap.contextUsage.used >= 20_000 &&
+      (snap.cacheWarmth.status === "warm" || snap.cacheWarmth.status === "expiring")
+        ? `\n_⚠ Cache is ${snap.cacheWarmth.label} (${fmtTokens(snap.contextUsage.used)} ctx) — switching models resets cached prefix._`
+        : "";
+    return {
+      text: `Active model: \`${snap.currentModelId || "default"}\`${warmWarn}\nSelect a model pool:`,
+      keyboard,
+    };
+  }
+
+  private buildModelPageMenu(
+    route: TelegramRoute,
+    pool: "all" | "gemini" | "third_party",
+    page: number,
+    ownerUserId?: string,
+  ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const snap = this.opts.bridge.getSnapshot();
+    const isGemini = (m: { modelId: string; name: string }) =>
+      m.modelId.toLowerCase().includes("gemini") || m.name.toLowerCase().includes("gemini");
+    const filtered =
+      pool === "gemini"
+        ? snap.models.filter(isGemini)
+        : pool === "third_party"
+          ? snap.models.filter((m) => !isGemini(m))
+          : snap.models;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = filtered.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+    const groupId = `ml-${Date.now()}-${randomBytes(2).toString("hex")}`;
+
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = slice.map((m) => [
+      {
+        text: `${m.modelId === snap.currentModelId ? "● " : ""}${m.name.slice(0, 42)}`,
+        callback_data: this.callbackStore.register({
+          action: "model_select",
+          payload: { modelId: m.modelId },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      },
+    ]);
+
+    const navRow: Array<{ text: string; callback_data: string }> = [];
+    if (safePage > 0) {
+      navRow.push({
+        text: "◀ Prev",
+        callback_data: this.callbackStore.register({
+          action: "model_page",
+          payload: { pool, page: safePage - 1 },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      });
+    }
+    if (safePage + 1 < totalPages) {
+      navRow.push({
+        text: "Next ▶",
+        callback_data: this.callbackStore.register({
+          action: "model_page",
+          payload: { pool, page: safePage + 1 },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      });
+    }
+    if (pool !== "all") {
+      navRow.push({
+        text: "← Pools",
+        callback_data: this.callbackStore.register({
+          action: "model_pool",
+          payload: { pool: "__root__" },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      });
+    }
+    navRow.push({
+      text: "✕ Close",
+      callback_data: this.callbackStore.register({
+        action: "menu_close",
+        ownerUserId,
+        chatId: route.chatId,
+        threadId: route.threadId,
+        groupId,
+      }),
+    });
+    if (navRow.length > 0) keyboard.push(navRow);
+
+    const poolLabel = pool === "gemini" ? "Gemini Pool" : pool === "third_party" ? "Claude/GPT Pool" : "All Models";
+    const pageInfo = totalPages > 1 ? ` (page ${safePage + 1}/${totalPages})` : "";
+    return {
+      text: `Active model: \`${snap.currentModelId || "default"}\` · **${poolLabel}**${pageInfo}\nTap a model to switch:`,
+      keyboard,
+    };
+  }
+
+  private buildSessionsPageMenu(
+    route: TelegramRoute,
+    page: number,
+    ownerUserId?: string,
+  ): { text: string; keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const sessions = this.opts.bridge.getSnapshot().sessions;
+    const totalPages = Math.max(1, Math.ceil(sessions.length / PAGE_SIZE));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const slice = sessions.slice(safePage * PAGE_SIZE, (safePage + 1) * PAGE_SIZE);
+    const groupId = `sp-${Date.now()}-${randomBytes(2).toString("hex")}`;
+
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = slice.map((s) => [
+      {
+        text: `${(s.title || s.sessionId.slice(0, 10)).slice(0, 34)} (${s.sessionId.slice(0, 6)})`,
+        callback_data: this.callbackStore.register({
+          action: "session_resume",
+          payload: { sessionId: s.sessionId },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      },
+    ]);
+
+    const navRow: Array<{ text: string; callback_data: string }> = [];
+    if (safePage > 0) {
+      navRow.push({
+        text: "◀ Prev",
+        callback_data: this.callbackStore.register({
+          action: "sessions_page",
+          payload: { page: safePage - 1 },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      });
+    }
+    if (safePage + 1 < totalPages) {
+      navRow.push({
+        text: "Next ▶",
+        callback_data: this.callbackStore.register({
+          action: "sessions_page",
+          payload: { page: safePage + 1 },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      });
+    }
+    navRow.push({
+      text: "✕ Close",
+      callback_data: this.callbackStore.register({
+        action: "menu_close",
+        ownerUserId,
+        chatId: route.chatId,
+        threadId: route.threadId,
+        groupId,
+      }),
+    });
+    keyboard.push(navRow);
+
+    const pageInfo = totalPages > 1 ? ` (page ${safePage + 1}/${totalPages})` : "";
+    return {
+      text: `**Recent Sessions**${pageInfo}\nTap a session to resume:`,
+      keyboard,
+    };
+  }
+
+  private buildStructuredChoiceKeyboard(
+    route: TelegramRoute,
+    spec: StructuredChoiceSpec,
+    groupId: string,
+    ownerUserId?: string,
+    selectedIndices?: Set<number>,
+  ): Array<Array<{ text: string; callback_data: string }>> {
+    const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+    if (spec.mode === "multi") {
+      const sel = selectedIndices ?? new Set<number>();
+      spec.options.forEach((opt, idx) => {
+        const mark = sel.has(idx) ? "☑" : "☐";
+        keyboard.push([
+          {
+            text: `${mark} ${idx + 1}. ${opt.slice(0, 44)}`,
+            callback_data: this.callbackStore.register({
+              action: "choice_toggle",
+              payload: { groupId, index: idx },
+              ownerUserId,
+              chatId: route.chatId,
+              threadId: route.threadId,
+              groupId,
+              oneShot: false,
+            }),
+          },
+        ]);
+      });
+      keyboard.push([
+        {
+          text: `✓ Submit (${sel.size})`,
+          callback_data: this.callbackStore.register({
+            action: "choice_submit",
+            payload: { groupId },
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+        {
+          text: "✏️ Other (type)",
+          callback_data: this.callbackStore.register({
+            action: "choice_other",
+            payload: { groupId, question: spec.question ?? "choice" },
+            ownerUserId,
+            chatId: route.chatId,
+            threadId: route.threadId,
+            groupId,
+          }),
+        },
+      ]);
+      return keyboard;
+    }
+
+    // Single-select: 2 per row when short, else 1 per row + [✏️ Other]
+    const buttons = spec.options.map((opt, idx) => ({
+      text: `${idx + 1}. ${opt.slice(0, 36)}`,
+      callback_data: this.callbackStore.register({
+        action: "choice_select",
+        payload: { choice: opt, index: idx, question: spec.question },
+        ownerUserId,
+        chatId: route.chatId,
+        threadId: route.threadId,
+        groupId,
+      }),
+    }));
+    const allShort = buttons.every((b) => b.text.length <= 22);
+    if (allShort) {
+      for (let i = 0; i < buttons.length; i += 2) {
+        keyboard.push(buttons.slice(i, i + 2));
+      }
+    } else {
+      for (const b of buttons) keyboard.push([b]);
+    }
+    keyboard.push([
+      {
+        text: "✏️ Other (type answer)",
+        callback_data: this.callbackStore.register({
+          action: "choice_other",
+          payload: { groupId, question: spec.question ?? "choice" },
+          ownerUserId,
+          chatId: route.chatId,
+          threadId: route.threadId,
+          groupId,
+        }),
+      },
+    ]);
+    return keyboard;
+  }
+
+  private async handleSlashCommand(
+    route: TelegramRoute,
+    raw: string,
+    senderUserId?: string,
+  ): Promise<void> {
     const { chatId, threadId } = route;
     const threadOpt = threadId !== undefined ? { threadId } : {};
     const [cmdToken, ...rest] = raw.split(/\s+/);
@@ -1638,12 +2206,14 @@ export class TelegramGateway {
         [
           "🚀 **Antigravity First-Party Telegram Gateway**",
           "",
-          "- `/web` — open Mobile Web Companion PWA (HTTPS over cellular 5G/LTE)",
-          "- `/status` — active session, model, mode, queue & ESTOP state",
+          "- `/web` — open Mobile Web Companion PWA (60s single-use HTTPS ticket)",
+          "- `/status` — session, context, cache warmth, verbosity & quick actions",
           "- `/quota` — live Gemini & Claude/GPT dual-pool headroom",
-          "- `/model [name]` — tap buttons or switch model directly",
+          "- `/model [name]` — paginated pool/model picker or direct switch",
+          "- `/mode [name]` — switch execution mode (`default` / `plan` / `auto`)",
+          "- `/verbose [off|compact|normal|verbose|log]` — tool progress verbosity",
           "- `/pivot [model]` — smart quota pool pivot",
-          "- `/sessions` — tap buttons to resume recent sessions",
+          "- `/sessions` — paginated inline session resumer",
           "- `/resume <id>` — resume session by ID prefix",
           "- `/new` — start a fresh ACP session",
           "- `/approve` · `/always` · `/deny` — resolve pending tool permissions",
@@ -1700,16 +2270,83 @@ export class TelegramGateway {
       const snap = this.opts.bridge.getSnapshot();
       const webUrl = this.opts.getPublicWebUrl?.();
       const boundSid = this.routeSessions.get(route.key) ?? snap.sessionId;
+      const ctxPct =
+        snap.contextUsage.size > 0
+          ? `${Math.min(100, Math.round((snap.contextUsage.used / snap.contextUsage.size) * 100))}%`
+          : "0%";
+      const ctxText =
+        snap.contextUsage.size > 0
+          ? `${fmtTokens(snap.contextUsage.used)} / ${fmtTokens(snap.contextUsage.size)} (${ctxPct})`
+          : "n/a";
+      const hitStr =
+        typeof snap.cacheWarmth.hitRatePct === "number"
+          ? ` ◎${Math.round(snap.cacheWarmth.hitRatePct)}%`
+          : "";
       const lines = [
         "**Antigravity Status**",
         `> Route: \`${route.key}\` · Session: \`${boundSid?.slice(0, 10) ?? "none"}\` · ${snap.sessionTitle}`,
-        `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\``,
+        `> Model: \`${snap.currentModelId || "default"}\` · Mode: \`${snap.currentModeId}\` · Verbose: \`${this.toolVerbosity}\``,
+        `> Context: \`${ctxText}\` · Cache: \`${snap.cacheWarmth.label}${hitStr}\``,
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
         `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
         `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
         `> Workspace: \`${snap.cwd}\``,
       ];
-      await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+      const statusGroup = `st-${Date.now()}-${randomBytes(2).toString("hex")}`;
+      const statusButtons = [
+        [
+          {
+            text: "🗜 Compact",
+            callback_data: this.callbackStore.register({
+              action: "status_action",
+              payload: { op: "compact" },
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId: statusGroup,
+            }),
+          },
+          {
+            text: "⚡ Pivot",
+            callback_data: this.callbackStore.register({
+              action: "status_action",
+              payload: { op: "pivot" },
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId: statusGroup,
+            }),
+          },
+        ],
+        [
+          {
+            text: "✨ New",
+            callback_data: this.callbackStore.register({
+              action: "status_action",
+              payload: { op: "new" },
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId: statusGroup,
+            }),
+          },
+          {
+            text: snap.paused ? "▶ Resume" : "🛑 ESTOP",
+            callback_data: this.callbackStore.register({
+              action: "status_action",
+              payload: { op: snap.paused ? "unpause" : "pause" },
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId: statusGroup,
+            }),
+          },
+        ],
+      ];
+      await this.sendTextSafe(chatId, lines.join("\n"), {
+        ...threadOpt,
+        reply_markup: { inline_keyboard: statusButtons },
+      });
       return;
     }
 
@@ -1741,17 +2378,96 @@ export class TelegramGateway {
         });
         return;
       }
+      const menu = this.buildModelPoolMenu(route, senderUserId);
+      await this.sendTextSafe(
+        chatId,
+        menu.text,
+        menu.keyboard.length > 0
+          ? { ...threadOpt, reply_markup: { inline_keyboard: menu.keyboard } }
+          : threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/mode") {
+      if (arg) {
+        const res = await this.opts.bridge.setMode(arg);
+        await this.sendTextSafe(chatId, res.ok ? `✓ ${res.message}` : `⚠ ${res.message}`, {
+          ...threadOpt,
+          disableHtml: true,
+        });
+        return;
+      }
       const snap = this.opts.bridge.getSnapshot();
-      const buttons = snap.models.slice(0, 8).map((m, idx) => [
+      const modes =
+        snap.modes.length > 0
+          ? snap.modes
+          : [
+              { id: "default", name: "Default" },
+              { id: "accept-edits", name: "Accept Edits" },
+              { id: "auto", name: "Auto" },
+              { id: "plan", name: "Plan" },
+            ];
+      const groupId = `mdm-${Date.now()}-${randomBytes(2).toString("hex")}`;
+      const keyboard = modes.map((m) => [
         {
-          text: `${m.modelId === snap.currentModelId ? "● " : ""}${m.name}`,
-          callback_data: `md:${idx}`,
+          text: `${m.id === snap.currentModeId ? "● " : ""}${m.name} (${m.id})`,
+          callback_data: this.callbackStore.register({
+            action: "mode_select",
+            payload: { modeId: m.id },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        },
+      ]);
+      await this.sendTextSafe(chatId, `Active execution mode: \`${snap.currentModeId}\`\nTap a mode:`, {
+        ...threadOpt,
+        reply_markup: { inline_keyboard: keyboard },
+      });
+      return;
+    }
+
+    if (cmd === "/verbose") {
+      const candidate = arg.toLowerCase() as ToolVerbosityMode;
+      if (arg) {
+        if ((VALID_VERBOSITY_MODES as readonly string[]).includes(candidate)) {
+          this.toolVerbosity = candidate;
+          await this.sendTextSafe(
+            chatId,
+            candidate === "log"
+              ? `✓ Tool verbosity set to \`log\` (silent chat; redacted audit trail → \`${this.toolLogPath}\`)`
+              : `✓ Tool verbosity set to \`${candidate}\``,
+            threadOpt,
+          );
+          return;
+        }
+        await this.sendTextSafe(
+          chatId,
+          `⚠ Unknown verbosity mode \`${arg}\`. Valid: \`off\`, \`compact\`, \`normal\`, \`verbose\`, \`log\`.`,
+          threadOpt,
+        );
+        return;
+      }
+      const groupId = `vb-${Date.now()}-${randomBytes(2).toString("hex")}`;
+      const keyboard = VALID_VERBOSITY_MODES.map((m) => [
+        {
+          text: `${m === this.toolVerbosity ? "● " : ""}${m}`,
+          callback_data: this.callbackStore.register({
+            action: "verbose_select",
+            payload: { mode: m },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
         },
       ]);
       await this.sendTextSafe(
         chatId,
-        `Active model: \`${snap.currentModelId}\`\nTap a model to switch:`,
-        buttons.length > 0 ? { ...threadOpt, reply_markup: { inline_keyboard: buttons } } : threadOpt,
+        `Active tool verbosity: \`${this.toolVerbosity}\`\nChoose progress display level:`,
+        { ...threadOpt, reply_markup: { inline_keyboard: keyboard } },
       );
       return;
     }
@@ -1771,15 +2487,10 @@ export class TelegramGateway {
         await this.sendTextSafe(chatId, "No saved sessions found.", { ...threadOpt, disableHtml: true });
         return;
       }
-      const buttons = sessions.slice(0, 8).map((s) => [
-        {
-          text: `${(s.title || s.sessionId.slice(0, 10)).slice(0, 36)} (${s.sessionId.slice(0, 6)})`,
-          callback_data: `rs:${s.sessionId.slice(0, 48)}`,
-        },
-      ]);
-      await this.sendTextSafe(chatId, "Tap a session to resume:", {
+      const menu = this.buildSessionsPageMenu(route, 0, senderUserId);
+      await this.sendTextSafe(chatId, menu.text, {
         ...threadOpt,
-        reply_markup: { inline_keyboard: buttons },
+        reply_markup: { inline_keyboard: menu.keyboard },
       });
       return;
     }
@@ -1873,6 +2584,310 @@ export class TelegramGateway {
     const data = cb.data ?? "";
     const chatId = cb.message?.chat.id ?? this.activeRoute?.chatId ?? null;
     const threadId = cb.message?.message_thread_id ?? this.activeRoute?.threadId;
+    const isPrivate = (cb.message?.chat.type ?? "private") === "private";
+    const actorUserId = String(cb.from.id);
+
+    // Server-side opaque TTL/owner-bound callback registry (`cb:<token>`)
+    if (data.startsWith("cb:")) {
+      const resolved = this.callbackStore.resolve(data, actorUserId);
+      if (!resolved.ok) {
+        await this.answerCallbackSafe(
+          cb.id,
+          resolved.reason === "not_owner"
+            ? "Only the user who opened this menu can tap it"
+            : "Menu expired or already used",
+          true,
+        );
+        return;
+      }
+      const rec = resolved.record;
+      const route = makeTelegramRoute(rec.chatId, rec.threadId, isPrivate);
+      const msgId = cb.message?.message_id;
+
+      switch (rec.action) {
+        case "menu_close": {
+          await this.answerCallbackSafe(cb.id, "Closed");
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, "_Menu closed._", { inline_keyboard: [] });
+          }
+          return;
+        }
+        case "model_pool": {
+          const pool = String(rec.payload.pool ?? "all");
+          const menu =
+            pool === "__root__"
+              ? this.buildModelPoolMenu(route, rec.ownerUserId)
+              : this.buildModelPageMenu(
+                  route,
+                  pool === "gemini" || pool === "third_party" ? pool : "all",
+                  0,
+                  rec.ownerUserId,
+                );
+          await this.answerCallbackSafe(cb.id);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, menu.text, {
+              inline_keyboard: menu.keyboard,
+            });
+          }
+          return;
+        }
+        case "model_page": {
+          const pool = String(rec.payload.pool ?? "all");
+          const page = Number(rec.payload.page ?? 0);
+          const menu = this.buildModelPageMenu(
+            route,
+            pool === "gemini" || pool === "third_party" ? pool : "all",
+            page,
+            rec.ownerUserId,
+          );
+          await this.answerCallbackSafe(cb.id);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, menu.text, {
+              inline_keyboard: menu.keyboard,
+            });
+          }
+          return;
+        }
+        case "model_select": {
+          const modelId = String(rec.payload.modelId ?? "");
+          const res = await this.opts.bridge.setModel(modelId);
+          await this.answerCallbackSafe(cb.id, res.message);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, `✓ ${res.message}`, {
+              inline_keyboard: [],
+            });
+          }
+          return;
+        }
+        case "sessions_page": {
+          const page = Number(rec.payload.page ?? 0);
+          const menu = this.buildSessionsPageMenu(route, page, rec.ownerUserId);
+          await this.answerCallbackSafe(cb.id);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, menu.text, {
+              inline_keyboard: menu.keyboard,
+            });
+          }
+          return;
+        }
+        case "session_resume": {
+          const sid = String(rec.payload.sessionId ?? "");
+          const res = await this.opts.bridge.resumeSession(sid);
+          if (res.ok) {
+            const resolvedSid = this.opts.bridge.getSnapshot().sessionId;
+            if (resolvedSid) this.routeSessions.set(route.key, resolvedSid);
+          }
+          await this.answerCallbackSafe(cb.id, res.message);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, `✓ ${res.message}`, {
+              inline_keyboard: [],
+            });
+          }
+          return;
+        }
+        case "mode_select": {
+          const modeId = String(rec.payload.modeId ?? "default");
+          const res = await this.opts.bridge.setMode(modeId);
+          await this.answerCallbackSafe(cb.id, res.message);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, `✓ ${res.message}`, {
+              inline_keyboard: [],
+            });
+          }
+          return;
+        }
+        case "verbose_select": {
+          const mode = String(rec.payload.mode ?? "compact") as ToolVerbosityMode;
+          if ((VALID_VERBOSITY_MODES as readonly string[]).includes(mode)) {
+            this.toolVerbosity = mode;
+          }
+          await this.answerCallbackSafe(cb.id, `Verbosity: ${this.toolVerbosity}`);
+          if (msgId) {
+            await this.editMessageSafe(
+              rec.chatId,
+              msgId,
+              `✓ Tool verbosity set to \`${this.toolVerbosity}\``,
+              { inline_keyboard: [] },
+            );
+          }
+          return;
+        }
+        case "status_action": {
+          const op = String(rec.payload.op ?? "");
+          if (op === "compact") {
+            await this.answerCallbackSafe(cb.id, "Running /compact…");
+            if (msgId) await this.api("editMessageReplyMarkup", { chat_id: rec.chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+            this.enqueuePrompt(route, "/compact");
+          } else if (op === "pivot") {
+            const res = await this.opts.bridge.pivotModel();
+            await this.answerCallbackSafe(cb.id, res.message);
+            if (msgId) await this.api("editMessageReplyMarkup", { chat_id: rec.chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+            await this.sendTextSafe(rec.chatId, res.ok ? `⇄ ${res.message}` : `⚠ ${res.message}`, {
+              threadId: rec.threadId,
+              disableHtml: true,
+            });
+          } else if (op === "new") {
+            const res = await this.opts.bridge.newSession();
+            if (res.ok) {
+              const sid = this.opts.bridge.getSnapshot().sessionId;
+              if (sid) this.routeSessions.set(route.key, sid);
+            }
+            await this.answerCallbackSafe(cb.id, res.message);
+            if (msgId) await this.api("editMessageReplyMarkup", { chat_id: rec.chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+            await this.sendTextSafe(rec.chatId, `✦ ${res.message}`, {
+              threadId: rec.threadId,
+              disableHtml: true,
+            });
+          } else if (op === "pause" || op === "unpause") {
+            const pause = op === "pause";
+            this.opts.bridge.setPaused(pause, `Toggled from Telegram /status (${op})`);
+            await this.answerCallbackSafe(cb.id, pause ? "ESTOP engaged" : "Resumed");
+            if (msgId) await this.api("editMessageReplyMarkup", { chat_id: rec.chatId, message_id: msgId, reply_markup: { inline_keyboard: [] } });
+            await this.sendTextSafe(
+              rec.chatId,
+              pause ? "🛑 **ESTOP ACTIVE**" : "▶ **ESTOP cleared** — Antigravity resumed.",
+              { threadId: rec.threadId },
+            );
+          }
+          return;
+        }
+        case "deny_steer": {
+          const approvalId = String(rec.payload.approvalId ?? "");
+          const title = String(rec.payload.title ?? "tool");
+          const pending = this.opts.bridge.getSnapshot().pendingApproval;
+          if (!pending || pending.approvalId !== approvalId) {
+            await this.answerCallbackSafe(cb.id, "Already resolved or expired");
+            return;
+          }
+          this.opts.bridge.respondPermission(approvalId, null, "Denied — awaiting steering reply");
+          this.opts.bridge.cancelTurn();
+          this.pendingFreeTextReply.set(`${route.key}:${actorUserId}`, {
+            userId: actorUserId,
+            kind: "deny_steer",
+            label: title,
+            createdAt: Date.now(),
+          });
+          await this.answerCallbackSafe(cb.id, "Denied — send your steering instruction");
+          await this.sendTextSafe(
+            rec.chatId,
+            `💬 Denied \`${title}\`. Reply with what you want Antigravity to do instead:`,
+            { threadId: rec.threadId },
+          );
+          return;
+        }
+        case "choice_select": {
+          const choice = String(rec.payload.choice ?? "");
+          await this.answerCallbackSafe(cb.id, `Selected: ${choice}`);
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          await this.sendTextSafe(rec.chatId, `✓ Selected: **${choice}**`, {
+            threadId: rec.threadId,
+            disableNotification: this.opts.notifications === "important",
+          });
+          this.enqueuePrompt(route, choice);
+          return;
+        }
+        case "choice_toggle": {
+          const groupId = String(rec.payload.groupId ?? "");
+          const idx = Number(rec.payload.index ?? -1);
+          const st = this.multiChoices.get(groupId);
+          if (!st || idx < 0 || idx >= st.spec.options.length) {
+            await this.answerCallbackSafe(cb.id, "Choice menu expired");
+            return;
+          }
+          if (st.selected.has(idx)) st.selected.delete(idx);
+          else st.selected.add(idx);
+          this.callbackStore.invalidateGroup(groupId);
+          const nextKb = this.buildStructuredChoiceKeyboard(
+            route,
+            st.spec,
+            groupId,
+            st.ownerUserId,
+            st.selected,
+          );
+          await this.answerCallbackSafe(cb.id, `${st.selected.size} selected`);
+          await this.api("editMessageReplyMarkup", {
+            chat_id: st.chatId,
+            message_id: st.messageId,
+            reply_markup: { inline_keyboard: nextKb },
+          });
+          return;
+        }
+        case "choice_submit": {
+          const groupId = String(rec.payload.groupId ?? "");
+          const st = this.multiChoices.get(groupId);
+          if (!st) {
+            await this.answerCallbackSafe(cb.id, "Choice menu expired");
+            return;
+          }
+          const picked = [...st.selected]
+            .sort((a, b) => a - b)
+            .map((i) => st.spec.options[i])
+            .filter(Boolean);
+          if (picked.length === 0) {
+            // Re-register buttons since oneShot invalidated group when user submitted empty
+            const rebuiltKb = this.buildStructuredChoiceKeyboard(
+              route,
+              st.spec,
+              groupId,
+              st.ownerUserId,
+              st.selected,
+            );
+            await this.api("editMessageReplyMarkup", {
+              chat_id: st.chatId,
+              message_id: st.messageId,
+              reply_markup: { inline_keyboard: rebuiltKb },
+            });
+            await this.answerCallbackSafe(cb.id, "Select at least one option first", true);
+            return;
+          }
+          this.multiChoices.delete(groupId);
+          const answerText = picked.join(", ");
+          await this.answerCallbackSafe(cb.id, `Submitted ${picked.length} choice(s)`);
+          await this.api("editMessageReplyMarkup", {
+            chat_id: st.chatId,
+            message_id: st.messageId,
+            reply_markup: { inline_keyboard: [] },
+          });
+          await this.sendTextSafe(st.chatId, `✓ Selected: **${answerText}**`, {
+            threadId: st.threadId,
+            disableNotification: this.opts.notifications === "important",
+          });
+          this.enqueuePrompt(route, answerText);
+          return;
+        }
+        case "choice_other": {
+          const groupId = String(rec.payload.groupId ?? "");
+          this.multiChoices.delete(groupId);
+          this.pendingFreeTextReply.set(`${route.key}:${actorUserId}`, {
+            userId: actorUserId,
+            kind: "other_choice",
+            label: String(rec.payload.question ?? "choice"),
+            createdAt: Date.now(),
+          });
+          await this.answerCallbackSafe(cb.id, "Type your answer below");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          await this.sendTextSafe(rec.chatId, "✏️ Reply with your custom answer:", {
+            threadId: rec.threadId,
+          });
+          return;
+        }
+      }
+      return;
+    }
+
+    // Legacy & Approval callbacks below (kept for backwards compatibility)
 
     // Tool permission callback: `ap:<approvalId>:<optionIdx|deny>`
     if (data.startsWith("ap:")) {
@@ -1942,6 +2957,9 @@ export class TelegramGateway {
     this.streamFloodStrikes = 0;
     this.streamTools = [];
     this.streamHasProse = false;
+    this.usedNativeDraft = false;
+    this.draftDowngradedThisTurn = false;
+    this.activeDraftId = ++this.draftSeq;
   }
 
   private renderToolProgressPreview(): string {
@@ -1949,6 +2967,14 @@ export class TelegramGateway {
     const rows = recent.map((t) => {
       const glyph = t.status === "completed" ? "✓" : t.status === "failed" ? "✕" : "▸";
       const mult = t.count > 1 ? ` (×${t.count})` : "";
+      if (this.toolVerbosity === "normal" && t.args) {
+        return `> ${glyph} \`${t.title}\`${mult} — \`${t.args}\``;
+      }
+      if (this.toolVerbosity === "verbose") {
+        const argPart = t.args ? ` — \`${t.args}\`` : "";
+        const snipPart = t.snippet ? `\n>   _${t.snippet}_` : "";
+        return `> ${glyph} \`${t.title}\`${mult}${argPart}${snipPart}`;
+      }
       return `> ${glyph} \`${t.title}\`${mult}`;
     });
     return `_Working…_\n${rows.join("\n")}`;
@@ -1959,19 +2985,37 @@ export class TelegramGateway {
     if (!route) return;
     const { chatId, threadId } = route;
     const threadOpt = threadId !== undefined ? { threadId } : {};
+    const silentProgress = this.opts.notifications === "important";
 
     if (event.type === "tool_call") {
-      if (this.streamHasProse || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
       const title = (event.toolCall.title || event.toolCall.kind || "tool").trim().slice(0, 48);
       const status = event.toolCall.status || "in_progress";
+      if (this.toolVerbosity === "log") {
+        this.logToolCallAudit(title, status, event.toolCall.rawInput);
+        return;
+      }
+      if (this.toolVerbosity === "off") return;
+      if (this.streamHasProse || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+
+      const argsStr =
+        this.toolVerbosity === "normal" || this.toolVerbosity === "verbose"
+          ? this.scrub(formatCompactToolArgs(event.toolCall.rawInput))
+          : undefined;
+      const snippetStr =
+        this.toolVerbosity === "verbose" && event.toolCall.outputText
+          ? this.scrub(event.toolCall.outputText).replace(/\s+/g, " ").trim().slice(0, 140)
+          : undefined;
+
       const last = this.streamTools[this.streamTools.length - 1];
       if (last && last.title === title) {
         if (status === "in_progress" && last.status !== "in_progress") {
           last.count += 1;
         }
         last.status = status;
+        if (argsStr) last.args = argsStr;
+        if (snippetStr) last.snippet = snippetStr;
       } else {
-        this.streamTools.push({ title, count: 1, status });
+        this.streamTools.push({ title, count: 1, status, args: argsStr, snippet: snippetStr });
       }
       const now = Date.now();
       if (this.streamMessageId === null) {
@@ -1987,6 +3031,7 @@ export class TelegramGateway {
         this.streamMessageId = await this.sendTextSafe(chatId, preview, {
           ...threadOpt,
           isStreamBubble: true,
+          disableNotification: silentProgress,
         });
       } else if (!this.streamBuried) {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
@@ -1995,23 +3040,52 @@ export class TelegramGateway {
     }
 
     if (event.type === "delta") {
-      if (this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+      if (this.opts.streamingTransport === "off" || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) {
+        return;
+      }
       this.streamHasProse = true;
       const now = Date.now();
       const deltaChars = event.fullText.length - this.streamLastSentLen;
       if (
         now - this.streamLastSentAt < this.opts.streamDebounceMs ||
-        (this.streamMessageId !== null && !this.streamBuried && deltaChars < 24)
+        ((this.streamMessageId !== null || this.usedNativeDraft) && !this.streamBuried && deltaChars < 24)
       ) {
         return;
       }
       this.streamLastSentAt = now;
       this.streamLastSentLen = event.fullText.length;
 
+      // Strip any partial `<aeolus-choices>` block during live preview so raw XML never flickers
+      const previewSource = event.fullText.replace(/<aeolus-choices[\s\S]*$/i, "").trim();
+      if (!previewSource) return;
+
       const preview =
-        event.fullText.length > 3200
-          ? `${sliceUtf16Safe(event.fullText, 3200)}… ▍`
-          : `${event.fullText} ▍`;
+        previewSource.length > 3200
+          ? `${sliceUtf16Safe(previewSource, 3200)}… ▍`
+          : `${previewSource} ▍`;
+
+      // Bot API 9.5 native `sendMessageDraft` in private DMs when transport is "auto" or "draft"
+      const wantDraft =
+        (this.opts.streamingTransport === "auto" || this.opts.streamingTransport === "draft") &&
+        route.isPrivate &&
+        !this.draftDowngradedThisTurn &&
+        this.streamMessageId === null;
+
+      if (wantDraft) {
+        if (!this.consumeEphemeralBudget(chatId, now)) return;
+        const draftRes = await this.api("sendMessageDraft", {
+          chat_id: chatId,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+          draft_id: this.activeDraftId,
+          text: sliceUtf16Safe(this.scrub(preview), TELEGRAM_MAX_LEN),
+        });
+        if (draftRes.ok) {
+          this.usedNativeDraft = true;
+          return;
+        }
+        // Gracefully downgrade this turn to legacy `editMessageText` (e.g. older Bot API or rejection)
+        this.draftDowngradedThisTurn = true;
+      }
 
       if (this.streamBuried && this.streamMessageId !== null) {
         const staleId = this.streamMessageId;
@@ -2024,6 +3098,7 @@ export class TelegramGateway {
         this.streamMessageId = await this.sendTextSafe(chatId, preview, {
           ...threadOpt,
           isStreamBubble: true,
+          disableNotification: silentProgress,
         });
       } else {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
@@ -2033,45 +3108,132 @@ export class TelegramGateway {
 
     if (event.type === "turn_done") {
       this.stopTyping();
-      const finalText = event.assistantText.trim();
-      if (!finalText) {
-        if (this.streamMessageId !== null && !this.streamHasProse) {
+      const rawFinalText = event.assistantText.trim();
+      if (!rawFinalText) {
+        if (this.opts.cleanupProgress && this.streamMessageId !== null && !this.streamHasProse) {
           await this.deleteMessageSafe(chatId, this.streamMessageId);
         }
         this.resetStreamState();
         return;
       }
 
+      // Extract optional `<aeolus-choices>` interactive multiple-choice card
+      const parsedChoices = parseStructuredChoices(rawFinalText);
+      const finalText = parsedChoices.cleanText || parsedChoices.choices?.question || rawFinalText;
       const scrubbed = this.scrub(finalText);
       const chunks = chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN);
+
+      // Build inline keyboard if structured choices were emitted
+      let choiceMarkup: Record<string, unknown> | undefined;
+      let pendingMultiState: ActiveMultiChoiceState | null = null;
+      if (parsedChoices.choices) {
+        const groupId = `ch-${Date.now()}-${randomBytes(2).toString("hex")}`;
+        const selected = new Set<number>();
+        const kb = this.buildStructuredChoiceKeyboard(
+          route,
+          parsedChoices.choices,
+          groupId,
+          this.activeOwnerUserId,
+          selected,
+        );
+        choiceMarkup = { inline_keyboard: kb };
+        if (parsedChoices.choices.mode === "multi") {
+          pendingMultiState = {
+            groupId,
+            chatId,
+            threadId,
+            messageId: 0,
+            ownerUserId: this.activeOwnerUserId,
+            baseText: scrubbed,
+            spec: parsedChoices.choices,
+            selected,
+          };
+        }
+      }
+
+      // Overflow guard (>6 chunks / ~24K chars): upload clean `.md` document & clean up transient stream bubble
+      if (chunks.length > MAX_CHUNKS_BEFORE_MD_UPLOAD) {
+        const docRes = await this.api<{ message_id: number }>("sendDocument", {
+          chat_id: chatId,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+          filename: `aeolus-reply-${Date.now()}.md`,
+          content: scrubbed,
+          caption: `📄 Full response (${scrubbed.length.toLocaleString()} chars · ${chunks.length} parts)`,
+          ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+        });
+        if (docRes.ok) {
+          if (pendingMultiState && docRes.result?.message_id) {
+            pendingMultiState.messageId = docRes.result.message_id;
+            this.multiChoices.set(pendingMultiState.groupId, pendingMultiState);
+          }
+          if (this.opts.cleanupProgress && this.streamMessageId !== null) {
+            await this.deleteMessageSafe(chatId, this.streamMessageId);
+          }
+          this.resetStreamState();
+          return;
+        }
+      }
+
       if (this.streamBuried && this.streamMessageId !== null) {
-        // A newer message (approval card, user message, or command reply) sits below the old
-        // preview bubble: clean up the stale preview and deliver the final reply fresh at the bottom!
         const staleId = this.streamMessageId;
         this.streamMessageId = null;
         this.streamBuried = false;
         await this.deleteMessageSafe(chatId, staleId);
       }
+
+      // If streamMessageId only held a silent tool-progress preview and cleanupProgress is on,
+      // replace cleanly so final answer rings the user's phone as a fresh message when silentProgress is active.
+      if (
+        this.opts.cleanupProgress &&
+        silentProgress &&
+        this.streamMessageId !== null &&
+        !this.streamHasProse
+      ) {
+        const progId = this.streamMessageId;
+        this.streamMessageId = null;
+        await this.deleteMessageSafe(chatId, progId);
+      }
+
+      let finalMsgId: number | null = null;
       if (this.streamMessageId !== null && chunks.length === 1) {
-        const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
-        if (!edited) {
-          await this.sendTextSafe(chatId, chunks[0]!, { ...threadOpt, isStreamBubble: true });
+        const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!, choiceMarkup);
+        if (edited) {
+          finalMsgId = this.streamMessageId;
+        } else {
+          finalMsgId = await this.sendTextSafe(chatId, chunks[0]!, {
+            ...threadOpt,
+            isStreamBubble: true,
+            reply_markup: choiceMarkup,
+          });
         }
       } else if (this.streamMessageId !== null && chunks.length > 1) {
-        // Hermes overflow edit-in-place: update chunk 1 in the streaming bubble, chain chunks 2..N as replies (zero chat jump)
         const editedFirst = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
         let prevId: number | undefined = editedFirst ? this.streamMessageId : undefined;
         const startIdx = editedFirst ? 1 : 0;
         for (let idx = startIdx; idx < chunks.length; idx++) {
+          const isLast = idx === chunks.length - 1;
           const sentId = await this.sendTextSafe(chatId, chunks[idx]!, {
             ...threadOpt,
             replyToMessageId: prevId,
             isStreamBubble: true,
+            ...(isLast && choiceMarkup ? { reply_markup: choiceMarkup } : {}),
           });
-          if (sentId) prevId = sentId;
+          if (sentId) {
+            prevId = sentId;
+            finalMsgId = sentId;
+          }
         }
       } else {
-        await this.sendTextSafe(chatId, finalText, { ...threadOpt, isStreamBubble: true });
+        finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
+          ...threadOpt,
+          isStreamBubble: true,
+          ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+        });
+      }
+
+      if (pendingMultiState && finalMsgId !== null) {
+        pendingMultiState.messageId = finalMsgId;
+        this.multiChoices.set(pendingMultiState.groupId, pendingMultiState);
       }
       this.resetStreamState();
       return;
@@ -2145,6 +3307,18 @@ export class TelegramGateway {
     for (let i = 0; i < row.length; i += 2) {
       keyboard.push(row.slice(i, i + 2));
     }
+    keyboard.push([
+      {
+        text: "💬 Deny & Steer…",
+        callback_data: this.callbackStore.register({
+          action: "deny_steer",
+          payload: { approvalId: approval.approvalId, title: approval.title },
+          chatId,
+          threadId,
+          ttlMs: 10 * 60_000,
+        }),
+      },
+    ]);
 
     const msgId = await this.sendTextSafe(chatId, cardText, {
       ...threadOpt,

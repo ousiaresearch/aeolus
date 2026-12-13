@@ -509,7 +509,15 @@ export function buildMobileAppHtml(): string {
     const qParts = [];
     if (s.quota && s.quota.gemini && s.quota.gemini.fiveHour) qParts.push("G:" + s.quota.gemini.fiveHour.remainingPct + "%");
     if (s.quota && s.quota.thirdParty && s.quota.thirdParty.fiveHour) qParts.push("C:" + s.quota.thirdParty.fiveHour.remainingPct + "%");
-    $("quotaText").textContent = qParts.join(" ");
+    if (s.contextUsage && s.contextUsage.size > 0) {
+      const pct = Math.min(100, Math.round((s.contextUsage.used / s.contextUsage.size) * 100));
+      qParts.push("ctx:" + pct + "%");
+    }
+    if (s.cacheWarmth && s.cacheWarmth.label) {
+      const hr = typeof s.cacheWarmth.hitRatePct === "number" ? " ◎" + Math.round(s.cacheWarmth.hitRatePct) + "%" : "";
+      qParts.push(s.cacheWarmth.label + hr);
+    }
+    $("quotaText").textContent = qParts.join(" · ");
 
     sendBtn.textContent = busy ? "Stop" : "Send";
     sendBtn.className = busy ? "stop" : "";
@@ -691,6 +699,24 @@ export function buildMobileAppHtml(): string {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot" && msg.snapshot) renderSnapshot(msg.snapshot);
         else if (msg.type === "notice" && msg.message) showToast(msg.message);
+        else if (msg.type === "tool_call" && msg.toolCall && snap && snap.messages.length) {
+          const last = snap.messages[snap.messages.length - 1];
+          if (last && last.role === "assistant") {
+            const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+            last.toolCalls = last.toolCalls || [];
+            const idx = last.toolCalls.findIndex((t) => t.toolCallId === msg.toolCall.toolCallId);
+            if (idx >= 0) last.toolCalls[idx] = msg.toolCall;
+            else last.toolCalls.push(msg.toolCall);
+            $("statusText").textContent = "Tool: " + (msg.toolCall.title || "tool");
+            const entry = msgNodes.get(last.id);
+            if (entry) {
+              patchMessageEntry(entry, last);
+              if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+            } else {
+              renderSnapshot(snap);
+            }
+          }
+        }
         else if ((msg.type === "delta" || msg.type === "thought") && snap && snap.messages.length) {
           const last = snap.messages[snap.messages.length - 1];
           if (last && last.role === "assistant") {

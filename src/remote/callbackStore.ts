@@ -1,0 +1,134 @@
+import { randomBytes } from "node:crypto";
+
+/**
+ * Server-side opaque callback registry for Telegram `InlineKeyboardMarkup` buttons.
+ *
+ * Solves three classic Telegram bot pitfalls:
+ * 1. 64-byte `callback_data` ceiling (every token is a compact 15-byte `cb:<12-char-base64url>`).
+ * 2. Stale index bugs (buttons bind to exact modelId/sessionId/choice text, never raw array indices).
+ * 3. Security & race conditions (enforces TTL expiry, owner-user binding in shared chats,
+ *    and atomic group invalidation so double-taps or sibling buttons on a card never fire twice).
+ */
+
+export type CallbackActionKind =
+  | "model_pool"
+  | "model_page"
+  | "model_select"
+  | "sessions_page"
+  | "session_resume"
+  | "mode_select"
+  | "verbose_select"
+  | "status_action"
+  | "deny_steer"
+  | "choice_select"
+  | "choice_toggle"
+  | "choice_submit"
+  | "choice_other"
+  | "menu_close";
+
+export interface CallbackRecord {
+  token: string;
+  action: CallbackActionKind;
+  payload: Record<string, unknown>;
+  /** User ID that opened the menu/card; if set, only this user may tap it. */
+  ownerUserId?: string;
+  chatId: number;
+  threadId?: number;
+  /** Shared group ID so resolving one button invalidates all sibling buttons on the same card. */
+  groupId?: string;
+  /** When true (default), token is consumed atomically on resolve. */
+  oneShot: boolean;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type CallbackResolveResult =
+  | { ok: true; record: CallbackRecord }
+  | { ok: false; reason: "not_found_or_expired" | "not_owner" };
+
+const DEFAULT_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const MAX_RECORDS = 512;
+
+export class CallbackStore {
+  private records = new Map<string, CallbackRecord>();
+
+  private prune(now: number): void {
+    for (const [token, rec] of this.records) {
+      if (rec.expiresAt <= now) {
+        this.records.delete(token);
+      }
+    }
+  }
+
+  register(
+    input: {
+      action: CallbackActionKind;
+      payload?: Record<string, unknown>;
+      ownerUserId?: string;
+      chatId: number;
+      threadId?: number;
+      groupId?: string;
+      oneShot?: boolean;
+      ttlMs?: number;
+    },
+    now = Date.now(),
+  ): string {
+    this.prune(now);
+    while (this.records.size >= MAX_RECORDS) {
+      const oldest = this.records.keys().next().value;
+      if (oldest === undefined) break;
+      this.records.delete(oldest);
+    }
+    const token = `cb:${randomBytes(9).toString("base64url")}`;
+    const record: CallbackRecord = {
+      token,
+      action: input.action,
+      payload: input.payload ?? {},
+      ownerUserId: input.ownerUserId,
+      chatId: input.chatId,
+      threadId: input.threadId,
+      groupId: input.groupId,
+      oneShot: input.oneShot ?? true,
+      createdAt: now,
+      expiresAt: now + Math.max(5_000, input.ttlMs ?? DEFAULT_TTL_MS),
+    };
+    this.records.set(token, record);
+    return token;
+  }
+
+  invalidateGroup(groupId: string): number {
+    let removed = 0;
+    for (const [token, rec] of this.records) {
+      if (rec.groupId === groupId) {
+        this.records.delete(token);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  resolve(token: string, actorUserId: string, now = Date.now()): CallbackResolveResult {
+    this.prune(now);
+    const rec = this.records.get(token);
+    if (!rec || rec.expiresAt <= now) {
+      if (rec) this.records.delete(token);
+      return { ok: false, reason: "not_found_or_expired" };
+    }
+    if (rec.ownerUserId && rec.ownerUserId !== String(actorUserId)) {
+      return { ok: false, reason: "not_owner" };
+    }
+    if (rec.oneShot) {
+      if (rec.groupId) {
+        this.invalidateGroup(rec.groupId);
+      } else {
+        this.records.delete(token);
+      }
+    }
+    return { ok: true, record: rec };
+  }
+
+  size(now = Date.now()): number {
+    this.prune(now);
+    return this.records.size;
+  }
+}
