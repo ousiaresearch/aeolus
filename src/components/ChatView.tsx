@@ -6,7 +6,7 @@ import {
   type SyntaxStyle,
   type TextareaRenderable,
 } from "@opentui/core";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AcpToolCall } from "../acp/types.js";
 import type { EikonAsset } from "../eikon/types.js";
 import type { AppState, ChatDensity, ChatMessage, CockpitTab } from "../store/appStore.js";
@@ -46,6 +46,21 @@ const AMBIENT_TOOL_CHARMS = [
   "✧ synthesizing",
 ];
 
+export const DEFAULT_CHAT_WINDOW_SIZE = 40;
+export const CHAT_WINDOW_STEP = 25;
+
+export function computeChatMessageWindow(
+  totalMessages: number,
+  visibleCount: number,
+): { startIndex: number; hiddenCount: number } {
+  const clampedVisible = Math.max(1, visibleCount);
+  if (totalMessages <= clampedVisible) {
+    return { startIndex: 0, hiddenCount: 0 };
+  }
+  const startIndex = totalMessages - clampedVisible;
+  return { startIndex, hiddenCount: startIndex };
+}
+
 interface ChatViewProps {
   state: AppState;
   theme: AgyTheme;
@@ -69,6 +84,8 @@ interface ChatViewProps {
   attachedImages?: ClipboardImageAttachment[];
   stashCount?: number;
   scrollRef?: RefObject<ScrollBoxRenderable | null>;
+  /** Initial tail window size for virtualized long transcripts (default: 40). */
+  maxRenderedMessages?: number;
   onDraftChange: (val: string) => void;
   onSubmit: (val: string) => void;
   onPickSlash?: (entry: SlashCommandEntry) => void;
@@ -264,7 +281,7 @@ function StreamingMarkdownView({
   );
 }
 
-function ToolCallRow({
+const ToolCallRow = memo(function ToolCallRow({
   tc,
   isLast,
   theme,
@@ -412,9 +429,9 @@ function ToolCallRow({
       ) : null}
     </box>
   );
-}
+});
 
-function MessageRow({
+const MessageRow = memo(function MessageRow({
   msg,
   index,
   isSubsequentUserTurn,
@@ -616,7 +633,7 @@ function MessageRow({
       ) : null}
     </box>
   );
-}
+});
 
 export function ChatView({
   state,
@@ -641,6 +658,7 @@ export function ChatView({
   attachedImages = [],
   stashCount = 0,
   scrollRef,
+  maxRenderedMessages = DEFAULT_CHAT_WINDOW_SIZE,
   onDraftChange,
   onSubmit,
   onPickSlash,
@@ -653,6 +671,76 @@ export function ChatView({
   onStopLoop,
 }: ChatViewProps) {
   const textareaRef = useRef<TextareaRenderable | null>(null);
+  const localScrollRef = useRef<ScrollBoxRenderable | null>(null);
+  const assignScrollRef = useCallback(
+    (node: ScrollBoxRenderable | null) => {
+      localScrollRef.current = node;
+      if (scrollRef) {
+        (scrollRef as { current: ScrollBoxRenderable | null }).current = node;
+      }
+    },
+    [scrollRef],
+  );
+  const [visibleCount, setVisibleCount] = useState(maxRenderedMessages);
+  const lastSessionIdRef = useRef<string | null>(state.sessionId);
+  const expandingRef = useRef(false);
+
+  // Reset rendered tail window when switching sessions or clearing transcript
+  useEffect(() => {
+    if (lastSessionIdRef.current !== state.sessionId || state.messages.length <= maxRenderedMessages) {
+      lastSessionIdRef.current = state.sessionId;
+      setVisibleCount(maxRenderedMessages);
+    }
+  }, [state.sessionId, state.messages.length, maxRenderedMessages]);
+
+  const { startIndex, hiddenCount } = computeChatMessageWindow(state.messages.length, visibleCount);
+  const visibleMessages = useMemo(
+    () => (startIndex > 0 ? state.messages.slice(startIndex) : state.messages),
+    [state.messages, startIndex],
+  );
+
+  const expandWindow = useCallback(
+    (step: number | "all") => {
+      const box = localScrollRef.current;
+      const prevHeight = box?.scrollHeight ?? 0;
+      const prevTop = box?.scrollTop ?? 0;
+      setVisibleCount((cur) =>
+        step === "all" ? Math.max(cur, state.messages.length) : Math.min(state.messages.length, cur + step),
+      );
+      if (box && typeof box.afterLayout === "function") {
+        box.afterLayout(() => {
+          const delta = Math.max(0, box.scrollHeight - prevHeight);
+          if (delta > 0) {
+            box.scrollTop = prevTop + delta;
+          }
+          expandingRef.current = false;
+        });
+      } else {
+        expandingRef.current = false;
+      }
+    },
+    [state.messages.length],
+  );
+
+  // Auto-load older messages smoothly when scrolling near top of the active tail window
+  useEffect(() => {
+    const box = localScrollRef.current;
+    if (!box || hiddenCount <= 0) return;
+    const bar = box.verticalScrollBar;
+    if (!bar || typeof bar.on !== "function") return;
+    const onScrollChange = () => {
+      if (expandingRef.current) return;
+      if (box.scrollTop <= 3 && hiddenCount > 0) {
+        expandingRef.current = true;
+        expandWindow(CHAT_WINDOW_STEP);
+      }
+    };
+    bar.on("change", onScrollChange);
+    return () => {
+      bar.off("change", onScrollChange);
+    };
+  }, [hiddenCount, expandWindow]);
+
   useLayoutEffect(() => {
     const ta = textareaRef.current;
     if (ta && ta.plainText !== draft) {
@@ -673,8 +761,13 @@ export function ChatView({
             (slashWindow.hasBelow ? 1 : 0))
       : 0;
 
-  const firstUserIdx = state.messages.findIndex((m) => m.role === "user");
-  const lastUserMsg = [...state.messages].reverse().find((m) => m.role === "user");
+  const firstUserIdx = useMemo(() => state.messages.findIndex((m) => m.role === "user"), [state.messages]);
+  const lastUserMsg = useMemo(() => {
+    for (let i = state.messages.length - 1; i >= 0; i--) {
+      if (state.messages[i]?.role === "user") return state.messages[i];
+    }
+    return undefined;
+  }, [state.messages]);
   const descBudget = Math.max(18, paneWidth - 42);
   const queryLower = draft.trim().toLowerCase();
 
@@ -699,12 +792,13 @@ export function ChatView({
       ) : null}
       {/* Main Conversation Stream */}
       <scrollbox
-        ref={scrollRef}
+        ref={assignScrollRef}
         flexGrow={1}
         flexShrink={1}
         minHeight={3}
         stickyScroll
         stickyStart="bottom"
+        viewportCulling
         backgroundColor={p.bg}
         paddingLeft={2}
         paddingRight={2}
@@ -843,20 +937,53 @@ export function ChatView({
           </box>
         ) : (
           <box flexDirection="column" paddingTop={1} paddingBottom={1}>
-            {state.messages.map((msg, i) => (
-              <MessageRow
-                key={msg.id}
-                msg={msg}
-                index={i}
-                isSubsequentUserTurn={msg.role === "user" && firstUserIdx >= 0 && i > firstUserIdx}
-                theme={theme}
-                syntaxStyle={syntaxStyle}
-                showThoughtCloud={state.showThoughtCloud && !state.focusMode}
-                paneWidth={paneWidth}
-                density={state.density}
-                showDetails={state.showDetails}
-              />
-            ))}
+            {hiddenCount > 0 ? (
+              <box
+                flexDirection="row"
+                justifyContent="space-between"
+                backgroundColor={p.bgElevated}
+                border={["left"]}
+                borderStyle="single"
+                borderColor={p.border}
+                paddingLeft={1}
+                paddingRight={1}
+                marginBottom={1}
+                height={1}
+                flexShrink={0}
+              >
+                <box
+                  onMouseDown={() => expandWindow(CHAT_WINDOW_STEP)}
+                >
+                  <text>
+                    <span fg={p.primary}>{`▲ ${hiddenCount} earlier message${hiddenCount === 1 ? "" : "s"} windowed — scroll up or click to load +${Math.min(CHAT_WINDOW_STEP, hiddenCount)}`}</span>
+                  </text>
+                </box>
+                <box
+                  onMouseDown={() => expandWindow("all")}
+                >
+                  <text>
+                    <span fg={p.accent}>{`[Show all ${state.messages.length}]`}</span>
+                  </text>
+                </box>
+              </box>
+            ) : null}
+            {visibleMessages.map((msg, i) => {
+              const absIdx = startIndex + i;
+              return (
+                <MessageRow
+                  key={msg.id}
+                  msg={msg}
+                  index={absIdx}
+                  isSubsequentUserTurn={msg.role === "user" && firstUserIdx >= 0 && absIdx > firstUserIdx}
+                  theme={theme}
+                  syntaxStyle={syntaxStyle}
+                  showThoughtCloud={state.showThoughtCloud && !state.focusMode}
+                  paneWidth={paneWidth}
+                  density={state.density}
+                  showDetails={state.showDetails}
+                />
+              );
+            })}
           </box>
         )}
       </scrollbox>
