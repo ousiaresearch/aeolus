@@ -1,0 +1,56 @@
+{
+  "frames": 40,
+  "states": {
+    "idle": 16,
+    "thinking": 12,
+    "speaking": 12
+  },
+  "dimensions": {
+    "widths": [
+      48
+    ],
+    "heights": [
+      24
+    ],
+    "consistent": true,
+    "expected": [
+      48,
+      24
+    ],
+    "all_match_expected": true
+  },
+  "aggregate": {
+    "unique_glyphs_mean": 128.85,
+    "unique_glyphs_min": 114,
+    "unique_glyphs_max": 165,
+    "fill_ratio_mean": 1.0,
+    "heavy_ratio_mean": 0.0,
+    "light_ratio_mean": 0.0,
+    "braille_ratio_mean": 1.0,
+    "motion_char_diff_mean": 0.3326,
+    "motion_char_diff_max": 0.4462
+  },
+  "sample_frame": {
+    "index": 0,
+    "state": "idle",
+    "width": 48,
+    "height": 24,
+    "nonspace_chars": 1152,
+    "unique_glyphs": 129,
+    "fill_ratio": 1.0,
+    "heavy_ratio": 0.0,
+    "light_ratio": 0.0,
+    "braille_ratio": 1.0,
+    "edge_signature": [
+      "\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800",
+      "\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800",
+      "\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800\u2800"
+    ],
+    "dimensions_ok": true
+  },
+  "verdict": "braille-dominant",
+  "path": "/Users/johannross/Projects/agy-tui/assets/eikons/carbon-6-braille.eikon",
+  "kind": "eikon",
+  "preset": "braille-detail",
+  "source": "Nano Banana pixel-art 2x2 (Gemini 4 Carbon \u00b7 06 C) -> Risomorphism-1911"
+}

@@ -1,0 +1,56 @@
+{
+  "frames": 40,
+  "states": {
+    "idle": 16,
+    "thinking": 12,
+    "speaking": 12
+  },
+  "dimensions": {
+    "widths": [
+      48
+    ],
+    "heights": [
+      24
+    ],
+    "consistent": true,
+    "expected": [
+      48,
+      24
+    ],
+    "all_match_expected": true
+  },
+  "aggregate": {
+    "unique_glyphs_mean": 49.75,
+    "unique_glyphs_min": 43,
+    "unique_glyphs_max": 60,
+    "fill_ratio_mean": 0.291,
+    "heavy_ratio_mean": 0.6307,
+    "light_ratio_mean": 0.0326,
+    "braille_ratio_mean": 0.0,
+    "motion_char_diff_mean": 0.1722,
+    "motion_char_diff_max": 0.2943
+  },
+  "sample_frame": {
+    "index": 0,
+    "state": "idle",
+    "width": 48,
+    "height": 24,
+    "nonspace_chars": 267,
+    "unique_glyphs": 52,
+    "fill_ratio": 0.2318,
+    "heavy_ratio": 0.6142,
+    "light_ratio": 0.015,
+    "braille_ratio": 0.0,
+    "edge_signature": [
+      "            ",
+      "            ",
+      "            "
+    ],
+    "dimensions_ok": true
+  },
+  "verdict": "high-contrast",
+  "path": "/Users/johannross/Projects/agy-tui/assets/eikons/hydrogen-1-d30.eikon",
+  "kind": "eikon",
+  "preset": "d30-dense",
+  "source": "Nano Banana pixel-art 2x2 (Gemini 4 Hydrogen \u00b7 01 H) -> Risomorphism-1911"
+}

@@ -1,0 +1,56 @@
+{
+  "frames": 40,
+  "states": {
+    "idle": 16,
+    "thinking": 12,
+    "speaking": 12
+  },
+  "dimensions": {
+    "widths": [
+      48
+    ],
+    "heights": [
+      24
+    ],
+    "consistent": true,
+    "expected": [
+      48,
+      24
+    ],
+    "all_match_expected": true
+  },
+  "aggregate": {
+    "unique_glyphs_mean": 60.08,
+    "unique_glyphs_min": 55,
+    "unique_glyphs_max": 63,
+    "fill_ratio_mean": 0.3906,
+    "heavy_ratio_mean": 0.2449,
+    "light_ratio_mean": 0.0566,
+    "braille_ratio_mean": 0.0,
+    "motion_char_diff_mean": 0.3402,
+    "motion_char_diff_max": 0.4878
+  },
+  "sample_frame": {
+    "index": 0,
+    "state": "idle",
+    "width": 48,
+    "height": 24,
+    "nonspace_chars": 456,
+    "unique_glyphs": 58,
+    "fill_ratio": 0.3958,
+    "heavy_ratio": 0.1184,
+    "light_ratio": 0.0746,
+    "braille_ratio": 0.0,
+    "edge_signature": [
+      "            ",
+      "            ",
+      "            "
+    ],
+    "dimensions_ok": true
+  },
+  "verdict": "mixed",
+  "path": "/Users/johannross/Projects/agy-tui/assets/eikons/argon-18-d30.eikon",
+  "kind": "eikon",
+  "preset": "d30-dense",
+  "source": "Nano Banana pixel-art 2x2 (Gemini 4 Argon \u00b7 18 Ar) -> Risomorphism-1911"
+}

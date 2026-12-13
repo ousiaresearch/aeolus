@@ -1,0 +1,56 @@
+{
+  "frames": 40,
+  "states": {
+    "idle": 16,
+    "thinking": 12,
+    "speaking": 12
+  },
+  "dimensions": {
+    "widths": [
+      48
+    ],
+    "heights": [
+      24
+    ],
+    "consistent": true,
+    "expected": [
+      48,
+      24
+    ],
+    "all_match_expected": true
+  },
+  "aggregate": {
+    "unique_glyphs_mean": 40.65,
+    "unique_glyphs_min": 30,
+    "unique_glyphs_max": 54,
+    "fill_ratio_mean": 0.2173,
+    "heavy_ratio_mean": 0.6396,
+    "light_ratio_mean": 0.0286,
+    "braille_ratio_mean": 0.0,
+    "motion_char_diff_mean": 0.127,
+    "motion_char_diff_max": 0.1849
+  },
+  "sample_frame": {
+    "index": 0,
+    "state": "idle",
+    "width": 48,
+    "height": 24,
+    "nonspace_chars": 256,
+    "unique_glyphs": 43,
+    "fill_ratio": 0.2222,
+    "heavy_ratio": 0.5078,
+    "light_ratio": 0.0117,
+    "braille_ratio": 0.0,
+    "edge_signature": [
+      "            ",
+      "            ",
+      "            "
+    ],
+    "dimensions_ok": true
+  },
+  "verdict": "high-contrast",
+  "path": "/Users/johannross/Projects/agy-tui/assets/eikons/atelier-d30.eikon",
+  "kind": "eikon",
+  "preset": "d30-dense",
+  "source": "Nano Banana pixel-art 2x2 (Claude Atelier \u00b7 At) -> Risomorphism-1911"
+}

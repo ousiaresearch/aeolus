@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Build & coverage artifacts
+dist/
+coverage/
+*.tsbuildinfo
+
+# Python cache (for hooks / Risomorphism scripts)
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Logs & local env / scratch
+*.log
+.env
+.env.*
+tmp/
+.worktrees/

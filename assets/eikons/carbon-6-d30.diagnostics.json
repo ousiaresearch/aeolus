@@ -1,0 +1,56 @@
+{
+  "frames": 40,
+  "states": {
+    "idle": 16,
+    "thinking": 12,
+    "speaking": 12
+  },
+  "dimensions": {
+    "widths": [
+      48
+    ],
+    "heights": [
+      24
+    ],
+    "consistent": true,
+    "expected": [
+      48,
+      24
+    ],
+    "all_match_expected": true
+  },
+  "aggregate": {
+    "unique_glyphs_mean": 56.45,
+    "unique_glyphs_min": 49,
+    "unique_glyphs_max": 64,
+    "fill_ratio_mean": 0.2655,
+    "heavy_ratio_mean": 0.3813,
+    "light_ratio_mean": 0.0547,
+    "braille_ratio_mean": 0.0,
+    "motion_char_diff_mean": 0.2523,
+    "motion_char_diff_max": 0.3559
+  },
+  "sample_frame": {
+    "index": 0,
+    "state": "idle",
+    "width": 48,
+    "height": 24,
+    "nonspace_chars": 261,
+    "unique_glyphs": 51,
+    "fill_ratio": 0.2266,
+    "heavy_ratio": 0.272,
+    "light_ratio": 0.023,
+    "braille_ratio": 0.0,
+    "edge_signature": [
+      "            ",
+      "            ",
+      "            "
+    ],
+    "dimensions_ok": true
+  },
+  "verdict": "high-contrast",
+  "path": "/Users/johannross/Projects/agy-tui/assets/eikons/carbon-6-d30.eikon",
+  "kind": "eikon",
+  "preset": "d30-dense",
+  "source": "Nano Banana pixel-art 2x2 (Gemini 4 Carbon \u00b7 06 C) -> Risomorphism-1911"
+}

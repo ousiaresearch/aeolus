@@ -1,0 +1,29 @@
+{
+  "name": "agy-tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "First-party Antigravity OpenTUI cockpit and agent harness powered by agy acp",
+  "bin": {
+    "agy-tui": "./bin/agy-tui"
+  },
+  "scripts": {
+    "start": "bun run src/index.tsx",
+    "dev": "bun --watch src/index.tsx",
+    "build:eikons": "python3 scripts/build_elemental_eikons.py",
+    "validate:plugin": "agy plugin validate --strict ./plugins/agy-token-guard",
+    "install:token-guard": "bun run scripts/install_token_guard.ts",
+    "typecheck": "bunx tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@opentui/core": "latest",
+    "@opentui/react": "latest",
+    "react": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}
