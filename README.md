@@ -46,7 +46,8 @@ Aeolus is deeply inspired by and gratefully credits:
 - **Standing `/goal` Contracts & `/loop`:** SHA-256 `--freeze` anti-cheat gates, external PID wait barriers, automatic verification gates, and exponential-backoff `/loop` with `LOOP_COMPLETE` sentinel and `ESTOP` gating.
 - **Unified `bun:sqlite` `FTS5` Session Search + `/insights` + `/save`:** Full-text, secret-redacted search across `agy`, `~/.hermes/`, `~/.claude/`, and `~/.codex/` transcripts + pool/cache/tool analytics + MD/JSON/HTML export.
 - **Knowledge, Skills & Multi-Session Orchestration:** `/refine`, `/skills audit|lint`, `/curator`, `/agents` dock with Stop Fan-Out, `/tab` (`--process-per-session`), `/schedule` cron automations, and SQLite DAG `/kanban`.
-- **Telegram Gateway, Mobile PWA & Background Daemons (`launchd` + `systemd`):** `aeolus daemon install` configures macOS `launchd` (`com.aeolus.remote`) or Linux `systemd --user` (`aeolus-remote.service`), binding `127.0.0.1` behind a persistent Named Cloudflare Tunnel, Tailscale Serve, or Quick Tunnel. See **[docs/VPS_DEPLOY.md](./docs/VPS_DEPLOY.md)** for full Ubuntu/Debian VPS setup.
+- **Drop-In `alias agy=aeolus` CLI Parity & `--profile <name>` Isolation:** Transparently passes through stock `agy` subcommands (`usage`, `mcp`, `login`, `models`, `conversations`, `remote-control`, etc.), print/headless flags (`-p`, `--output-format`, `--json-schema`, `-c`, `-i`), and piped stdin (`git diff | aeolus`). Isolate multi-persona configs, memory, secrets, hooks, and daemons with `--profile <name>` (`~/.gemini/aeolus/profiles/<name>/`).
+- **Telegram Gateway, Mobile PWA & Background Daemons (`launchd` + `systemd`):** Per-chat/forum-topic session routing, `media_group_id` photo album batching, cookie-authenticated incremental-DOM Mobile PWA, automatic copy-truncate daemon log rotation, and `aeolus daemon install` (`launchd` / `systemd --user`) behind a persistent Named Cloudflare Tunnel. See **[docs/VPS_DEPLOY.md](./docs/VPS_DEPLOY.md)** for full Ubuntu/Debian VPS setup.
 
 ---
 
@@ -73,6 +74,11 @@ aeolus
 # Or launch with CLI flags (all mirrored in the Config tab)
 aeolus --process-per-session --sandbox
 aeolus -w feat-branch --model "gemini-4-neon-high" --effort xhigh
+
+# Drop-in `alias agy=aeolus` & multi-profile isolation
+aeolus usage                              # Passes straight through to `agy usage`
+echo "Summarize git log" | aeolus         # Piped stdin auto-routes to `agy -p`
+aeolus --profile work daemon install      # Isolated config, secrets, hooks & systemd/launchd unit
 
 # Headless CLI & 24/7 daemon commands
 aeolus setup --non-interactive

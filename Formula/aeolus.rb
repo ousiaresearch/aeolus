@@ -1,7 +1,7 @@
 class Aeolus < Formula
   desc "Hermes-inspired first-party Antigravity OpenTUI cockpit, guardrail plugin & 24/7 remote hub"
   homepage "https://github.com/ousiaresearch/aeolus"
-  version "0.1.0"
+  version "0.1.0-rc1"
   license "MIT"
 
   on_macos do

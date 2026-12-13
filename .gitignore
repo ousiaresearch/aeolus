@@ -5,6 +5,7 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+*.bun-build
 
 # Python cache (for hooks / Risomorphism scripts)
 __pycache__/
