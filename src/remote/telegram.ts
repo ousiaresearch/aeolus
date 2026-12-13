@@ -48,6 +48,31 @@ import {
   writeRestartMarkers,
   type SelfUpdateResult,
 } from "./telegramCommands.js";
+import {
+  TELEGRAM_MAX_LEN,
+  buildTelegramStreamingPreview,
+  chunkTelegramHtmlAware,
+  chunkTelegramMessage,
+  classifyTelegramError,
+  escapeTelegramHtml,
+  markdownToTelegramHtml,
+  sanitizeStreamingMarkdown,
+  simplifyMarkdownForPlainFallback,
+  sliceUtf16Safe,
+  telegramHtmlVisibleLength,
+} from "./telegramFormat.js";
+
+export {
+  buildTelegramStreamingPreview,
+  chunkTelegramHtmlAware,
+  chunkTelegramMessage,
+  classifyTelegramError,
+  escapeTelegramHtml,
+  markdownToTelegramHtml,
+  sanitizeStreamingMarkdown,
+  simplifyMarkdownForPlainFallback,
+  telegramHtmlVisibleLength,
+};
 
 export interface TelegramUser {
   id: number;
@@ -165,8 +190,8 @@ export interface TelegramGatewayOptions {
   onLog?: (line: string) => void;
 }
 
-const TELEGRAM_MAX_LEN = 4096;
 const MAX_INLINE_FLOOD_WAIT_MS = 60_000;
+const MAX_STREAM_INLINE_FLOOD_WAIT_MS = 5_000;
 const MAX_FLOOD_STRIKES = 3;
 const MAX_QUEUED_PROMPTS = 5;
 const MAX_RECEIPTS = 2048;
@@ -301,553 +326,6 @@ function formatCompactToolArgs(rawInput: unknown): string {
     }
   }
   return "";
-}
-
-export function escapeTelegramHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-}
-
-function escapeHtmlAttr(text: string): string {
-  return escapeTelegramHtml(text).replace(/"/g, "&quot;");
-}
-
-const LATEX_UNICODE_MAP: Array<[RegExp, string]> = [
-  [/\\rightarrow\b|\\to\b/g, "→"],
-  [/\\leftarrow\b/g, "←"],
-  [/\\leftrightarrow\b/g, "↔"],
-  [/\\Rightarrow\b/g, "⇒"],
-  [/\\Leftarrow\b/g, "⇐"],
-  [/\\Leftrightarrow\b/g, "⇔"],
-  [/\\leq\b|\\le\b/g, "≤"],
-  [/\\geq\b|\\ge\b/g, "≥"],
-  [/\\neq\b|\\ne\b/g, "≠"],
-  [/\\approx\b/g, "≈"],
-  [/\\times\b/g, "×"],
-  [/\\pm\b/g, "±"],
-  [/\\infty\b/g, "∞"],
-  [/\\cdot\b/g, "·"],
-];
-
-function normalizeLatexUnicode(text: string): string {
-  if (!text.includes("\\")) return text;
-  let out = text;
-  for (const [re, sym] of LATEX_UNICODE_MAP) {
-    out = out.replace(re, sym);
-  }
-  return out;
-}
-
-function sliceUtf16Safe(text: string, maxLen: number): string {
-  if (text.length <= maxLen) return text;
-  let end = maxLen;
-  const code = text.charCodeAt(end - 1);
-  if (code >= 0xd800 && code <= 0xdbff && end > 1) {
-    end -= 1;
-  }
-  return text.slice(0, end);
-}
-
-/**
- * Matches Markdown links `[label](url)` allowing one level of balanced parentheses in URLs
- * (e.g. Wikipedia links like `https://en.wikipedia.org/wiki/Foo_(bar)`).
- */
-const MD_LINK_RE = /\[([^\]\n]+)\]\(((?:[^()\s\n]+|\([^()\s\n]*\))+)\)/g;
-const BARE_URL_RE = /(^|[\s([{"'—–-])(https?:\/\/[^\s<>)\]"']+)/gi;
-
-/**
- * CommonMark-accurate inline code span scanner:
- * matches an opening run of N backticks ONLY with a closing run of the exact same length N,
- * preventing nested backticks like `` ` ``` ` `` or ```` ``code with `tick` `` ```` from misfiring.
- */
-function extractInlineCodeSpans(raw: string, stash: (html: string) => string): string {
-  if (!raw.includes("`")) return raw;
-  let out = "";
-  let i = 0;
-
-  while (i < raw.length) {
-    if (raw[i] !== "`") {
-      out += raw[i];
-      i += 1;
-      continue;
-    }
-
-    let openEnd = i;
-    while (openEnd < raw.length && raw[openEnd] === "`") openEnd += 1;
-    const tickCount = openEnd - i;
-
-    // Scan forward for an exact-length matching run of `tickCount` backticks
-    let j = openEnd;
-    let found = -1;
-    while (j < raw.length) {
-      if (raw[j] === "`") {
-        let closeEnd = j;
-        while (closeEnd < raw.length && raw[closeEnd] === "`") closeEnd += 1;
-        if (closeEnd - j === tickCount) {
-          found = j;
-          break;
-        }
-        j = closeEnd;
-      } else {
-        j += 1;
-      }
-    }
-
-    if (found < 0) {
-      // Unmatched backtick run: emit literally
-      out += raw.slice(i, openEnd);
-      i = openEnd;
-      continue;
-    }
-
-    let code = raw.slice(openEnd, found);
-    if (code.startsWith(" ") && code.endsWith(" ") && code.trim().length > 0) {
-      code = code.slice(1, -1);
-    } else if (tickCount > 1) {
-      code = code.replace(/^ (?=`)/, "").replace(/(?<=`) $/, "");
-    }
-    out += stash(`<code>${escapeTelegramHtml(code)}</code>`);
-    i = found + tickCount;
-  }
-
-  return out;
-}
-
-function formatInlineTelegramHtml(raw: string): string {
-  const tokens: string[] = [];
-  const stash = (html: string): string => {
-    const idx = tokens.length;
-    tokens.push(html);
-    return `\x00INL_${idx}\x00`;
-  };
-
-  // 1. Protect multi-backtick & single-backtick inline code spans FIRST (exact CommonMark run lengths)
-  let work = extractInlineCodeSpans(raw, stash);
-
-  // 2. Convert Markdown links [label](url) (supports balanced parens in URLs)
-  work = work.replace(MD_LINK_RE, (_, label: string, url: string) => {
-    if (/^(?:https?|tg):\/\//i.test(url)) {
-      const innerLabel = formatInlineEmphasis(escapeTelegramHtml(label));
-      return stash(`<a href="${escapeHtmlAttr(url)}">${innerLabel}</a>`);
-    }
-    if (/^file:\/\//i.test(url)) {
-      const lineAnchor = url.match(/#(L\d+(?:-L?\d+)?)$/i)?.[1];
-      const display = lineAnchor && !label.includes("#") ? `${label}#${lineAnchor}` : label;
-      return stash(`<code>${escapeTelegramHtml(display)}</code>`);
-    }
-    if (/^conversation:\/\//i.test(url)) {
-      return stash(`<code>${escapeTelegramHtml(label)}</code>`);
-    }
-    return `${label} (${url})`;
-  });
-
-  // 3. Stash bare http(s) URLs BEFORE emphasis so `_` / `*` in URLs never become <i>
-  work = work.replace(BARE_URL_RE, (_, lead: string, rawUrl: string) => {
-    let url = rawUrl;
-    let trailing = "";
-    while (/[.,;:!?]$/.test(url)) {
-      trailing = url.slice(-1) + trailing;
-      url = url.slice(0, -1);
-    }
-    return `${lead}${stash(`<a href="${escapeHtmlAttr(url)}">${escapeTelegramHtml(url)}</a>`)}${trailing}`;
-  });
-
-  // 4. Normalize lightweight LaTeX arrows/operators to clean Unicode outside code/URLs
-  work = normalizeLatexUnicode(work);
-
-  // 5. Escape remaining HTML entities, then apply bold / italic / strike / spoiler cleanly
-  work = formatInlineEmphasis(escapeTelegramHtml(work));
-
-  // 6. Restore stashed inline code & links
-  return work.replace(/\x00INL_(\d+)\x00/g, (_, idx: string) => tokens[Number(idx)] ?? "");
-}
-
-function formatInlineEmphasis(escaped: string): string {
-  let out = escaped;
-  // ||spoiler||
-  out = out.replace(/\|\|([^|\n]+?)\|\|/g, "<tg-spoiler>$1</tg-spoiler>");
-  // ***bold italic***
-  out = out.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<b><i>$1</i></b>");
-  // **bold**
-  out = out.replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>");
-  // __bold__ (only on word boundaries so __init__ / dunder names stay intact)
-  out = out.replace(/(^|[\s([{"'—–-])__([^_\n]+?)__(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<b>$2</b>");
-  // ~~strikethrough~~
-  out = out.replace(/~~([^~\n]+?)~~/g, "<s>$1</s>");
-  // *italic* (must not have spaces right inside asterisks so `2 * 3 * 4` isn't touched)
-  out = out.replace(/(^|[\s([{"'—–-])\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<i>$2</i>");
-  // _italic_ (strict word boundaries so snake_case_identifiers stay untouched)
-  out = out.replace(/(^|[\s([{"'—–-])_([^_\s][^_\n]*?[^_\s]|[^_\s])_(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<i>$2</i>");
-  return out;
-}
-
-const TABLE_SEP_RE = /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/;
-
-function splitTableCells(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((c) => c.trim());
-}
-
-/**
- * Mobile-first Markdown table formatter (inspired by Hermes `convert_table_to_bullets`):
- * - Compact 2-column short tables (fits <= 34 chars wide) stay as a crisp `<pre>` key/value table.
- * - Wider or 3+ column tables convert into clean mobile-friendly bold row headings + `• Col: Val` bullets
- *   preserving full inline formatting (code, links, bold) with zero horizontal scrolling on iPhone.
- */
-function formatMarkdownTable(tableLines: string[]): string {
-  const rows: string[][] = [];
-  for (const line of tableLines) {
-    const trimmed = line.trim();
-    if (TABLE_SEP_RE.test(trimmed)) continue;
-    rows.push(splitTableCells(trimmed));
-  }
-  if (rows.length === 0) {
-    return `<pre>${escapeTelegramHtml(tableLines.join("\n"))}</pre>`;
-  }
-
-  const colCount = Math.max(...rows.map((r) => r.length));
-  const plainRows = rows.map((row) =>
-    row.map((c) => c.replace(/\*\*/g, "").replace(/`/g, "").trim()),
-  );
-  const widths = Array.from({ length: colCount }, (_, col) =>
-    Math.max(...plainRows.map((r) => (r[col] ?? "").length), 1),
-  );
-  const totalCompactWidth = widths.reduce((a, b) => a + b, 0) + (colCount - 1) * 3;
-
-  // Compact 2-column table fits comfortably on narrow mobile screens
-  if (colCount <= 2 && totalCompactWidth <= 34) {
-    const rendered = plainRows.map((row, rowIdx) => {
-      const line = Array.from({ length: colCount }, (_, col) => {
-        const cell = row[col] ?? "";
-        return cell.padEnd(widths[col]!);
-      })
-        .join(" │ ")
-        .trimEnd();
-      if (rowIdx === 0 && plainRows.length > 1) {
-        const sep = widths.map((w) => "─".repeat(w)).join("─┼─");
-        return `${line}\n${sep}`;
-      }
-      return line;
-    });
-    return `<pre>${escapeTelegramHtml(rendered.join("\n"))}</pre>`;
-  }
-
-  // Multi-column / wide table -> mobile-first structured cards (bold lead + bullets)
-  const headers = plainRows[0] ?? [];
-  const dataRows = rows.slice(1);
-  if (dataRows.length === 0) {
-    return rows[0]!.map((c) => `<b>${formatInlineTelegramHtml(c)}</b>`).join(" · ");
-  }
-
-  const cards = dataRows.map((row) => {
-    const firstRaw = (row[0] ?? "").trim();
-    const cleanFirst = firstRaw.replace(/^\*\*(.*)\*\*$/, "$1").replace(/^__(.*)__$/, "$1");
-    const lines: string[] = [];
-    if (cleanFirst) {
-      lines.push(`<b>${formatInlineTelegramHtml(cleanFirst)}</b>`);
-    }
-    for (let col = 1; col < colCount; col++) {
-      const val = (row[col] ?? "").trim();
-      if (!val) continue;
-      const hdr = (headers[col] ?? "").trim();
-      lines.push(
-        hdr
-          ? `• ${escapeTelegramHtml(hdr)}: ${formatInlineTelegramHtml(val)}`
-          : `• ${formatInlineTelegramHtml(val)}`,
-      );
-    }
-    return lines.join("\n");
-  });
-
-  return cards.filter(Boolean).join("\n\n");
-}
-
-/**
- * Convert rich Markdown (fenced code blocks with language tags, inline code, **bold**, *italic*,
- * ~~strike~~, ||spoiler||, headings, multi-depth lists, checkboxes, blockquotes, links,
- * local file links, LaTeX arrows/operators, and mobile-first tables)
- * into clean, entity-safe Telegram Bot API HTML.
- * Never throws; if Telegram rejects entities, callers automatically fall back to plain text.
- */
-export function markdownToTelegramHtml(raw: string): string {
-  if (!raw) return "";
-  const normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-
-  const blockTokens: string[] = [];
-  const stashBlock = (html: string): string => {
-    const idx = blockTokens.length;
-    blockTokens.push(html);
-    return `\x00BLK_${idx}\x00`;
-  };
-
-  // 1. Line-by-line fenced code block extraction (supports indented fences, ``` and ~~~, and auto-closes streaming fences)
-  const rawLines = normalized.split("\n");
-  const lines: string[] = [];
-  let inFence: { char: string; len: number; lang: string; buf: string[] } | null = null;
-
-  for (const line of rawLines) {
-    if (!inFence) {
-      const open = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([a-zA-Z0-9_+-]*)[ \t]*$/);
-      if (open) {
-        inFence = {
-          char: open[1]![0]!,
-          len: open[1]!.length,
-          lang: (open[2] ?? "").trim().toLowerCase().replace(/[^a-z0-9_+-]/g, ""),
-          buf: [],
-        };
-        continue;
-      }
-      lines.push(line);
-    } else {
-      const closeRe = new RegExp(`^[ \\t]{0,3}${inFence.char}{${inFence.len},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        const cleanCode = inFence.buf.join("\n");
-        const codeTag = inFence.lang
-          ? `<pre><code class="language-${inFence.lang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
-          : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
-        lines.push(stashBlock(codeTag));
-        inFence = null;
-      } else {
-        inFence.buf.push(line);
-      }
-    }
-  }
-  if (inFence) {
-    const cleanCode = inFence.buf.join("\n");
-    const codeTag = inFence.lang
-      ? `<pre><code class="language-${inFence.lang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
-      : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
-    lines.push(stashBlock(codeTag));
-  }
-
-  // 2. Process lines for blockquotes, tables, headings, checkboxes, nested lists, horizontal rules
-  const outLines: string[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i]!;
-
-    // Block placeholder line
-    if (/^\s*\x00BLK_\d+\x00\s*$/.test(line)) {
-      outLines.push(line.trim());
-      i += 1;
-      continue;
-    }
-
-    // Markdown table block (piped OR outer-pipe-free header + |---| separator + rows)
-    if (
-      line.includes("|") &&
-      i + 1 < lines.length &&
-      TABLE_SEP_RE.test(lines[i + 1]!.trim())
-    ) {
-      const tableLines: string[] = [];
-      while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim().length > 0) {
-        tableLines.push(lines[i]!);
-        i += 1;
-      }
-      outLines.push(stashBlock(formatMarkdownTable(tableLines)));
-      continue;
-    }
-
-    // Consecutive blockquote lines (> ...) -> native Telegram <blockquote>
-    if (/^\s*>\s?/.test(line)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length && /^\s*>\s?/.test(lines[i]!)) {
-        const stripped = lines[i]!.replace(/^\s*>\s?/, "");
-        const alertFormatted = stripped
-          .replace(/^\[!NOTE\]\s*/i, "<b>Note:</b> ")
-          .replace(/^\[!TIP\]\s*/i, "<b>Tip:</b> ")
-          .replace(/^\[!IMPORTANT\]\s*/i, "<b>Important:</b> ")
-          .replace(/^\[!WARNING\]\s*/i, "<b>Warning:</b> ")
-          .replace(/^\[!CAUTION\]\s*/i, "<b>Caution:</b> ");
-        if (alertFormatted !== stripped) {
-          const prefixEnd = alertFormatted.indexOf("</b> ") + 5;
-          quoteLines.push(
-            alertFormatted.slice(0, prefixEnd) +
-              formatInlineTelegramHtml(alertFormatted.slice(prefixEnd)),
-          );
-        } else {
-          quoteLines.push(formatInlineTelegramHtml(stripped));
-        }
-        i += 1;
-      }
-      const joined = quoteLines.join("\n");
-      const expandable = quoteLines.length >= 5 || joined.length >= 280;
-      outLines.push(
-        expandable
-          ? `<blockquote expandable>${joined}</blockquote>`
-          : `<blockquote>${joined}</blockquote>`,
-      );
-      continue;
-    }
-
-    // Horizontal rule
-    if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
-      outLines.push("────────────");
-      i += 1;
-      continue;
-    }
-
-    // Headings (# .. ######) — clean bold typography, no redundant <b><b>, breathing room above
-    const headingMatch = line.match(/^(#{1,6})\s+(.+?)\s*#*$/);
-    if (headingMatch) {
-      const rawHeading = headingMatch[2]!
-        .trim()
-        .replace(/^\*\*(.+)\*\*$/, "$1")
-        .replace(/^__(.+)__$/, "$1");
-      if (outLines.length > 0 && outLines[outLines.length - 1] !== "") {
-        outLines.push("");
-      }
-      const formatted = formatInlineTelegramHtml(rawHeading).replace(/<\/?b>/g, "");
-      outLines.push(`<b>${formatted}</b>`);
-      i += 1;
-      continue;
-    }
-
-    // Task checkboxes (- [x] / - [ ])
-    const checkboxMatch = line.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
-    if (checkboxMatch) {
-      const depth = Math.min(2, Math.floor(checkboxMatch[1]!.length / 2));
-      const indent = "  ".repeat(depth);
-      const checked = checkboxMatch[2]!.toLowerCase() === "x";
-      outLines.push(`${indent}${checked ? "☑" : "☐"} ${formatInlineTelegramHtml(checkboxMatch[3]!)}`);
-      i += 1;
-      continue;
-    }
-
-    // Bullet lists (- item / * item) with multi-depth indentation
-    const bulletMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
-    if (bulletMatch) {
-      const depth = Math.min(2, Math.floor(bulletMatch[1]!.length / 2));
-      const glyph = depth === 0 ? "•" : depth === 1 ? "  ◦" : "    ▪";
-      outLines.push(`${glyph} ${formatInlineTelegramHtml(bulletMatch[2]!)}`);
-      i += 1;
-      continue;
-    }
-
-    // Normal paragraph line
-    outLines.push(formatInlineTelegramHtml(line));
-    i += 1;
-  }
-
-  return outLines
-    .join("\n")
-    .replace(/\x00BLK_(\d+)\x00/g, (_, idx: string) => blockTokens[Number(idx)] ?? "");
-}
-
-/**
- * UTF-16 aware Telegram message chunker (4096 code units max, modeled on Hermes `telegram_chunking.py`).
- * - Tracks line-start code fences (``` / ~~~) cleanly across chunk boundaries (closes & reopens with language tag).
- * - Carries unbalanced `**` / `~~` inline delimiters cleanly across forced splits.
- * - Splits preferentially on paragraph break, newline, then whitespace, and appends `(i/N)` pagination.
- */
-export function chunkTelegramMessage(text: string, maxLen = TELEGRAM_MAX_LEN): string[] {
-  if (!text) return [];
-  if (text.length <= maxLen) return [text];
-
-  const reserve = 24;
-  const budget = Math.max(200, maxLen - reserve);
-  const rawChunks: string[] = [];
-
-  let remaining = text;
-  let openFence: { marker: string; lang: string } | null = null;
-  let openBold = false;
-  let openStrike = false;
-
-  while (remaining.length > 0) {
-    let prefix = "";
-    if (openFence !== null) {
-      prefix = `${openFence.marker}${openFence.lang}\n`;
-    } else {
-      if (openBold) prefix += "**";
-      if (openStrike) prefix += "~~";
-    }
-    const avail = Math.max(100, budget - prefix.length);
-
-    if (remaining.length <= avail) {
-      rawChunks.push(prefix + remaining);
-      break;
-    }
-
-    // Prefer paragraph boundary -> newline -> whitespace -> hard cut
-    let splitAt = remaining.lastIndexOf("\n\n", avail);
-    if (splitAt < Math.floor(avail * 0.45)) {
-      splitAt = remaining.lastIndexOf("\n", avail);
-    }
-    if (splitAt < Math.floor(avail * 0.45)) {
-      splitAt = remaining.lastIndexOf(" ", avail);
-    }
-    if (splitAt < Math.floor(avail * 0.3)) {
-      splitAt = avail;
-    }
-
-    const code = remaining.charCodeAt(splitAt - 1);
-    if (code >= 0xd800 && code <= 0xdbff && splitAt > 1) {
-      splitAt -= 1;
-    }
-
-    let piece = remaining.slice(0, splitAt);
-    remaining = remaining.slice(splitAt).replace(/^\n+/, "");
-
-    // Track line-start fences only (prevents inline backticks from corrupting fence state)
-    let fenceState: { marker: string; lang: string } | null = openFence;
-    for (const line of piece.split("\n")) {
-      if (fenceState === null) {
-        const m = line.match(/^[ \t]{0,3}(`{3,}|~{3,})([a-zA-Z0-9_+-]*)[ \t]*$/);
-        if (m) fenceState = { marker: m[1]!, lang: m[2] ?? "" };
-      } else {
-        const closeRe = new RegExp(`^[ \\t]{0,3}${fenceState.marker[0]}{${fenceState.marker.length},}[ \\t]*$`);
-        if (closeRe.test(line)) fenceState = null;
-      }
-    }
-
-    if (fenceState !== null) {
-      piece = `${piece}\n${fenceState.marker}`;
-      openBold = false;
-      openStrike = false;
-    } else {
-      // Carry unbalanced ** or ~~ outside inline code across chunk splits
-      const stripped = piece.replace(/`[^`\n]+`/g, "");
-      const boldCount: number = (stripped.match(/\*\*/g) ?? []).length + (openBold ? 1 : 0);
-      const strikeCount: number = (stripped.match(/~~/g) ?? []).length + (openStrike ? 1 : 0);
-      openBold = boldCount % 2 === 1;
-      openStrike = strikeCount % 2 === 1;
-      if (openStrike) piece += "~~";
-      if (openBold) piece += "**";
-    }
-
-    openFence = fenceState;
-    rawChunks.push(prefix + piece);
-  }
-
-  if (rawChunks.length <= 1) return rawChunks;
-  return rawChunks.map((c, idx) => `${c}\n(${idx + 1}/${rawChunks.length})`);
-}
-
-/**
- * Formatted-length-aware chunking: ensures EVERY chunk's `markdownToTelegramHtml(chunk)` fits
- * under Telegram's 4096-char HTML limit so entity-heavy content never degrades to raw markdown.
- */
-export function chunkTelegramHtmlAware(text: string, maxHtmlLen = TELEGRAM_MAX_LEN): string[] {
-  if (!text) return [];
-  if (markdownToTelegramHtml(text).length <= maxHtmlLen) return [text];
-
-  let rawBudget = Math.min(3400, maxHtmlLen - 400);
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const chunks = chunkTelegramMessage(text, rawBudget);
-    const maxObserved = Math.max(...chunks.map((c) => markdownToTelegramHtml(c).length));
-    if (maxObserved <= maxHtmlLen) return chunks;
-    // Scale budget down proportionally to actual HTML expansion ratio
-    const ratio = (maxHtmlLen - 64) / Math.max(maxHtmlLen, maxObserved);
-    rawBudget = Math.max(400, Math.floor(rawBudget * ratio * 0.92));
-  }
-  return chunkTelegramMessage(text, rawBudget);
 }
 
 /**
@@ -1109,6 +587,7 @@ export class TelegramGateway {
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
+  private lastOverflowPreview: string | null = null;
   private streamTools: Array<{ title: string; count: number; status: string; args?: string; snippet?: string }> = [];
   private streamHasProse = false;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1440,12 +919,16 @@ export class TelegramGateway {
       enableLinkPreview?: boolean;
       isStreamBubble?: boolean;
       disableNotification?: boolean;
+      maxHtmlLen?: number;
+      _splitDepth?: number;
     },
   ): Promise<number | null> {
     const clean = this.scrub(rawText);
+    const maxLen = extra?.maxHtmlLen ?? TELEGRAM_MAX_LEN;
+    const splitDepth = extra?._splitDepth ?? 0;
     const chunks = extra?.disableHtml
-      ? chunkTelegramMessage(clean, TELEGRAM_MAX_LEN)
-      : chunkTelegramHtmlAware(clean, TELEGRAM_MAX_LEN);
+      ? chunkTelegramMessage(clean, maxLen)
+      : chunkTelegramHtmlAware(clean, maxLen);
     let lastMsgId: number | null = null;
     const threadParam = extra?.threadId !== undefined ? { message_thread_id: extra.threadId } : {};
 
@@ -1453,14 +936,33 @@ export class TelegramGateway {
       const chunk = chunks[i]!;
       const isLast = i === chunks.length - 1;
       const markup = isLast ? extra?.reply_markup : undefined;
-      const replyId = i === 0 ? extra?.replyToMessageId : lastMsgId ?? undefined;
+      const replyId: number | undefined = i === 0 ? extra?.replyToMessageId : lastMsgId ?? undefined;
 
       const htmlText = extra?.disableHtml ? chunk : markdownToTelegramHtml(chunk);
-      const useHtml = !extra?.disableHtml && htmlText.length <= TELEGRAM_MAX_LEN;
+      const htmlFits =
+        !extra?.disableHtml &&
+        htmlText.length <= TELEGRAM_MAX_LEN &&
+        telegramHtmlVisibleLength(htmlText) <= TELEGRAM_MAX_LEN;
+
+      // If a single chunk still overflows HTML limits, split smaller rather than truncating!
+      if (!extra?.disableHtml && !htmlFits && splitDepth < 2 && chunk.length > 320) {
+        const subLast = await this.sendTextSafe(chatId, chunk, {
+          ...extra,
+          replyToMessageId: replyId,
+          reply_markup: markup,
+          maxHtmlLen: Math.max(800, Math.floor(maxLen * 0.65)),
+          _splitDepth: splitDepth + 1,
+        });
+        if (subLast !== null) lastMsgId = subLast;
+        continue;
+      }
+
+      const useHtml = htmlFits;
+      const plainFallbackFull = simplifyMarkdownForPlainFallback(chunk);
       const body: Record<string, unknown> = {
         chat_id: chatId,
         ...threadParam,
-        text: useHtml ? htmlText : sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
+        text: useHtml ? htmlText : sliceUtf16Safe(plainFallbackFull, TELEGRAM_MAX_LEN),
         ...(useHtml ? { parse_mode: "HTML" } : {}),
         ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
         ...(extra?.disableNotification ? { disable_notification: true } : {}),
@@ -1470,29 +972,65 @@ export class TelegramGateway {
 
       let res = await this.api<{ message_id: number }>("sendMessage", body);
 
-      if (
-        !res.ok &&
-        useHtml &&
-        (res.error_code === 400 || res.description?.toLowerCase().includes("parse entities"))
-      ) {
-        res = await this.api<{ message_id: number }>("sendMessage", {
-          chat_id: chatId,
-          ...threadParam,
-          text: sliceUtf16Safe(chunk, TELEGRAM_MAX_LEN),
-          ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
-          ...(extra?.disableNotification ? { disable_notification: true } : {}),
-          ...(replyId ? { reply_parameters: { message_id: replyId } } : {}),
-          ...(markup ? { reply_markup: markup } : {}),
-        });
-      }
+      if (!res.ok) {
+        const errKind = classifyTelegramError(res);
 
-      if (!res.ok && res.error_code === 429) {
-        const waitMs = Math.min(
-          MAX_INLINE_FLOOD_WAIT_MS,
-          ((res.parameters?.retry_after ?? 2) + 0.5) * 1000,
-        );
-        await new Promise((r) => setTimeout(r, waitMs));
-        res = await this.api<{ message_id: number }>("sendMessage", body);
+        // Reactive MESSAGE_TOO_LONG -> re-split smaller and deliver ALL parts without truncation
+        if (errKind === "too_long" && splitDepth < 2 && chunk.length > 320) {
+          const subLast = await this.sendTextSafe(chatId, chunk, {
+            ...extra,
+            replyToMessageId: replyId,
+            reply_markup: markup,
+            maxHtmlLen: Math.max(800, Math.floor(maxLen * 0.65)),
+            _splitDepth: splitDepth + 1,
+          });
+          if (subLast !== null) lastMsgId = subLast;
+          continue;
+        }
+
+        // Strict entity parse refusal -> fall back to clean chunked plain text (NEVER truncate!)
+        if (useHtml && errKind === "parse_error") {
+          const plainParts = chunkTelegramMessage(plainFallbackFull, TELEGRAM_MAX_LEN);
+          let plainPrevId: number | undefined = replyId;
+          let allPlainOk = true;
+          for (let p = 0; p < plainParts.length; p++) {
+            const pIsLast = p === plainParts.length - 1;
+            const plainRes: TelegramApiResponse<{ message_id: number }> = await this.api<{ message_id: number }>("sendMessage", {
+              chat_id: chatId,
+              ...threadParam,
+              text: sliceUtf16Safe(plainParts[p]!, TELEGRAM_MAX_LEN),
+              ...(!extra?.enableLinkPreview ? { link_preview_options: { is_disabled: true } } : {}),
+              ...(extra?.disableNotification ? { disable_notification: true } : {}),
+              ...(plainPrevId ? { reply_parameters: { message_id: plainPrevId } } : {}),
+              ...(pIsLast && markup ? { reply_markup: markup } : {}),
+            });
+            if (plainRes.ok && plainRes.result?.message_id) {
+              plainPrevId = plainRes.result.message_id;
+              lastMsgId = plainRes.result.message_id;
+              const sentRouteKey = makeTelegramRoute(chatId, extra?.threadId).key;
+              if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey && this.streamMessageId !== null) {
+                this.streamBuried = true;
+              }
+            } else {
+              allPlainOk = false;
+              res = plainRes;
+              break;
+            }
+          }
+          if (allPlainOk) {
+            continue;
+          }
+        }
+
+        if (errKind === "flood") {
+          const floodCap = extra?.isStreamBubble ? MAX_STREAM_INLINE_FLOOD_WAIT_MS : MAX_INLINE_FLOOD_WAIT_MS;
+          const waitMs = Math.min(
+            floodCap,
+            ((res.parameters?.retry_after ?? 2) + 0.5) * 1000,
+          );
+          await new Promise((r) => setTimeout(r, waitMs));
+          res = await this.api<{ message_id: number }>("sendMessage", body);
+        }
       }
 
       if (res.ok && res.result?.message_id) {
@@ -1536,50 +1074,88 @@ export class TelegramGateway {
     }
   }
 
-  private async editMessageSafe(
+  private async editMessageDetailed(
     chatId: number,
     messageId: number,
     rawText: string,
     replyMarkup?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const clean = sliceUtf16Safe(this.scrub(rawText), 3600);
-    const html = markdownToTelegramHtml(clean);
-    const useHtml = html.length <= TELEGRAM_MAX_LEN;
+    opts?: { preRenderedHtml?: string; allowTruncatePreview?: boolean },
+  ): Promise<{ ok: boolean; tooLong?: boolean; flood?: boolean; uncertain?: boolean }> {
+    const scrubbed = this.scrub(rawText);
+    const html = opts?.preRenderedHtml ?? markdownToTelegramHtml(scrubbed);
+    const htmlFits =
+      html.length <= TELEGRAM_MAX_LEN && telegramHtmlVisibleLength(html) <= TELEGRAM_MAX_LEN;
+
+    // Final edits MUST NEVER silently truncate raw markdown before HTML conversion.
+    // If rendered HTML exceeds Telegram's 4096 ceiling, signal `tooLong` so the caller splits cleanly!
+    if (!htmlFits && !opts?.allowTruncatePreview) {
+      return { ok: false, tooLong: true };
+    }
+
+    const previewFallback = opts?.allowTruncatePreview
+      ? buildTelegramStreamingPreview(scrubbed, 3850, "")
+      : null;
+    const sendHtml = htmlFits ? html : previewFallback!.html;
+    const useHtml = sendHtml.length <= TELEGRAM_MAX_LEN && telegramHtmlVisibleLength(sendHtml) <= TELEGRAM_MAX_LEN;
+    const plainCandidate = simplifyMarkdownForPlainFallback(
+      htmlFits ? scrubbed : previewFallback!.markdown,
+    );
+
     const res = await this.api("editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text: useHtml ? html : sliceUtf16Safe(clean, TELEGRAM_MAX_LEN),
+      text: useHtml ? sendHtml : sliceUtf16Safe(plainCandidate, TELEGRAM_MAX_LEN),
       link_preview_options: { is_disabled: true },
       ...(useHtml ? { parse_mode: "HTML" } : {}),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
 
-    if (res.ok) return true;
-    const desc = (res.description ?? "").toLowerCase();
-    if (desc.includes("message is not modified")) return true;
-    if (useHtml && (res.error_code === 400 || desc.includes("parse entities"))) {
+    if (res.ok) return { ok: true };
+    const errKind = classifyTelegramError(res);
+    if (errKind === "not_modified") return { ok: true };
+    if (errKind === "too_long") return { ok: false, tooLong: true };
+
+    if (useHtml && errKind === "parse_error") {
+      // Only fall back to plain edit if the ENTIRE plain text fits without truncation (unless preview)
+      if (!opts?.allowTruncatePreview && plainCandidate.length > TELEGRAM_MAX_LEN) {
+        return { ok: false, tooLong: true };
+      }
       const plain = await this.api("editMessageText", {
         chat_id: chatId,
         message_id: messageId,
-        text: sliceUtf16Safe(clean, TELEGRAM_MAX_LEN),
+        text: sliceUtf16Safe(plainCandidate, TELEGRAM_MAX_LEN),
         link_preview_options: { is_disabled: true },
         ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
       });
-      if (plain.ok) return true;
-      const plainDesc = (plain.description ?? "").toLowerCase();
-      if (plainDesc.includes("message is not modified")) return true;
+      if (plain.ok) return { ok: true };
+      const plainKind = classifyTelegramError(plain);
+      if (plainKind === "not_modified") return { ok: true };
+      if (plainKind === "too_long") return { ok: false, tooLong: true };
       this.log(
         `[telegram] editMessageText fallback failed (${plain.error_code ?? "?"}): ${plain.description ?? "unknown error"}`,
       );
-      return false;
+      return { ok: false, uncertain: plainKind === "uncertain" };
     }
-    if (res.error_code === 429) {
+
+    if (errKind === "flood") {
       this.streamFloodStrikes++;
+      return { ok: false, flood: true };
     }
     this.log(
       `[telegram] editMessageText failed (${res.error_code ?? "?"}): ${res.description ?? "unknown error"}`,
     );
-    return false;
+    return { ok: false, uncertain: errKind === "uncertain" };
+  }
+
+  private async editMessageSafe(
+    chatId: number,
+    messageId: number,
+    rawText: string,
+    replyMarkup?: Record<string, unknown>,
+    opts?: { preRenderedHtml?: string; allowTruncatePreview?: boolean },
+  ): Promise<boolean> {
+    const res = await this.editMessageDetailed(chatId, messageId, rawText, replyMarkup, opts);
+    return res.ok;
   }
 
   private cancelActiveLoop(): boolean {
@@ -3617,6 +3193,7 @@ export class TelegramGateway {
     this.streamLastSentAt = 0;
     this.streamLastSentLen = 0;
     this.streamFloodStrikes = 0;
+    this.lastOverflowPreview = null;
     this.streamTools = [];
     this.streamHasProse = false;
     this.usedNativeDraft = false;
@@ -3696,7 +3273,9 @@ export class TelegramGateway {
           disableNotification: silentProgress,
         });
       } else if (!this.streamBuried) {
-        await this.editMessageSafe(chatId, this.streamMessageId, preview);
+        await this.editMessageSafe(chatId, this.streamMessageId, preview, undefined, {
+          allowTruncatePreview: true,
+        });
       }
       return;
     }
@@ -3705,6 +3284,7 @@ export class TelegramGateway {
       if (this.opts.streamingTransport === "off" || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) {
         return;
       }
+      const firstProseChunk = !this.streamHasProse;
       this.streamHasProse = true;
       const now = Date.now();
       const deltaChars = event.fullText.length - this.streamLastSentLen;
@@ -3714,35 +3294,72 @@ export class TelegramGateway {
       ) {
         return;
       }
+
+      // Build sanitized, HTML-budgeted single-bubble streaming preview (Hermes-style)
+      const preview = buildTelegramStreamingPreview(this.scrub(event.fullText), 3850, " ▍");
+      if (!preview.markdown) return;
+
+      // Deduplicate identical overflow previews (Hermes `_last_overflow_preview`) so we don't spam
+      // Telegram edit/draft calls once the live stream passes the single-bubble preview ceiling.
+      if (preview.overflowed && this.lastOverflowPreview === preview.html) {
+        this.streamLastSentLen = event.fullText.length;
+        return;
+      }
       this.streamLastSentAt = now;
       this.streamLastSentLen = event.fullText.length;
+      if (preview.overflowed) {
+        this.lastOverflowPreview = preview.html;
+      }
 
-      // Strip any partial `<aeolus-choices>` block during live preview so raw XML never flickers
-      const previewSource = event.fullText.replace(/<aeolus-choices[\s\S]*$/i, "").trim();
-      if (!previewSource) return;
-
-      const preview =
-        previewSource.length > 3200
-          ? `${sliceUtf16Safe(previewSource, 3200)}… ▍`
-          : `${previewSource} ▍`;
-
-      // Bot API 9.5 native `sendMessageDraft` in private DMs when transport is "auto" or "draft"
-      const wantDraft =
+      // Bot API 9.5 native `sendMessageDraft` in private DMs when transport is "auto" or "draft".
+      // If `streamMessageId` only held a transient tool-progress bubble and cleanupProgress is on,
+      // retire it cleanly on the first prose chunk so native draft streaming takes over seamlessly.
+      const draftCapable =
         (this.opts.streamingTransport === "auto" || this.opts.streamingTransport === "draft") &&
         route.isPrivate &&
-        !this.draftDowngradedThisTurn &&
-        this.streamMessageId === null;
+        !this.draftDowngradedThisTurn;
+
+      if (draftCapable && firstProseChunk && this.streamMessageId !== null && this.opts.cleanupProgress) {
+        const progId = this.streamMessageId;
+        this.streamMessageId = null;
+        this.streamBuried = false;
+        await this.deleteMessageSafe(chatId, progId);
+      }
+
+      const wantDraft = draftCapable && this.streamMessageId === null;
 
       if (wantDraft) {
         if (!this.consumeEphemeralBudget(chatId, now)) return;
-        const draftRes = await this.api("sendMessageDraft", {
+        const useDraftHtml =
+          preview.html.length <= TELEGRAM_MAX_LEN &&
+          telegramHtmlVisibleLength(preview.html) <= TELEGRAM_MAX_LEN;
+        let draftRes = await this.api("sendMessageDraft", {
           chat_id: chatId,
           ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
           draft_id: this.activeDraftId,
-          text: sliceUtf16Safe(this.scrub(preview), TELEGRAM_MAX_LEN),
+          text: useDraftHtml
+            ? preview.html
+            : sliceUtf16Safe(simplifyMarkdownForPlainFallback(preview.markdown), TELEGRAM_MAX_LEN),
+          ...(useDraftHtml ? { parse_mode: "HTML" } : {}),
         });
+
+        // Entity parse error on live draft: fall back to plain draft WITHOUT poisoning draft transport
+        if (!draftRes.ok && useDraftHtml && classifyTelegramError(draftRes) === "parse_error") {
+          draftRes = await this.api("sendMessageDraft", {
+            chat_id: chatId,
+            ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+            draft_id: this.activeDraftId,
+            text: sliceUtf16Safe(simplifyMarkdownForPlainFallback(preview.markdown), TELEGRAM_MAX_LEN),
+          });
+        }
+
         if (draftRes.ok) {
           this.usedNativeDraft = true;
+          return;
+        }
+        const draftErr = classifyTelegramError(draftRes);
+        if (draftErr === "flood") {
+          this.streamFloodStrikes++;
           return;
         }
         // Gracefully downgrade this turn to legacy `editMessageText` (e.g. older Bot API or rejection)
@@ -3757,13 +3374,16 @@ export class TelegramGateway {
       }
 
       if (this.streamMessageId === null) {
-        this.streamMessageId = await this.sendTextSafe(chatId, preview, {
+        this.streamMessageId = await this.sendTextSafe(chatId, preview.markdown, {
           ...threadOpt,
           isStreamBubble: true,
           disableNotification: silentProgress,
         });
       } else {
-        await this.editMessageSafe(chatId, this.streamMessageId, preview);
+        await this.editMessageSafe(chatId, this.streamMessageId, preview.markdown, undefined, {
+          preRenderedHtml: preview.html,
+          allowTruncatePreview: true,
+        });
       }
       return;
     }
@@ -3857,33 +3477,56 @@ export class TelegramGateway {
       }
 
       let finalMsgId: number | null = null;
-      if (this.streamMessageId !== null && chunks.length === 1) {
-        const edited = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!, choiceMarkup);
-        if (edited) {
-          finalMsgId = this.streamMessageId;
-        } else {
-          finalMsgId = await this.sendTextSafe(chatId, chunks[0]!, {
-            ...threadOpt,
-            isStreamBubble: true,
-            reply_markup: choiceMarkup,
-          });
+      if (this.streamMessageId !== null) {
+        let deliveryChunks = chunks;
+        let firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
+        let editRes = await this.editMessageDetailed(
+          chatId,
+          this.streamMessageId,
+          deliveryChunks[0]!,
+          firstMarkup,
+        );
+
+        // Reactive `MESSAGE_TOO_LONG` overflow recovery (Hermes `telegram_overflow_edit.py`):
+        // re-chunk with tighter HTML budget and retry editing chunk 0 + chaining continuations.
+        if (editRes.tooLong) {
+          deliveryChunks = chunkTelegramHtmlAware(scrubbed, 3200);
+          firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
+          editRes = await this.editMessageDetailed(
+            chatId,
+            this.streamMessageId,
+            deliveryChunks[0]!,
+            firstMarkup,
+          );
         }
-      } else if (this.streamMessageId !== null && chunks.length > 1) {
-        const editedFirst = await this.editMessageSafe(chatId, this.streamMessageId, chunks[0]!);
-        let prevId: number | undefined = editedFirst ? this.streamMessageId : undefined;
-        const startIdx = editedFirst ? 1 : 0;
-        for (let idx = startIdx; idx < chunks.length; idx++) {
-          const isLast = idx === chunks.length - 1;
-          const sentId = await this.sendTextSafe(chatId, chunks[idx]!, {
-            ...threadOpt,
-            replyToMessageId: prevId,
-            isStreamBubble: true,
-            ...(isLast && choiceMarkup ? { reply_markup: choiceMarkup } : {}),
-          });
-          if (sentId) {
-            prevId = sentId;
-            finalMsgId = sentId;
+
+        if (editRes.ok) {
+          finalMsgId = this.streamMessageId;
+          let prevId: number | undefined = this.streamMessageId;
+          for (let idx = 1; idx < deliveryChunks.length; idx++) {
+            const isLast = idx === deliveryChunks.length - 1;
+            const sentId = await this.sendTextSafe(chatId, deliveryChunks[idx]!, {
+              ...threadOpt,
+              replyToMessageId: prevId,
+              isStreamBubble: true,
+              ...(isLast && choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+            });
+            if (sentId) {
+              prevId = sentId;
+              finalMsgId = sentId;
+            }
           }
+        } else if (!editRes.uncertain) {
+          // Edit failed with proven non-delivery: retire stale preview bubble so no half-streamed
+          // message stays stranded above the clean final reply.
+          const stalePreviewId = this.streamMessageId;
+          this.streamMessageId = null;
+          await this.deleteMessageSafe(chatId, stalePreviewId);
+          finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
+            ...threadOpt,
+            isStreamBubble: true,
+            ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+          });
         }
       } else {
         finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
