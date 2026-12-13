@@ -315,7 +315,35 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
     const html = markdownToTelegramHtml("Hello **world** `<script>`\n```js\n1 < 2 && 3 > 1\n```");
     expect(html).toContain("<b>world</b>");
     expect(html).toContain("<code>&lt;script&gt;</code>");
-    expect(html).toContain("<pre><code>1 &lt; 2 &amp;&amp; 3 &gt; 1");
+    expect(html).toContain('<pre><code class="language-js">1 &lt; 2 &amp;&amp; 3 &gt; 1</code></pre>');
+
+    const rich = markdownToTelegramHtml(
+      [
+        "# Release Summary",
+        "## Changes",
+        "- [x] Added *italic* and _underscore_ with `snake_case_id` and **bold** and ~~old~~",
+        "- [ ] Keep `**stars_inside_code**` literal and snake_case_var untouched",
+        "  - Nested bullet with [Docs](https://example.com) and [App.tsx](file:///src/App.tsx#L10)",
+        "",
+        "> [!TIP] Tap buttons directly in Telegram.",
+        "",
+        "| Pool | Left |",
+        "| :--- | :--- |",
+        "| Gemini | 92% |",
+        "",
+        "```ts",
+        "const unclosed_streaming = true;",
+      ].join("\n"),
+    );
+    expect(rich).toContain("🔷 <b>Release Summary</b>");
+    expect(rich).toContain("▸ <b>Changes</b>");
+    expect(rich).toContain("✅ Added <i>italic</i> and <i>underscore</i>");
+    expect(rich).toContain("<s>old</s>");
+    expect(rich).toContain("⬜ Keep <code>**stars_inside_code**</code> literal and snake_case_var untouched");
+    expect(rich).toContain('◦ Nested bullet with <a href="https://example.com">Docs</a> and 📄 <code>App.tsx#L10</code>');
+    expect(rich).toContain("<blockquote>💡 <b>Tip:</b> Tap buttons directly in Telegram.</blockquote>");
+    expect(rich).toContain("<pre>Pool   │ Left");
+    expect(rich).toContain('<pre><code class="language-ts">const unclosed_streaming = true;</code></pre>');
   });
 
   test("TelegramGateway enforces fail-closed authz, inline approvals, anti-truncation & HTML fallback", async () => {

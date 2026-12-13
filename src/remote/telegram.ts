@@ -115,26 +115,260 @@ export function escapeTelegramHtml(text: string): string {
     .replace(/>/g, "&gt;");
 }
 
+function escapeHtmlAttr(text: string): string {
+  return escapeTelegramHtml(text).replace(/"/g, "&quot;");
+}
+
+const LEADING_EMOJI_RE = /^[\p{Extended_Pictographic}\u2600-\u27BF▸▹◆◇✦★☆•●○]/u;
+
+function formatInlineTelegramHtml(raw: string): string {
+  const tokens: string[] = [];
+  const stash = (html: string): string => {
+    const idx = tokens.length;
+    tokens.push(html);
+    return `\x00INL_${idx}\x00`;
+  };
+
+  // 1. Protect inline `code` spans FIRST so markdown chars inside code never create invalid nested tags
+  let work = raw.replace(/`([^`\n]+)`/g, (_, code: string) =>
+    stash(`<code>${escapeTelegramHtml(code)}</code>`),
+  );
+
+  // 2. Convert Markdown links [label](url)
+  //    - https:// / http:// / tg:// -> clickable <a href="...">label</a>
+  //    - file://... -> clean 📄 <code>label</code> (Telegram rejects non-web file:// links)
+  work = work.replace(/\[([^\]\n]+)\]\(([^)\s\n]+)\)/g, (_, label: string, url: string) => {
+    if (/^(?:https?|tg):\/\//i.test(url)) {
+      const innerLabel = formatInlineEmphasis(escapeTelegramHtml(label));
+      return stash(`<a href="${escapeHtmlAttr(url)}">${innerLabel}</a>`);
+    }
+    if (/^file:\/\//i.test(url)) {
+      const lineAnchor = url.match(/#(L\d+(?:-L?\d+)?)$/i)?.[1];
+      const display = lineAnchor && !label.includes("#") ? `${label}#${lineAnchor}` : label;
+      return stash(`📄 <code>${escapeTelegramHtml(display)}</code>`);
+    }
+    return `${label} (${url})`;
+  });
+
+  // 3. Escape remaining HTML entities, then apply bold / italic / strikethrough cleanly
+  work = formatInlineEmphasis(escapeTelegramHtml(work));
+
+  // 4. Restore stashed inline code & links
+  return work.replace(/\x00INL_(\d+)\x00/g, (_, idx: string) => tokens[Number(idx)] ?? "");
+}
+
+function formatInlineEmphasis(escaped: string): string {
+  let out = escaped;
+  // ***bold italic***
+  out = out.replace(/\*\*\*([^*\n]+?)\*\*\*/g, "<b><i>$1</i></b>");
+  // **bold**
+  out = out.replace(/\*\*([^*\n]+?)\*\*/g, "<b>$1</b>");
+  // __bold__ (only on word boundaries so __init__ / dunder names stay intact)
+  out = out.replace(/(^|[\s([{"'—–-])__([^_\n]+?)__(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<b>$2</b>");
+  // ~~strikethrough~~
+  out = out.replace(/~~([^~\n]+?)~~/g, "<s>$1</s>");
+  // *italic* (must not have spaces right inside asterisks so `2 * 3 * 4` isn't touched)
+  out = out.replace(/(^|[\s([{"'—–-])\*([^*\s][^*\n]*?[^*\s]|[^*\s])\*(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<i>$2</i>");
+  // _italic_ (strict word boundaries so snake_case_identifiers stay untouched)
+  out = out.replace(/(^|[\s([{"'—–-])_([^_\s][^_\n]*?[^_\s]|[^_\s])_(?=$|[\s.,;:!?)\]}"'—–-])/g, "$1<i>$2</i>");
+  return out;
+}
+
+function formatMarkdownTableToPre(tableLines: string[]): string {
+  const parseCells = (line: string): string[] =>
+    line
+      .trim()
+      .replace(/^\|/, "")
+      .replace(/\|$/, "")
+      .split("|")
+      .map((c) => c.trim().replace(/\*\*/g, "").replace(/`/g, ""));
+
+  const rows: string[][] = [];
+  for (let i = 0; i < tableLines.length; i++) {
+    const trimmed = tableLines[i].trim();
+    // Skip separator row like | :--- | :---: | ---: |
+    if (/^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(trimmed)) continue;
+    rows.push(parseCells(trimmed));
+  }
+  if (rows.length === 0) {
+    return `<pre>${escapeTelegramHtml(tableLines.join("\n"))}</pre>`;
+  }
+
+  const colCount = Math.max(...rows.map((r) => r.length));
+  const widths = Array.from({ length: colCount }, (_, col) =>
+    Math.min(
+      28,
+      Math.max(...rows.map((r) => (r[col] ?? "").length), 1),
+    ),
+  );
+
+  const rendered = rows.map((row, rowIdx) => {
+    const line = Array.from({ length: colCount }, (_, col) => {
+      const cell = row[col] ?? "";
+      const clipped = cell.length > widths[col] ? `${cell.slice(0, widths[col] - 1)}…` : cell;
+      return clipped.padEnd(widths[col]);
+    })
+      .join(" │ ")
+      .trimEnd();
+    if (rowIdx === 0 && rows.length > 1) {
+      const sep = widths.map((w) => "─".repeat(w)).join("─┼─");
+      return `${line}\n${sep}`;
+    }
+    return line;
+  });
+
+  return `<pre>${escapeTelegramHtml(rendered.join("\n"))}</pre>`;
+}
+
 /**
- * Convert lightweight markdown (fenced code blocks, inline code, **bold**) into safe Telegram HTML.
+ * Convert rich Markdown (fenced code blocks with language tags, inline code, **bold**, *italic*,
+ * ~~strike~~, headings, bullet/checkbox lists, blockquotes, links, local file links, tables)
+ * into clean, entity-safe Telegram Bot API HTML.
  * Never throws; if Telegram rejects entities, callers automatically fall back to plain text.
  */
 export function markdownToTelegramHtml(raw: string): string {
-  const parts = raw.split(/(```[\s\S]*?```)/g);
-  return parts
-    .map((part) => {
-      if (part.startsWith("```") && part.endsWith("```")) {
-        const inner = part.slice(3, -3);
-        const nl = inner.indexOf("\n");
-        const code = nl >= 0 ? inner.slice(nl + 1) : inner;
-        return `<pre><code>${escapeTelegramHtml(code)}</code></pre>`;
+  if (!raw) return "";
+  let normalized = raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
+  // Auto-close an unclosed trailing code fence (common during live streaming previews)
+  const fenceMatches = normalized.match(/^```/gm);
+  if (fenceMatches && fenceMatches.length % 2 === 1) {
+    normalized = `${normalized}\n\`\`\``;
+  }
+
+  const blockTokens: string[] = [];
+  const stashBlock = (html: string): string => {
+    const idx = blockTokens.length;
+    blockTokens.push(html);
+    return `\x00BLK_${idx}\x00`;
+  };
+
+  // 1. Extract fenced code blocks into immutable placeholders with language class for Telegram highlighting
+  normalized = normalized.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (_, lang: string, body: string) => {
+    const cleanCode = body.replace(/\n$/, "");
+    const safeLang = lang.trim().toLowerCase().replace(/[^a-z0-9_+-]/g, "");
+    const codeTag = safeLang
+      ? `<pre><code class="language-${safeLang}">${escapeTelegramHtml(cleanCode)}</code></pre>`
+      : `<pre><code>${escapeTelegramHtml(cleanCode)}</code></pre>`;
+    return stashBlock(codeTag);
+  });
+
+  // 2. Process lines for blockquotes, tables, headings, checkboxes, lists, horizontal rules
+  const lines = normalized.split("\n");
+  const outLines: string[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Block placeholder line
+    if (/^\s*\x00BLK_\d+\x00\s*$/.test(line)) {
+      outLines.push(line.trim());
+      i += 1;
+      continue;
+    }
+
+    // Markdown table block (header + |---| separator + rows)
+    if (
+      line.trim().startsWith("|") &&
+      i + 1 < lines.length &&
+      /^\|?[\s:-]+(?:\|[\s:-]+)+\|?$/.test(lines[i + 1].trim())
+    ) {
+      const tableLines: string[] = [];
+      while (i < lines.length && lines[i].trim().startsWith("|")) {
+        tableLines.push(lines[i]);
+        i += 1;
       }
-      const escaped = escapeTelegramHtml(part);
-      return escaped
-        .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-        .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
-    })
-    .join("");
+      outLines.push(stashBlock(formatMarkdownTableToPre(tableLines)));
+      continue;
+    }
+
+    // Consecutive blockquote lines (> ...) -> native Telegram <blockquote>
+    if (/^\s*>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        const stripped = lines[i].replace(/^\s*>\s?/, "");
+        // Clean GitHub alert tags like [!NOTE], [!WARNING], [!IMPORTANT], [!TIP], [!CAUTION]
+        const alertFormatted = stripped
+          .replace(/^\[!NOTE\]\s*/i, "ℹ️ <b>Note:</b> ")
+          .replace(/^\[!TIP\]\s*/i, "💡 <b>Tip:</b> ")
+          .replace(/^\[!IMPORTANT\]\s*/i, "📌 <b>Important:</b> ")
+          .replace(/^\[!WARNING\]\s*/i, "⚠️ <b>Warning:</b> ")
+          .replace(/^\[!CAUTION\]\s*/i, "🚨 <b>Caution:</b> ");
+        if (alertFormatted !== stripped) {
+          const prefixEnd = alertFormatted.indexOf("</b> ") + 5;
+          quoteLines.push(
+            alertFormatted.slice(0, prefixEnd) +
+              formatInlineTelegramHtml(alertFormatted.slice(prefixEnd)),
+          );
+        } else {
+          quoteLines.push(formatInlineTelegramHtml(stripped));
+        }
+        i += 1;
+      }
+      const joined = quoteLines.join("\n");
+      const expandable = quoteLines.length >= 5 || joined.length >= 280;
+      outLines.push(
+        expandable
+          ? `<blockquote expandable>${joined}</blockquote>`
+          : `<blockquote>${joined}</blockquote>`,
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line)) {
+      outLines.push("────────────");
+      i += 1;
+      continue;
+    }
+
+    // Headings (# .. ####)
+    const headingMatch = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const content = headingMatch[2].trim();
+      const formatted = formatInlineTelegramHtml(content);
+      const hasEmoji = LEADING_EMOJI_RE.test(content);
+      if (level === 1) {
+        outLines.push(hasEmoji ? `<b>${formatted}</b>` : `🔷 <b>${formatted}</b>`);
+      } else if (level === 2) {
+        outLines.push(hasEmoji ? `<b>${formatted}</b>` : `▸ <b>${formatted}</b>`);
+      } else {
+        outLines.push(`<b>${formatted}</b>`);
+      }
+      i += 1;
+      continue;
+    }
+
+    // Task checkboxes (- [x] / - [ ])
+    const checkboxMatch = line.match(/^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/);
+    if (checkboxMatch) {
+      const indent = checkboxMatch[1].length >= 2 ? "  " : "";
+      const checked = checkboxMatch[2].toLowerCase() === "x";
+      outLines.push(`${indent}${checked ? "✅" : "⬜"} ${formatInlineTelegramHtml(checkboxMatch[3])}`);
+      i += 1;
+      continue;
+    }
+
+    // Bullet lists (- item / * item)
+    const bulletMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
+    if (bulletMatch) {
+      const nested = bulletMatch[1].length >= 2;
+      const glyph = nested ? "  ◦" : "•";
+      outLines.push(`${glyph} ${formatInlineTelegramHtml(bulletMatch[2])}`);
+      i += 1;
+      continue;
+    }
+
+    // Normal paragraph line
+    outLines.push(formatInlineTelegramHtml(line));
+    i += 1;
+  }
+
+  return outLines
+    .join("\n")
+    .replace(/\x00BLK_(\d+)\x00/g, (_, idx: string) => blockTokens[Number(idx)] ?? "");
 }
 
 /**
@@ -499,7 +733,9 @@ export class TelegramGateway {
     extra?: { reply_markup?: Record<string, unknown>; disableHtml?: boolean },
   ): Promise<number | null> {
     const clean = this.scrub(rawText);
-    const chunks = chunkTelegramMessage(clean, TELEGRAM_MAX_LEN);
+    // Reserve ~800 chars of headroom for HTML tags & entity escaping so we never trip MESSAGE_TOO_LONG
+    const chunkBudget = extra?.disableHtml ? TELEGRAM_MAX_LEN : 3300;
+    const chunks = chunkTelegramMessage(clean, chunkBudget);
     let lastMsgId: number | null = null;
 
     for (let i = 0; i < chunks.length; i++) {
@@ -507,10 +743,12 @@ export class TelegramGateway {
       const isLast = i === chunks.length - 1;
       const markup = isLast ? extra?.reply_markup : undefined;
 
+      const htmlText = extra?.disableHtml ? chunk : markdownToTelegramHtml(chunk);
+      const useHtml = !extra?.disableHtml && htmlText.length <= TELEGRAM_MAX_LEN;
       const body: Record<string, unknown> = {
         chat_id: chatId,
-        text: extra?.disableHtml ? chunk : markdownToTelegramHtml(chunk),
-        ...(extra?.disableHtml ? {} : { parse_mode: "HTML" }),
+        text: useHtml ? htmlText : chunk.slice(0, TELEGRAM_MAX_LEN),
+        ...(useHtml ? { parse_mode: "HTML" } : {}),
         ...(markup ? { reply_markup: markup } : {}),
       };
 
@@ -519,7 +757,7 @@ export class TelegramGateway {
       if (!res.ok && res.description?.toLowerCase().includes("parse entities")) {
         res = await this.api<{ message_id: number }>("sendMessage", {
           chat_id: chatId,
-          text: chunk,
+          text: chunk.slice(0, TELEGRAM_MAX_LEN),
           ...(markup ? { reply_markup: markup } : {}),
         });
       }
@@ -530,11 +768,7 @@ export class TelegramGateway {
           ((res.parameters?.retry_after ?? 2) + 0.5) * 1000,
         );
         await new Promise((r) => setTimeout(r, waitMs));
-        res = await this.api<{ message_id: number }>("sendMessage", {
-          chat_id: chatId,
-          text: chunk,
-          ...(markup ? { reply_markup: markup } : {}),
-        });
+        res = await this.api<{ message_id: number }>("sendMessage", body);
       }
 
       if (res.ok && res.result?.message_id) {
@@ -551,12 +785,14 @@ export class TelegramGateway {
     rawText: string,
     replyMarkup?: Record<string, unknown>,
   ): Promise<boolean> {
-    const clean = this.scrub(rawText).slice(0, TELEGRAM_MAX_LEN - 4);
+    const clean = this.scrub(rawText).slice(0, 3400);
+    const html = markdownToTelegramHtml(clean);
+    const useHtml = html.length <= TELEGRAM_MAX_LEN;
     const res = await this.api("editMessageText", {
       chat_id: chatId,
       message_id: messageId,
-      text: markdownToTelegramHtml(clean),
-      parse_mode: "HTML",
+      text: useHtml ? html : clean.slice(0, TELEGRAM_MAX_LEN),
+      ...(useHtml ? { parse_mode: "HTML" } : {}),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
 
@@ -757,21 +993,21 @@ export class TelegramGateway {
       await this.sendTextSafe(
         chatId,
         [
-          "**Antigravity First-Party Telegram Gateway**",
+          "🚀 **Antigravity First-Party Telegram Gateway**",
           "",
-          "`/web` — open Mobile Web Companion PWA (HTTPS over cellular 5G/LTE)",
-          "`/status` — active session, model, mode, queue & ESTOP state",
-          "`/quota` — live Gemini & Claude/GPT dual-pool headroom",
-          "`/model [name]` — tap buttons or switch model directly",
-          "`/pivot [model]` — smart quota pool pivot",
-          "`/sessions` — tap buttons to resume recent sessions",
-          "`/resume <id>` — resume session by ID prefix",
-          "`/new` — start a fresh ACP session",
-          "`/approve` · `/always` · `/deny` — resolve pending tool permissions (or tap buttons)",
-          "`/stop` — cancel active turn & clear queue",
-          "`/pause` / `/unpause` — toggle global ESTOP",
+          "- `/web` — open Mobile Web Companion PWA (HTTPS over cellular 5G/LTE)",
+          "- `/status` — active session, model, mode, queue & ESTOP state",
+          "- `/quota` — live Gemini & Claude/GPT dual-pool headroom",
+          "- `/model [name]` — tap buttons or switch model directly",
+          "- `/pivot [model]` — smart quota pool pivot",
+          "- `/sessions` — tap buttons to resume recent sessions",
+          "- `/resume <id>` — resume session by ID prefix",
+          "- `/new` — start a fresh ACP session",
+          "- `/approve` · `/always` · `/deny` — resolve pending tool permissions",
+          "- `/stop` — cancel active turn & clear queue",
+          "- `/pause` / `/unpause` — toggle global ESTOP",
           "",
-          "Send any message to prompt Antigravity directly.",
+          "_Send any message to prompt Antigravity directly._",
         ].join("\n"),
       );
       return;
@@ -782,8 +1018,7 @@ export class TelegramGateway {
       if (!publicUrl) {
         await this.sendTextSafe(
           chatId,
-          "⚠ Cellular Mobile Web URL is not active yet. Start with `agy-tui daemon install` or `agy-tui remote --telegram --tunnel auto`.",
-          { disableHtml: true },
+          "⚠️ **Cellular Mobile Web URL is not active yet.**\nStart with `agy-tui daemon install` or `agy-tui remote --telegram --tunnel auto`.",
         );
         return;
       }
@@ -1036,12 +1271,12 @@ export class TelegramGateway {
       this.streamLastSentLen = event.fullText.length;
 
       const preview =
-        event.fullText.length > 3800
-          ? `${event.fullText.slice(0, 3800)}… ▉`
+        event.fullText.length > 3200
+          ? `${event.fullText.slice(0, 3200)}… ▉`
           : `${event.fullText} ▉`;
 
       if (this.streamMessageId === null) {
-        this.streamMessageId = await this.sendTextSafe(chatId, preview, { disableHtml: true });
+        this.streamMessageId = await this.sendTextSafe(chatId, preview);
       } else {
         await this.editMessageSafe(chatId, this.streamMessageId, preview);
       }
@@ -1056,7 +1291,8 @@ export class TelegramGateway {
         return;
       }
 
-      if (this.streamMessageId !== null && finalText.length <= TELEGRAM_MAX_LEN - 20) {
+      const finalHtml = markdownToTelegramHtml(this.scrub(finalText));
+      if (this.streamMessageId !== null && finalHtml.length <= TELEGRAM_MAX_LEN - 20) {
         const edited = await this.editMessageSafe(chatId, this.streamMessageId, finalText);
         if (!edited) {
           await this.sendTextSafe(chatId, finalText);
@@ -1096,21 +1332,34 @@ export class TelegramGateway {
   }
 
   private async sendApprovalCard(chatId: number, approval: PendingApproval): Promise<void> {
-    const rawPayload =
-      typeof approval.rawInput === "string"
-        ? approval.rawInput
-        : JSON.stringify(approval.rawInput ?? {}, null, 2);
+    let fenceLang = "json";
+    let rawPayload: string;
+    if (typeof approval.rawInput === "string") {
+      fenceLang = "bash";
+      rawPayload = approval.rawInput;
+    } else if (approval.rawInput && typeof approval.rawInput === "object") {
+      const obj = approval.rawInput as Record<string, unknown>;
+      const cmd = obj.CommandLine ?? obj.command ?? obj.cmd;
+      if (typeof cmd === "string" && cmd.trim()) {
+        fenceLang = "bash";
+        rawPayload = cmd;
+      } else {
+        rawPayload = JSON.stringify(approval.rawInput, null, 2);
+      }
+    } else {
+      rawPayload = JSON.stringify(approval.rawInput ?? {}, null, 2);
+    }
     const scrubbedPayload = this.scrub(rawPayload);
 
     let cardText: string;
     if (scrubbedPayload.length > 1800) {
       await this.sendTextSafe(
         chatId,
-        `⚠ Full payload for **${approval.title}**:\n\`\`\`\n${scrubbedPayload}\n\`\`\``,
+        `🔐 Full payload for **${approval.title}**:\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\``,
       );
-      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n(Full payload shown above — tap a button or reply y / always / n.)`;
+      cardText = `⚠️ **Permission Required**\n🔧 Tool: \`${approval.title}\`\n_Full payload shown above — tap a button or reply \`y\` / \`always\` / \`n\`._`;
     } else {
-      cardText = `⚠ **Permission Required**\nTool: \`${approval.title}\`\n\`\`\`\n${scrubbedPayload}\n\`\`\`\nTap a button or reply \`y\` / \`always\` / \`n\`.`;
+      cardText = `⚠️ **Permission Required**\n🔧 Tool: \`${approval.title}\`\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
     }
 
     const row: Array<{ text: string; callback_data: string }> = approval.options.map((opt, idx) => ({
