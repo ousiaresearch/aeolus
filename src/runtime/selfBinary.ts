@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { AEOLUS_DIR } from "../store/discovery.js";
+import { BASE_AEOLUS_DIR } from "../store/profile.js";
 import {
   AEOLUS_BUNDLE_HASH,
   AEOLUS_VERSION,
@@ -42,7 +42,7 @@ export function resolveSelfInvocation(opts?: {
   return [bunBin, "run", join(repoRoot, "src", "index.tsx")];
 }
 
-export function getBundleExtractRoot(baseDir = join(AEOLUS_DIR, "bundle")): string {
+export function getBundleExtractRoot(baseDir = join(BASE_AEOLUS_DIR, "bundle")): string {
   return join(baseDir, `${AEOLUS_VERSION}-${AEOLUS_BUNDLE_HASH}`);
 }
 
@@ -51,7 +51,7 @@ export function getBundleExtractRoot(baseDir = join(AEOLUS_DIR, "bundle")): stri
  * per version/hash when running as a standalone compiled binary.
  */
 export function ensureEmbeddedAssetsExtracted(
-  baseDir = join(AEOLUS_DIR, "bundle"),
+  baseDir = join(BASE_AEOLUS_DIR, "bundle"),
 ): { eikonsDir: string; pluginDir: string; extracted: boolean } {
   const root = getBundleExtractRoot(baseDir);
   const eikonsDir = join(root, "eikons");

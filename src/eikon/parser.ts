@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { AgentActivityState } from "../acp/types.js";
 import { resolveBuiltinEikonsDir } from "../runtime/selfBinary.js";
+import { AEOLUS_DIR } from "../store/discovery.js";
 import type {
   EikonAsset,
   EikonCatalogEntry,
@@ -12,7 +13,7 @@ import type {
 } from "./types.js";
 
 export const BUILTIN_EIKONS_DIR = resolve(dirname(import.meta.path), "../../assets/eikons");
-export const USER_EIKONS_DIR = join(homedir(), ".gemini", "aeolus", "eikons");
+export const USER_EIKONS_DIR = join(AEOLUS_DIR, "eikons");
 export const OUSIA_FILM_EIKONS_DIR = join(homedir(), "Projects", "ousia-site", "public", "media", "riso");
 
 const loadedCache = new Map<string, EikonAsset>();

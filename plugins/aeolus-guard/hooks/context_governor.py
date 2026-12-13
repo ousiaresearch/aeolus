@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from token_guard_config import (
+    aeolus_home,
     guardrail_state_path,
     load_config,
     load_json_dict,
@@ -79,7 +80,7 @@ def state_file_path(payload: dict[str, Any]) -> Path:
     art_dir = payload.get("artifactDirectoryPath")
     if isinstance(art_dir, str) and art_dir.strip():
         return Path(art_dir).expanduser() / "scratch" / ".token_guard_state.json"
-    return Path.home() / ".gemini" / "aeolus" / ".token_guard_state.json"
+    return aeolus_home() / ".token_guard_state.json"
 
 
 def load_state(path: Path) -> dict[str, Any]:

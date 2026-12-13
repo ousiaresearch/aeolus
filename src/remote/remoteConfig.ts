@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 
@@ -200,7 +200,7 @@ export function loadTelegramBotToken(
 }
 
 export function saveTelegramBotToken(token: string, tokenPath = TELEGRAM_TOKEN_PATH): void {
-  mkdirSync(AEOLUS_DIR, { recursive: true });
+  mkdirSync(dirname(tokenPath), { recursive: true });
   writeFileSync(tokenPath, token.trim() + "\n", { encoding: "utf8", mode: 0o600 });
   try {
     chmodSync(tokenPath, 0o600);
@@ -251,7 +251,7 @@ export function setEstopState(
   estopPath = ESTOP_PATH,
 ): boolean {
   if (paused) {
-    mkdirSync(AEOLUS_DIR, { recursive: true });
+    mkdirSync(dirname(estopPath), { recursive: true });
     writeFileSync(estopPath, `${reason} (${new Date().toISOString()})\n`, "utf8");
     return true;
   }

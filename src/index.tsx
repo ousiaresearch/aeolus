@@ -25,6 +25,7 @@ import {
   type KanbanStatus,
 } from "./store/orchestration.js";
 import { loadTuiConfig } from "./store/discovery.js";
+import { applyProfileEnv, parseProfileName } from "./store/profile.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
 import { getAllThemes } from "./themes/builtins.js";
@@ -47,15 +48,17 @@ Usage:
   aeolus schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
   aeolus kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
   aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
+  aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, mcp, login, models, -p, ...)
 
 Options:
+  --profile <name>            Isolate state/config/daemon under ~/.gemini/aeolus/profiles/<name>/
   --cwd <path>                Working directory for the session (default: current dir)
   --theme <id>                Pin initial theme (${themes})
   --preset <mode>             Eikon render preset: braille | d30 (default: braille)
   --model <id>                Startup model override (persisted via Config tab)
   --effort <level>            Reasoning effort: none|low|medium|high|xhigh|max
   --mode <mode>               Execution mode: default|accept-edits|auto|plan
-  --resume, -r <id>           Resume an existing Antigravity session ID
+  --resume, -r, --conversation <id>  Resume an existing Antigravity session ID
   -w, --worktree [name]       Launch inside an isolated git worktree branch (agy/<name>)
   --process-per-session       Enable isolated ACP worker processes per workspace tab
   --sandbox                   Launch agy acp with terminal sandbox enabled
@@ -192,7 +195,26 @@ function BootstrapRoot({
 }
 
 async function main() {
-  const opts = parseCliArgs(process.argv.slice(2));
+  const opts = parseCliArgs(process.argv.slice(2), process.cwd(), {
+    stdinIsTTY: Boolean(process.stdin.isTTY),
+  });
+  if (opts.profile) {
+    try {
+      const normalized = parseProfileName(opts.profile);
+      opts.profile = normalized;
+      applyProfileEnv(normalized);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  } else if (process.env.AEOLUS_PROFILE || process.env.AEOLUS_HOME) {
+    try {
+      applyProfileEnv(process.env.AEOLUS_PROFILE);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  }
   if (opts.command === "help") {
     printHelp();
     process.exit(0);
@@ -200,6 +222,23 @@ async function main() {
   if (opts.command === "version") {
     console.log(getAeolusVersionString());
     process.exit(0);
+  }
+  if (opts.command === "passthrough") {
+    try {
+      const proc = Bun.spawnSync(["agy", ...opts.passthroughArgs], {
+        cwd: opts.cwd,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+        env: process.env,
+      });
+      process.exit(proc.exitCode ?? 1);
+    } catch (err) {
+      console.error(
+        `aeolus: failed to invoke 'agy': ${err instanceof Error ? err.message : String(err)}`,
+      );
+      process.exit(127);
+    }
   }
   if (opts.command === "plugin") {
     const action = (opts.subArgs[0] ?? "install").toLowerCase();

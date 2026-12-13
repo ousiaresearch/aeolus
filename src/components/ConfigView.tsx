@@ -1,6 +1,5 @@
 import type { SelectOption } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { useMemo, useState } from "react";
 import type { RemoteConfig, RemoteTunnelMode } from "../remote/remoteConfig.js";
@@ -12,6 +11,7 @@ import type {
   ReasoningEffort,
 } from "../store/appStore.js";
 import {
+  AEOLUS_DIR,
   describeEffectiveAcpCommand,
   type AgyTuiConfig,
 } from "../store/discovery.js";
@@ -358,7 +358,7 @@ export function ConfigView({
   );
   const currentAgent = tuiConfig.acpAgent ?? "";
   const extraDirs = tuiConfig.acpAddDirs ?? [];
-  const defaultLogPath = join(homedir(), ".gemini", "aeolus", "logs", "acp.log");
+  const defaultLogPath = join(AEOLUS_DIR, "logs", "acp.log");
 
   const cliFlagOptions: SelectOption[] = [
     {

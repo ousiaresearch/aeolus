@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { getAeolusDir } from "./profile.js";
 
 export interface DiscoveredItem {
   name: string;
@@ -121,7 +122,7 @@ export function describeEffectiveAcpCommand(
   return effective.length > 0 ? `agy acp ${effective.join(" ")}` : "agy acp";
 }
 
-export const AEOLUS_DIR = join(homedir(), ".gemini", "aeolus");
+export const AEOLUS_DIR = getAeolusDir();
 export const AEOLUS_THEMES_DIR = join(AEOLUS_DIR, "themes");
 export const AEOLUS_CONFIG_PATH = join(AEOLUS_DIR, "config.json");
 
@@ -154,7 +155,7 @@ export function saveTuiConfig(
 ): AgyTuiConfig {
   const next = { ...loadTuiConfig(configPath), ...patch };
   try {
-    mkdirSync(AEOLUS_DIR, { recursive: true });
+    mkdirSync(dirname(configPath), { recursive: true });
     const tmp = `${configPath}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
     renameSync(tmp, configPath);

@@ -36,6 +36,98 @@ export const REMOTE_DAEMON_ACTIONS: readonly RemoteDaemonAction[] = [
   "logs",
 ];
 
+export const AGY_PASSTHROUGH_SUBCOMMANDS = [
+  "acp",
+  "agent",
+  "agents",
+  "changelog",
+  "conversations",
+  "install",
+  "login",
+  "logout",
+  "mcp",
+  "mic-serve",
+  "models",
+  "plugins",
+  "remote-control",
+  "update",
+  "usage",
+] as const;
+
+export const AGY_PASSTHROUGH_FLAGS = new Set<string>([
+  "-p",
+  "--print",
+  "--prompt",
+  "--output-format",
+  "--input-format",
+  "--json-schema",
+  "--print-timeout",
+  "--disable-slash-commands",
+  "-c",
+  "--continue",
+  "-i",
+  "--prompt-interactive",
+  "--remote-agent",
+  "--project",
+  "--new-project",
+  "--settings",
+]);
+
+const AGY_VALUE_FLAGS = new Set<string>([
+  "--add-dir",
+  "--agent",
+  "--conversation",
+  "--effort",
+  "-i",
+  "--prompt-interactive",
+  "--input-format",
+  "--json-schema",
+  "--log-file",
+  "--mode",
+  "--model",
+  "--output-format",
+  "--print-timeout",
+  "--project",
+  "-r",
+  "--resume",
+  "--settings",
+]);
+
+const AEOLUS_RUN_VALUE_FLAGS = new Set<string>([
+  "--profile",
+  "--cwd",
+  "--theme",
+  "--preset",
+  "--model",
+  "--effort",
+  "--mode",
+  "--resume",
+  "-r",
+  "--conversation",
+  "--ide-mcp-port",
+  "--log-file",
+  "--agent",
+  "--add-dir",
+]);
+
+const AEOLUS_ONLY_VALUE_FLAGS = new Set<string>([
+  "--profile",
+  "--cwd",
+  "--theme",
+  "--preset",
+  "--ide-mcp-port",
+]);
+
+const AEOLUS_ONLY_BOOL_FLAGS = new Set<string>([
+  "--process-per-session",
+]);
+
+const AEOLUS_NATIVE_PLUGIN_TARGETS = new Set<string>(["aeolus-guard", "bundled"]);
+
+export interface ParseCliArgsOptions {
+  stdinIsTTY?: boolean;
+}
+
 export interface ParsedCliArgs {
   command:
     | "run"
@@ -48,9 +140,11 @@ export interface ParsedCliArgs {
     | "schedule"
     | "kanban"
     | "plugin"
+    | "passthrough"
     | "version"
     | "help";
   cwd: string;
+  profile?: string;
   theme?: string;
   preset?: "braille" | "d30";
   model?: string;
@@ -60,6 +154,7 @@ export interface ParsedCliArgs {
   resumeSessionId?: string;
   worktree?: string | true;
   extraAcpArgs: string[];
+  passthroughArgs: string[];
   subArgs: string[];
   setup: {
     section?: SetupSectionId;
@@ -89,9 +184,191 @@ export function isSetupSectionId(value: string): value is SetupSectionId {
   return (SETUP_SECTIONS as readonly string[]).includes(value);
 }
 
-export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCliArgs {
+function flagNameOf(arg: string): string {
+  const eq = arg.indexOf("=");
+  return eq >= 0 ? arg.slice(0, eq) : arg;
+}
+
+function flagInlineValue(arg: string): string | undefined {
+  const eq = arg.indexOf("=");
+  return eq >= 0 ? arg.slice(eq + 1) : undefined;
+}
+
+function isAgyPassthroughSubcommand(cmd: string): boolean {
+  return (AGY_PASSTHROUGH_SUBCOMMANDS as readonly string[]).includes(cmd);
+}
+
+function shouldPassthroughPluginSubcommand(rest: string[]): boolean {
+  if (rest.length === 0) return false;
+  const sub = rest[0]!.toLowerCase();
+  if (sub === "path") return false;
+  if (sub === "install" || sub === "validate") {
+    const target = rest[1];
+    if (!target) return false;
+    if (target.startsWith("-")) {
+      // e.g. `aeolus plugin install --help` or `aeolus plugin validate --json` -> passthrough to agy
+      return true;
+    }
+    return !AEOLUS_NATIVE_PLUGIN_TARGETS.has(target.toLowerCase());
+  }
+  // list, import, uninstall, enable, disable, link, help, --help, etc. -> passthrough to agy
+  return true;
+}
+
+function sanitizeArgsForAgyPassthrough(args: string[]): {
+  forwarded: string[];
+  cwd?: string;
+  profile?: string;
+} {
+  const forwarded: string[] = [];
+  let cwd: string | undefined;
+  let profile: string | undefined;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (afterDoubleDash) {
+      forwarded.push(a);
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      forwarded.push(a);
+      continue;
+    }
+
+    const name = flagNameOf(a);
+    const inlineVal = flagInlineValue(a);
+
+    if (name === "--profile") {
+      const val = inlineVal ?? args[i + 1];
+      if (val && inlineVal === undefined) i++;
+      if (val) profile = val;
+      continue;
+    }
+    if (name === "--cwd") {
+      const val = inlineVal ?? args[i + 1];
+      if (val && inlineVal === undefined) i++;
+      if (val) cwd = resolve(val);
+      continue;
+    }
+    if (AEOLUS_ONLY_VALUE_FLAGS.has(name)) {
+      if (inlineVal === undefined && args[i + 1] !== undefined) i++;
+      continue;
+    }
+    if (AEOLUS_ONLY_BOOL_FLAGS.has(name)) {
+      continue;
+    }
+    if (name === "--yolo") {
+      forwarded.push("--dangerously-skip-permissions");
+      continue;
+    }
+    if (name === "--no-default-customizations") {
+      forwarded.push("--include-default-customizations=false");
+      continue;
+    }
+    if (name === "-w" || name === "--worktree") {
+      // Strip Aeolus-only worktree flag; leave following tokens intact unless inline
+      continue;
+    }
+
+    forwarded.push(a);
+    if (inlineVal === undefined && AGY_VALUE_FLAGS.has(name) && args[i + 1] !== undefined) {
+      forwarded.push(args[++i]!);
+    }
+  }
+
+  return { forwarded, cwd, profile };
+}
+
+function detectRunModePassthrough(args: string[]): {
+  shouldPassthrough: boolean;
+  hasExplicitPrintOrInteractive: boolean;
+  hasHelpOrVersion: "help" | "version" | null;
+} {
+  let hasPassthroughFlag = false;
+  let hasPositionalPrompt = false;
+  let hasExplicitPrintOrInteractive = false;
+  let hasHelpOrVersion: "help" | "version" | null = null;
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (afterDoubleDash) {
+      hasPositionalPrompt = true;
+      continue;
+    }
+    if (a === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    const name = flagNameOf(a);
+    const hasInline = a.includes("=");
+
+    if (name === "-h" || name === "--help") {
+      if (!hasHelpOrVersion) hasHelpOrVersion = "help";
+      continue;
+    }
+    if (name === "-v" || name === "--version") {
+      if (!hasHelpOrVersion) hasHelpOrVersion = "version";
+      continue;
+    }
+    if (
+      name === "-p" ||
+      name === "--print" ||
+      name === "--prompt" ||
+      name === "-i" ||
+      name === "--prompt-interactive"
+    ) {
+      hasPassthroughFlag = true;
+      hasExplicitPrintOrInteractive = true;
+      if (!hasInline && (name === "-i" || name === "--prompt-interactive") && args[i + 1] !== undefined) {
+        i++;
+      }
+      continue;
+    }
+    if (AGY_PASSTHROUGH_FLAGS.has(name)) {
+      hasPassthroughFlag = true;
+      if (!hasInline && AGY_VALUE_FLAGS.has(name) && args[i + 1] !== undefined) {
+        i++;
+      }
+      continue;
+    }
+    if (AEOLUS_RUN_VALUE_FLAGS.has(name)) {
+      if (!hasInline && args[i + 1] !== undefined) {
+        i++;
+      }
+      continue;
+    }
+    if (name === "-w" || name === "--worktree") {
+      if (!hasInline && args[i + 1] && !args[i + 1]!.startsWith("-")) {
+        i++;
+      }
+      continue;
+    }
+    if (a.startsWith("-")) {
+      continue;
+    }
+    // Bare positional token (e.g. `aeolus "fix tests"`): treat as stock agy prompt
+    hasPositionalPrompt = true;
+  }
+
+  return {
+    shouldPassthrough: hasPassthroughFlag || hasPositionalPrompt,
+    hasExplicitPrintOrInteractive,
+    hasHelpOrVersion,
+  };
+}
+
+export function parseCliArgs(
+  argv: string[],
+  baseCwd = process.cwd(),
+  options?: ParseCliArgsOptions,
+): ParsedCliArgs {
+  const stdinIsTTY = options?.stdinIsTTY ?? true;
   let command: ParsedCliArgs["command"] = "run";
   let cwd = baseCwd;
+  let profile: string | undefined;
   let theme: string | undefined;
   let preset: "braille" | "d30" | undefined;
   let model: string | undefined;
@@ -101,6 +378,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
   let resumeSessionId: string | undefined;
   let worktree: string | true | undefined;
   const extraAcpArgs: string[] = [];
+  let passthroughArgs: string[] = [];
   const subArgs: string[] = [];
   const setup: ParsedCliArgs["setup"] = {
     reset: false,
@@ -116,130 +394,206 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     allowUsers: [],
   };
 
+  const makeResult = (): ParsedCliArgs => ({
+    command,
+    cwd,
+    profile,
+    theme,
+    preset,
+    model,
+    effort,
+    mode,
+    remoteControl,
+    resumeSessionId,
+    worktree,
+    extraAcpArgs,
+    passthroughArgs,
+    subArgs,
+    setup,
+    remote,
+  });
+
+  // Peel leading Aeolus global options (`--profile`, `--cwd`) that may precede any subcommand
+  // e.g. `aeolus --profile work usage` or `aeolus --profile=work daemon status`
+  let leadIdx = 0;
+  while (leadIdx < argv.length) {
+    const token = argv[leadIdx]!;
+    const name = flagNameOf(token);
+    const inlineVal = flagInlineValue(token);
+    if (name === "--profile") {
+      if (inlineVal !== undefined) {
+        if (inlineVal) profile = inlineVal;
+        leadIdx += 1;
+        continue;
+      }
+      if (argv[leadIdx + 1]) {
+        profile = argv[leadIdx + 1];
+        leadIdx += 2;
+        continue;
+      }
+    } else if (name === "--cwd") {
+      if (inlineVal !== undefined) {
+        if (inlineVal) cwd = resolve(inlineVal);
+        leadIdx += 1;
+        continue;
+      }
+      if (argv[leadIdx + 1]) {
+        cwd = resolve(argv[leadIdx + 1]!);
+        leadIdx += 2;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const effectiveArgv = argv.slice(leadIdx);
+  const first = effectiveArgv[0];
+
+  // Stock `agy` subcommand passthrough — checked BEFORE `-h`/`--help` so `aeolus mcp --help` forwards to `agy`
+  if (first && isAgyPassthroughSubcommand(first)) {
+    command = "passthrough";
+    passthroughArgs = effectiveArgv.slice();
+    return makeResult();
+  }
+  if (first === "help") {
+    const target = effectiveArgv[1];
+    if (target && (isAgyPassthroughSubcommand(target) || target === "plugin")) {
+      command = "passthrough";
+      passthroughArgs = effectiveArgv.slice();
+      return makeResult();
+    }
+    command = "help";
+    return makeResult();
+  }
+  if (first === "plugin" && shouldPassthroughPluginSubcommand(effectiveArgv.slice(1))) {
+    command = "passthrough";
+    passthroughArgs = effectiveArgv.slice();
+    return makeResult();
+  }
+
   let startIdx = 0;
-  if (argv[0] === "setup") {
+  if (first === "setup") {
     command = "setup";
     startIdx = 1;
-    if (argv[1] && !argv[1].startsWith("-") && isSetupSectionId(argv[1].toLowerCase())) {
-      setup.section = argv[1].toLowerCase() as SetupSectionId;
+    if (effectiveArgv[1] && !effectiveArgv[1].startsWith("-") && isSetupSectionId(effectiveArgv[1].toLowerCase())) {
+      setup.section = effectiveArgv[1].toLowerCase() as SetupSectionId;
       startIdx = 2;
     }
-  } else if (argv[0] === "remote") {
+  } else if (first === "remote") {
     command = "remote";
     remote.withWeb = true;
     startIdx = 1;
     if (
-      argv[1] &&
-      !argv[1].startsWith("-") &&
-      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+      effectiveArgv[1] &&
+      !effectiveArgv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(effectiveArgv[1].toLowerCase())
     ) {
-      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      remote.action = effectiveArgv[1].toLowerCase() as RemoteDaemonAction;
       startIdx = 2;
     }
-  } else if (argv[0] === "gateway" || argv[0] === "telegram") {
+  } else if (first === "gateway" || first === "telegram") {
     command = "gateway";
     remote.withTelegram = true;
     startIdx = 1;
     if (
-      argv[1] &&
-      !argv[1].startsWith("-") &&
-      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+      effectiveArgv[1] &&
+      !effectiveArgv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(effectiveArgv[1].toLowerCase())
     ) {
-      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      remote.action = effectiveArgv[1].toLowerCase() as RemoteDaemonAction;
       startIdx = 2;
     }
-  } else if (argv[0] === "daemon") {
+  } else if (first === "daemon") {
     command = "daemon";
     remote.withWeb = true;
     remote.withTelegram = true;
     remote.action = "status";
     startIdx = 1;
     if (
-      argv[1] &&
-      !argv[1].startsWith("-") &&
-      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(argv[1].toLowerCase())
+      effectiveArgv[1] &&
+      !effectiveArgv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(effectiveArgv[1].toLowerCase())
     ) {
-      remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
+      remote.action = effectiveArgv[1].toLowerCase() as RemoteDaemonAction;
       startIdx = 2;
     }
   } else if (
-    argv[0] === "search" ||
-    argv[0] === "insights" ||
-    argv[0] === "schedule" ||
-    argv[0] === "kanban" ||
-    argv[0] === "plugin"
+    first === "search" ||
+    first === "insights" ||
+    first === "schedule" ||
+    first === "kanban" ||
+    first === "plugin"
   ) {
-    command = argv[0];
+    command = first;
     startIdx = 1;
   }
 
-  for (let i = startIdx; i < argv.length; i++) {
-    const a = argv[i];
+  // Top-level `run` mode: check for stock `agy` passthrough flags, positional prompt, or piped stdin
+  if (command === "run") {
+    const runProbe = detectRunModePassthrough(effectiveArgv);
+    if (!runProbe.shouldPassthrough && runProbe.hasHelpOrVersion) {
+      command = runProbe.hasHelpOrVersion;
+      return makeResult();
+    }
+    if (runProbe.shouldPassthrough || !stdinIsTTY) {
+      const sanitized = sanitizeArgsForAgyPassthrough(effectiveArgv);
+      if (sanitized.cwd) cwd = sanitized.cwd;
+      if (sanitized.profile) profile = sanitized.profile;
+      const forwarded = sanitized.forwarded;
+      // When piped stdin invokes `aeolus` without `-p`/`--print`/`--prompt`, enter agy print mode automatically
+      if (!stdinIsTTY && !runProbe.hasExplicitPrintOrInteractive && !runProbe.shouldPassthrough) {
+        forwarded.unshift("-p");
+      }
+      command = "passthrough";
+      passthroughArgs = forwarded;
+      return makeResult();
+    }
+  }
+
+  for (let i = startIdx; i < effectiveArgv.length; i++) {
+    const a = effectiveArgv[i]!;
+    const name = flagNameOf(a);
+    const inlineVal = flagInlineValue(a);
     if (a === "-h" || a === "--help") {
       command = "help";
-      return {
-        command,
-        cwd,
-        theme,
-        preset,
-        model,
-        effort,
-        mode,
-        remoteControl,
-        resumeSessionId,
-        worktree,
-        extraAcpArgs,
-        subArgs,
-        setup,
-        remote,
-      };
+      return makeResult();
     } else if (a === "-v" || a === "--version") {
       command = "version";
-      return {
-        command,
-        cwd,
-        theme,
-        preset,
-        model,
-        effort,
-        mode,
-        remoteControl,
-        resumeSessionId,
-        worktree,
-        extraAcpArgs,
-        subArgs,
-        setup,
-        remote,
-      };
-    } else if (a === "--cwd" && argv[i + 1]) {
-      cwd = resolve(argv[++i]);
+      return makeResult();
+    } else if (name === "--profile" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      profile = inlineVal ?? effectiveArgv[++i];
+    } else if (name === "--cwd" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      cwd = resolve((inlineVal ?? effectiveArgv[++i])!);
     } else if (a === "-w" || a === "--worktree") {
-      if (argv[i + 1] && !argv[i + 1].startsWith("-")) {
-        worktree = argv[++i];
+      if (effectiveArgv[i + 1] && !effectiveArgv[i + 1]!.startsWith("-")) {
+        worktree = effectiveArgv[++i];
       } else {
         worktree = true;
       }
-    } else if (a === "--theme" && argv[i + 1]) {
-      theme = argv[++i];
-    } else if (a === "--preset" && argv[i + 1]) {
-      const p = argv[++i];
+    } else if (name === "--theme" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      theme = inlineVal ?? effectiveArgv[++i];
+    } else if (name === "--preset" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      const p = inlineVal ?? effectiveArgv[++i];
       if (p === "braille" || p === "d30") preset = p;
-    } else if (a === "--model" && argv[i + 1]) {
-      model = argv[++i];
-    } else if (a === "--effort" && argv[i + 1]) {
-      const e = argv[++i].toLowerCase();
+    } else if (name === "--model" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      model = inlineVal ?? effectiveArgv[++i];
+    } else if (name === "--effort" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      const e = (inlineVal ?? effectiveArgv[++i])!.toLowerCase();
       if (e === "none" || e === "low" || e === "medium" || e === "high" || e === "xhigh" || e === "max") {
         effort = e;
       }
-    } else if (a === "--mode" && argv[i + 1]) {
-      const m = argv[++i].toLowerCase();
+    } else if (name === "--mode" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      const m = (inlineVal ?? effectiveArgv[++i])!.toLowerCase();
       if (m === "default" || m === "accept-edits" || m === "auto" || m === "plan") {
         mode = m;
       }
     } else if (a === "--remote-control") {
       remoteControl = true;
-    } else if ((a === "--resume" || a === "-r") && argv[i + 1]) {
-      resumeSessionId = argv[++i];
+    } else if (
+      (name === "--resume" || name === "-r" || name === "--conversation") &&
+      (inlineVal !== undefined || effectiveArgv[i + 1])
+    ) {
+      resumeSessionId = inlineVal ?? effectiveArgv[++i];
     } else if (a === "--sandbox") {
       extraAcpArgs.push("--sandbox");
     } else if (a === "--process-per-session") {
@@ -250,17 +604,17 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       extraAcpArgs.push("--disable-telemetry");
     } else if (a === "--no-default-customizations") {
       extraAcpArgs.push("--include-default-customizations=false");
-    } else if (a === "--ide-mcp-port" && argv[i + 1]) {
-      const p = Number.parseInt(argv[++i], 10);
+    } else if (name === "--ide-mcp-port" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      const p = Number.parseInt((inlineVal ?? effectiveArgv[++i])!, 10);
       if (Number.isFinite(p) && p > 0 && p <= 65535) {
         extraAcpArgs.push("--ide-mcp-port", String(p));
       }
-    } else if (a === "--log-file" && argv[i + 1]) {
-      extraAcpArgs.push("--log-file", resolve(argv[++i]));
-    } else if (a === "--agent" && argv[i + 1]) {
-      extraAcpArgs.push("--agent", argv[++i]);
-    } else if (a === "--add-dir" && argv[i + 1]) {
-      extraAcpArgs.push("--add-dir", resolve(argv[++i]));
+    } else if (name === "--log-file" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      extraAcpArgs.push("--log-file", resolve((inlineVal ?? effectiveArgv[++i])!));
+    } else if (name === "--agent" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      extraAcpArgs.push("--agent", (inlineVal ?? effectiveArgv[++i])!);
+    } else if (name === "--add-dir" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      extraAcpArgs.push("--add-dir", resolve((inlineVal ?? effectiveArgv[++i])!));
     } else if (
       command === "search" ||
       command === "insights" ||
@@ -280,13 +634,13 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
         setup.section = a.toLowerCase() as SetupSectionId;
       }
     } else if (command === "remote" || command === "gateway" || command === "daemon") {
-      if ((a === "--port" || a === "-p") && argv[i + 1]) {
-        const parsed = Number.parseInt(argv[++i], 10);
+      if ((name === "--port" || name === "-p") && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        const parsed = Number.parseInt((inlineVal ?? effectiveArgv[++i])!, 10);
         if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) remote.port = parsed;
-      } else if (a === "--host" && argv[i + 1]) {
-        remote.host = argv[++i];
-      } else if (a === "--tunnel" && argv[i + 1]) {
-        const tm = argv[++i].toLowerCase();
+      } else if (name === "--host" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.host = inlineVal ?? effectiveArgv[++i];
+      } else if (name === "--tunnel" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        const tm = (inlineVal ?? effectiveArgv[++i])!.toLowerCase();
         if (
           tm === "auto" ||
           tm === "cloudflared-named" ||
@@ -296,12 +650,12 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
         ) {
           remote.tunnelMode = tm;
         }
-      } else if (a === "--tunnel-name" && argv[i + 1]) {
-        remote.tunnelName = argv[++i];
-      } else if (a === "--tunnel-url" && argv[i + 1]) {
-        remote.tunnelUrl = argv[++i];
-      } else if (a === "--tunnel-token" && argv[i + 1]) {
-        remote.tunnelToken = argv[++i];
+      } else if (name === "--tunnel-name" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.tunnelName = inlineVal ?? effectiveArgv[++i];
+      } else if (name === "--tunnel-url" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.tunnelUrl = inlineVal ?? effectiveArgv[++i];
+      } else if (name === "--tunnel-token" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.tunnelToken = inlineVal ?? effectiveArgv[++i];
       } else if (a === "--no-tunnel") {
         remote.tunnelMode = "none";
       } else if (a === "--telegram") {
@@ -314,10 +668,10 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
         remote.daemonChild = true;
       } else if (a === "-d" || a === "--detach" || a === "--bg") {
         remote.detach = true;
-      } else if (a === "--set-token" && argv[i + 1]) {
-        remote.setToken = argv[++i];
-      } else if (a === "--allow-user" && argv[i + 1]) {
-        for (const id of argv[++i].split(",")) {
+      } else if (name === "--set-token" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.setToken = inlineVal ?? effectiveArgv[++i];
+      } else if (name === "--allow-user" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        for (const id of (inlineVal ?? effectiveArgv[++i])!.split(",")) {
           const t = id.trim();
           if (t) remote.allowUsers.push(t);
         }
@@ -325,22 +679,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     }
   }
 
-  return {
-    command,
-    cwd,
-    theme,
-    preset,
-    model,
-    effort,
-    mode,
-    remoteControl,
-    resumeSessionId,
-    worktree,
-    extraAcpArgs,
-    subArgs,
-    setup,
-    remote,
-  };
+  return makeResult();
 }
 
 export function isNonInteractiveSetup(

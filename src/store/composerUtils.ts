@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 
 // ── Prompt Stash (Ctrl+S) ─────────────────────────────────────────────────────
@@ -33,7 +33,7 @@ export function loadPromptStash(stashPath = PROMPT_STASH_PATH): StashedPrompt[] 
 
 export function savePromptStash(items: StashedPrompt[], stashPath = PROMPT_STASH_PATH): void {
   try {
-    mkdirSync(AEOLUS_DIR, { recursive: true });
+    mkdirSync(dirname(stashPath), { recursive: true });
     const tmp = `${stashPath}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(items.slice(0, 30), null, 2) + "\n", "utf8");
     renameSync(tmp, stashPath);

@@ -1,8 +1,9 @@
-import { mkdirSync, openSync } from "node:fs";
+import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
+import { getActiveProfile } from "../store/profile.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
   acquireDaemonPidLock,
@@ -12,6 +13,7 @@ import {
   releaseDaemonPidLock,
   REMOTE_STDERR_LOG,
   REMOTE_STDOUT_LOG,
+  rotateDaemonLogs,
   stopDaemon,
   uninstallDaemon,
 } from "./daemon.js";
@@ -27,6 +29,7 @@ import {
   resolveTelegramAllowedUsers,
   saveRemoteConfig,
   saveTelegramBotToken,
+  TELEGRAM_TOKEN_PATH,
   writeRemoteDaemonState,
 } from "./remoteConfig.js";
 import { TelegramGateway } from "./telegram.js";
@@ -99,7 +102,7 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   let configuredSomething = false;
   if (opts.remote.setToken) {
     saveTelegramBotToken(opts.remote.setToken);
-    console.log("✓ Saved Telegram bot token securely to ~/.gemini/aeolus/telegram.token (0600)");
+    console.log(`✓ Saved Telegram bot token securely to ${TELEGRAM_TOKEN_PATH} (0600)`);
     configuredSomething = true;
   }
   if (opts.remote.allowUsers.length > 0) {
@@ -165,8 +168,10 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
     const resolvedHost =
       opts.remote.host ?? (resolvedTunnel === "none" ? cfg.webHost || "0.0.0.0" : "127.0.0.1");
 
+    const activeProfile = opts.profile ?? getActiveProfile();
     const res = await installAndStartDaemon({
       cwd: opts.cwd,
+      profile: activeProfile,
       port: opts.remote.port ?? cfg.webPort,
       host: resolvedHost,
       tunnelMode: resolvedTunnel,
@@ -185,11 +190,14 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   // ── Detached one-shot background spawn (`-d` / `--detach` / `--bg`) ──
   if (opts.remote.detach && !opts.remote.daemonChild) {
     mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
+    rotateDaemonLogs({ copyTruncate: false });
     const outFd = openSync(REMOTE_STDOUT_LOG, "a");
     const errFd = openSync(REMOTE_STDERR_LOG, "a");
     const execPrefix = resolveSelfInvocation({ repoRoot: DEFAULT_REPO_ROOT, bunBin: process.execPath });
+    const activeProfile = opts.profile ?? getActiveProfile();
     const childArgs = [
       ...execPrefix,
+      ...(activeProfile ? ["--profile", activeProfile] : []),
       opts.remote.withWeb ? "remote" : "gateway",
       "--daemon-child",
       "--no-qr",
@@ -207,13 +215,27 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
       // gateway subcommand already enables telegram
     }
 
-    const child = Bun.spawn(childArgs, {
-      cwd: opts.cwd,
-      stdin: "ignore",
-      stdout: outFd,
-      stderr: errFd,
-      detached: true,
-    });
+    let child: ReturnType<typeof Bun.spawn>;
+    try {
+      child = Bun.spawn(childArgs, {
+        cwd: opts.cwd,
+        stdin: "ignore",
+        stdout: outFd,
+        stderr: errFd,
+        detached: true,
+      });
+    } finally {
+      try {
+        closeSync(outFd);
+      } catch {
+        // ignore
+      }
+      try {
+        closeSync(errFd);
+      } catch {
+        // ignore
+      }
+    }
     child.unref();
     console.log(`✓ Launched background Antigravity Remote Hub (PID ${child.pid})`);
     console.log("◐ Waiting for cellular HTTPS tunnel & Telegram gateway…");
@@ -413,9 +435,10 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
 
   persistState();
 
-  // Periodic heartbeat into remote-daemon.json so `daemon status` detects liveness across sleep/wake
+  // Periodic heartbeat into remote-daemon.json + copy-truncate log rotation cap
   heartbeatTimer = setInterval(() => {
     persistState();
+    rotateDaemonLogs({ copyTruncate: true });
   }, 30_000);
 
   // Headless 60s cron schedule ticker so `/schedule` jobs run 24/7 on a VPS without an open TUI

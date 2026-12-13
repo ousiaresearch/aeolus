@@ -1,7 +1,14 @@
 import {
+  closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
+  renameSync,
+  statSync,
+  truncateSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -10,6 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { getActiveProfilePaths, resolveProfilePaths } from "../store/profile.js";
 import {
   clearRemoteDaemonState,
   isProcessAlive,
@@ -23,23 +31,94 @@ import {
 } from "./remoteConfig.js";
 import { resolveExecutable, type TunnelMode } from "./tunnel.js";
 
-export const LAUNCHD_LABEL = "com.aeolus.remote";
-export const LAUNCHD_PLIST_PATH = join(
-  homedir(),
-  "Library",
-  "LaunchAgents",
-  `${LAUNCHD_LABEL}.plist`,
-);
-export const SYSTEMD_SERVICE_NAME = "aeolus-remote.service";
-export const SYSTEMD_UNIT_PATH = join(
-  homedir(),
-  ".config",
-  "systemd",
-  "user",
-  SYSTEMD_SERVICE_NAME,
-);
+const ACTIVE_PROFILE_PATHS = getActiveProfilePaths();
+
+export const LAUNCHD_LABEL = ACTIVE_PROFILE_PATHS.launchdLabel;
+export const LAUNCHD_PLIST_PATH = ACTIVE_PROFILE_PATHS.launchdPlistPath;
+export const SYSTEMD_SERVICE_NAME = ACTIVE_PROFILE_PATHS.systemdServiceName;
+export const SYSTEMD_UNIT_PATH = ACTIVE_PROFILE_PATHS.systemdUnitPath;
 export const REMOTE_STDOUT_LOG = join(REMOTE_LOGS_DIR, "remote.log");
 export const REMOTE_STDERR_LOG = join(REMOTE_LOGS_DIR, "remote.err.log");
+
+export const DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024; // 5 MiB per stream
+export const DEFAULT_LOG_MAX_FILES = 3; // .1 .. .3 backups (~20 MiB cap per stream)
+const TAIL_READ_WINDOW_BYTES = 256 * 1024; // 256 KiB bounded tail read
+
+export interface RotateLogOptions {
+  maxBytes?: number;
+  maxFiles?: number;
+  /**
+   * When true, copies `logPath` to `.1` and truncates `logPath` in-place so supervisors
+   * holding an open `O_APPEND` file descriptor (`launchd`, `systemd`, detached spawn)
+   * keep writing to the active inode from offset 0 without orphaning logs.
+   */
+  copyTruncate?: boolean;
+}
+
+export function rotateLogFile(
+  logPath: string,
+  opts?: RotateLogOptions,
+): { rotated: boolean; previousBytes: number } {
+  const maxBytes = Math.max(1024, opts?.maxBytes ?? DEFAULT_LOG_MAX_BYTES);
+  const maxFiles = Math.max(1, opts?.maxFiles ?? DEFAULT_LOG_MAX_FILES);
+  const copyTruncate = opts?.copyTruncate ?? false;
+
+  if (!existsSync(logPath)) return { rotated: false, previousBytes: 0 };
+
+  let size = 0;
+  try {
+    size = statSync(logPath).size;
+  } catch {
+    return { rotated: false, previousBytes: 0 };
+  }
+  if (size < maxBytes) return { rotated: false, previousBytes: size };
+
+  try {
+    // Shift existing backups from highest index downward
+    const oldest = `${logPath}.${maxFiles}`;
+    if (existsSync(oldest)) {
+      try {
+        unlinkSync(oldest);
+      } catch {
+        // ignore
+      }
+    }
+    for (let idx = maxFiles - 1; idx >= 1; idx--) {
+      const src = `${logPath}.${idx}`;
+      const dst = `${logPath}.${idx + 1}`;
+      if (existsSync(src)) {
+        try {
+          renameSync(src, dst);
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const firstBackup = `${logPath}.1`;
+    if (copyTruncate) {
+      copyFileSync(logPath, firstBackup);
+      truncateSync(logPath, 0);
+    } else {
+      renameSync(logPath, firstBackup);
+    }
+    return { rotated: true, previousBytes: size };
+  } catch {
+    return { rotated: false, previousBytes: size };
+  }
+}
+
+export function rotateDaemonLogs(opts?: {
+  stdoutLog?: string;
+  stderrLog?: string;
+  maxBytes?: number;
+  maxFiles?: number;
+  copyTruncate?: boolean;
+}): { stdoutRotated: boolean; stderrRotated: boolean } {
+  const out = rotateLogFile(opts?.stdoutLog ?? REMOTE_STDOUT_LOG, opts);
+  const err = rotateLogFile(opts?.stderrLog ?? REMOTE_STDERR_LOG, opts);
+  return { stdoutRotated: out.rotated, stderrRotated: err.rotated };
+}
 
 const DEFAULT_REPO_ROOT = resolve(dirname(import.meta.path), "../..");
 
@@ -54,6 +133,10 @@ function xmlEscape(str: string): string {
 
 export interface LaunchdPlistOptions {
   label?: string;
+  /** Optional named profile (isolates state under ~/.gemini/aeolus/profiles/<profile>/). */
+  profile?: string;
+  /** Optional explicit AEOLUS_HOME override injected into service environment. */
+  aeolusHome?: string;
   /** Optional argv prefix (e.g. `["/usr/local/bin/aeolus"]` for compiled standalone binary). Overrides `bunBin` + `entryScript`. */
   execPrefix?: string[];
   bunBin: string;
@@ -76,14 +159,20 @@ export interface LaunchdPlistOptions {
  * silently in the background across terminal closes and sleep/wake cycles.
  */
 export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
-  const label = opts.label ?? LAUNCHD_LABEL;
+  const profilePaths = opts.profile
+    ? resolveProfilePaths({ profile: opts.profile, homeDir: opts.homeDir })
+    : null;
+  const label = opts.label ?? profilePaths?.launchdLabel ?? LAUNCHD_LABEL;
   const home = opts.homeDir ?? homedir();
-  const stdoutLog = opts.stdoutLog ?? REMOTE_STDOUT_LOG;
-  const stderrLog = opts.stderrLog ?? REMOTE_STDERR_LOG;
+  const stdoutLog = opts.stdoutLog ?? profilePaths?.stdoutLog ?? REMOTE_STDOUT_LOG;
+  const stderrLog = opts.stderrLog ?? profilePaths?.stderrLog ?? REMOTE_STDERR_LOG;
 
   const prefix = opts.execPrefix ?? [opts.bunBin, "run", opts.entryScript];
-  const args: string[] = [
-    ...prefix,
+  const args: string[] = [...prefix];
+  if (profilePaths?.profile) {
+    args.push("--profile", profilePaths.profile);
+  }
+  args.push(
     opts.withWeb ? "remote" : "gateway",
     "--daemon-child",
     "--no-qr",
@@ -95,7 +184,7 @@ export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
     opts.host,
     "--tunnel",
     opts.tunnelMode,
-  ];
+  );
   if (opts.withWeb && opts.withTelegram) args.push("--telegram");
   if (!opts.withWeb && opts.withTelegram) {
     // gateway subcommand already enables telegram
@@ -118,6 +207,19 @@ export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
   ).join(":");
 
   const argsXml = args.map((a) => `      <string>${xmlEscape(a)}</string>`).join("\n");
+  const envEntries: Array<[string, string]> = [
+    ["HOME", home],
+    ["PATH", pathParts],
+  ];
+  if (profilePaths?.profile) {
+    envEntries.push(["AEOLUS_PROFILE", profilePaths.profile]);
+    envEntries.push(["AEOLUS_HOME", opts.aeolusHome ?? profilePaths.aeolusDir]);
+  } else if (opts.aeolusHome) {
+    envEntries.push(["AEOLUS_HOME", opts.aeolusHome]);
+  }
+  const envXml = envEntries
+    .map(([k, v]) => `      <key>${xmlEscape(k)}</key>\n      <string>${xmlEscape(v)}</string>`)
+    .join("\n");
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -133,10 +235,7 @@ ${argsXml}
     <string>${xmlEscape(opts.cwd)}</string>
     <key>EnvironmentVariables</key>
     <dict>
-      <key>HOME</key>
-      <string>${xmlEscape(home)}</string>
-      <key>PATH</key>
-      <string>${xmlEscape(pathParts)}</string>
+${envXml}
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -178,13 +277,19 @@ function systemdQuote(arg: string): string {
  * for 24/7 VPS hosting (Ubuntu/Debian/etc.) surviving SSH disconnects and reboots with linger enabled.
  */
 export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
+  const profilePaths = opts.profile
+    ? resolveProfilePaths({ profile: opts.profile, homeDir: opts.homeDir })
+    : null;
   const home = opts.homeDir ?? homedir();
-  const stdoutLog = opts.stdoutLog ?? REMOTE_STDOUT_LOG;
-  const stderrLog = opts.stderrLog ?? REMOTE_STDERR_LOG;
+  const stdoutLog = opts.stdoutLog ?? profilePaths?.stdoutLog ?? REMOTE_STDOUT_LOG;
+  const stderrLog = opts.stderrLog ?? profilePaths?.stderrLog ?? REMOTE_STDERR_LOG;
 
   const prefix = opts.execPrefix ?? [opts.bunBin, "run", opts.entryScript];
-  const args: string[] = [
-    ...prefix,
+  const args: string[] = [...prefix];
+  if (profilePaths?.profile) {
+    args.push("--profile", profilePaths.profile);
+  }
+  args.push(
     opts.withWeb ? "remote" : "gateway",
     "--daemon-child",
     "--no-qr",
@@ -196,7 +301,7 @@ export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
     opts.host,
     "--tunnel",
     opts.tunnelMode,
-  ];
+  );
   if (opts.withWeb && opts.withTelegram) args.push("--telegram");
 
   const pathParts = Array.from(
@@ -213,17 +318,27 @@ export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
   ).join(":");
 
   const execStart = args.map(systemdQuote).join(" ");
+  const envLines = [
+    `Environment="HOME=${home}"`,
+    `Environment="PATH=${pathParts}"`,
+  ];
+  if (profilePaths?.profile) {
+    envLines.push(`Environment="AEOLUS_PROFILE=${profilePaths.profile}"`);
+    envLines.push(`Environment="AEOLUS_HOME=${opts.aeolusHome ?? profilePaths.aeolusDir}"`);
+  } else if (opts.aeolusHome) {
+    envLines.push(`Environment="AEOLUS_HOME=${opts.aeolusHome}"`);
+  }
+  const descSuffix = profilePaths?.profile ? ` [profile: ${profilePaths.profile}]` : "";
 
   return `[Unit]
-Description=Aeolus Remote Hub (First-Party Antigravity PWA + Tunnel + Telegram)
+Description=Aeolus Remote Hub${descSuffix} (First-Party Antigravity PWA + Tunnel + Telegram)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=${opts.cwd}
-Environment="HOME=${home}"
-Environment="PATH=${pathParts}"
+${envLines.join("\n")}
 ExecStart=${execStart}
 Restart=on-failure
 RestartSec=10
@@ -291,21 +406,31 @@ function getLaunchdDomain(): string {
 
 export async function getDaemonStatus(
   opts?: {
+    profile?: string;
     plistPath?: string;
     systemdUnitPath?: string;
     statePath?: string;
+    stdoutLog?: string;
+    stderrLog?: string;
     label?: string;
     platform?: NodeJS.Platform;
     runCommand?: CommandRunner;
   },
 ): Promise<DaemonStatusReport> {
+  const profilePaths = opts?.profile ? resolveProfilePaths({ profile: opts.profile }) : null;
   const platform = opts?.platform ?? process.platform;
   const servicePath =
     platform === "linux"
-      ? (opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
-      : (opts?.plistPath ?? LAUNCHD_PLIST_PATH);
-  const statePath = opts?.statePath ?? REMOTE_DAEMON_STATE_PATH;
-  const label = opts?.label ?? (platform === "linux" ? SYSTEMD_SERVICE_NAME : LAUNCHD_LABEL);
+      ? (opts?.systemdUnitPath ?? profilePaths?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts?.plistPath ?? profilePaths?.launchdPlistPath ?? LAUNCHD_PLIST_PATH);
+  const statePath = opts?.statePath ?? profilePaths?.daemonStatePath ?? REMOTE_DAEMON_STATE_PATH;
+  const stdoutLog = opts?.stdoutLog ?? profilePaths?.stdoutLog ?? REMOTE_STDOUT_LOG;
+  const stderrLog = opts?.stderrLog ?? profilePaths?.stderrLog ?? REMOTE_STDERR_LOG;
+  const label =
+    opts?.label ??
+    (platform === "linux"
+      ? (profilePaths?.systemdServiceName ?? SYSTEMD_SERVICE_NAME)
+      : (profilePaths?.launchdLabel ?? LAUNCHD_LABEL));
   const run = opts?.runCommand ?? defaultCommandRunner;
 
   const plistInstalled = existsSync(servicePath);
@@ -328,13 +453,16 @@ export async function getDaemonStatus(
     running,
     pid: running ? state!.pid : null,
     state,
-    stdoutLog: REMOTE_STDOUT_LOG,
-    stderrLog: REMOTE_STDERR_LOG,
+    stdoutLog,
+    stderrLog,
   };
 }
 
 export async function installAndStartDaemon(opts: {
   cwd: string;
+  profile?: string;
+  label?: string;
+  serviceName?: string;
   port?: number;
   host?: string;
   tunnelMode?: TunnelMode;
@@ -344,10 +472,14 @@ export async function installAndStartDaemon(opts: {
   plistPath?: string;
   systemdUnitPath?: string;
   remoteConfigPath?: string;
+  stdoutLog?: string;
+  stderrLog?: string;
   platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string; plistPath: string }> {
-  const cfg = loadRemoteConfig(opts.remoteConfigPath);
+  const profilePaths = opts.profile ? resolveProfilePaths({ profile: opts.profile }) : null;
+  const remoteConfigPath = opts.remoteConfigPath ?? profilePaths?.remoteConfigPath;
+  const cfg = loadRemoteConfig(remoteConfigPath);
   const port = opts.port ?? cfg.webPort;
   const tunnelMode = opts.tunnelMode ?? cfg.tunnelMode ?? "auto";
   // Harden tunneled daemons to loopback by default unless an explicit host override is provided
@@ -356,10 +488,15 @@ export async function installAndStartDaemon(opts: {
   const withTelegram = opts.withTelegram ?? true;
   const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
   const platform = opts.platform ?? process.platform;
+  const effectiveProfile = profilePaths?.profile ?? ACTIVE_PROFILE_PATHS.profile;
+  const launchdLabel = opts.label ?? profilePaths?.launchdLabel ?? LAUNCHD_LABEL;
+  const systemdService = opts.serviceName ?? profilePaths?.systemdServiceName ?? SYSTEMD_SERVICE_NAME;
+  const stdoutLog = opts.stdoutLog ?? profilePaths?.stdoutLog ?? REMOTE_STDOUT_LOG;
+  const stderrLog = opts.stderrLog ?? profilePaths?.stderrLog ?? REMOTE_STDERR_LOG;
   const plistPath =
     platform === "linux"
-      ? (opts.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
-      : (opts.plistPath ?? LAUNCHD_PLIST_PATH);
+      ? (opts.systemdUnitPath ?? profilePaths?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts.plistPath ?? profilePaths?.launchdPlistPath ?? LAUNCHD_PLIST_PATH);
   const run = opts.runCommand ?? defaultCommandRunner;
 
   saveRemoteConfig(
@@ -369,7 +506,7 @@ export async function installAndStartDaemon(opts: {
       tunnelMode,
       daemonCwd: opts.cwd,
     },
-    opts.remoteConfigPath,
+    remoteConfigPath,
   );
 
   const bunBin =
@@ -383,11 +520,16 @@ export async function installAndStartDaemon(opts: {
   const entryScript = join(repoRoot, "src", "index.tsx");
   const execPrefix = resolveSelfInvocation({ repoRoot, bunBin });
 
-  mkdirSync(REMOTE_LOGS_DIR, { recursive: true });
+  mkdirSync(dirname(stdoutLog), { recursive: true });
+  mkdirSync(dirname(stderrLog), { recursive: true });
   mkdirSync(dirname(plistPath), { recursive: true });
+  // Rotate oversized logs before handing off to launchd / systemd
+  rotateDaemonLogs({ stdoutLog, stderrLog, copyTruncate: false });
 
   if (platform === "linux") {
     const unit = buildSystemdUnitFile({
+      profile: effectiveProfile,
+      aeolusHome: profilePaths?.aeolusDir ?? (effectiveProfile ? AEOLUS_DIR : undefined),
       execPrefix,
       bunBin,
       entryScript,
@@ -397,6 +539,8 @@ export async function installAndStartDaemon(opts: {
       tunnelMode,
       withWeb,
       withTelegram,
+      stdoutLog,
+      stderrLog,
     });
     writeFileSync(plistPath, unit, "utf8");
 
@@ -410,7 +554,7 @@ export async function installAndStartDaemon(opts: {
       };
     }
 
-    const enable = await run(["systemctl", "--user", "enable", "--now", SYSTEMD_SERVICE_NAME]);
+    const enable = await run(["systemctl", "--user", "enable", "--now", systemdService]);
     if (enable.exitCode !== 0) {
       const err = (enable.stderr || enable.stdout || "systemctl enable failed").split("\n")[0];
       return {
@@ -432,12 +576,15 @@ export async function installAndStartDaemon(opts: {
 
     return {
       ok: true,
-      message: `Installed & started systemd user daemon (${SYSTEMD_SERVICE_NAME})${lingerHint}`,
+      message: `Installed & started systemd user daemon (${systemdService})${lingerHint}`,
       plistPath,
     };
   }
 
   const xml = buildLaunchdPlistXml({
+    label: launchdLabel,
+    profile: effectiveProfile,
+    aeolusHome: profilePaths?.aeolusDir ?? (effectiveProfile ? AEOLUS_DIR : undefined),
     execPrefix,
     bunBin,
     entryScript,
@@ -447,6 +594,8 @@ export async function installAndStartDaemon(opts: {
     tunnelMode,
     withWeb,
     withTelegram,
+    stdoutLog,
+    stderrLog,
   });
   writeFileSync(plistPath, xml, "utf8");
 
@@ -460,7 +609,7 @@ export async function installAndStartDaemon(opts: {
 
   const domain = getLaunchdDomain();
   // Cleanly unload any existing instance first so plist edits take effect
-  await run(["/bin/launchctl", "bootout", `${domain}/${LAUNCHD_LABEL}`]);
+  await run(["/bin/launchctl", "bootout", `${domain}/${launchdLabel}`]);
 
   const boot = await run(["/bin/launchctl", "bootstrap", domain, plistPath]);
   if (boot.exitCode !== 0) {
@@ -471,16 +620,19 @@ export async function installAndStartDaemon(opts: {
       return { ok: false, message: `Installed plist at ${plistPath} but launchctl failed: ${err}`, plistPath };
     }
   }
-  await run(["/bin/launchctl", "kickstart", "-k", `${domain}/${LAUNCHD_LABEL}`]);
+  await run(["/bin/launchctl", "kickstart", "-k", `${domain}/${launchdLabel}`]);
 
   return {
     ok: true,
-    message: `Installed & started background daemon (${LAUNCHD_LABEL}) — runs on login & survives terminal close`,
+    message: `Installed & started background daemon (${launchdLabel}) — runs on login & survives terminal close`,
     plistPath,
   };
 }
 
 export async function stopDaemon(opts?: {
+  profile?: string;
+  label?: string;
+  serviceName?: string;
   plistPath?: string;
   systemdUnitPath?: string;
   statePath?: string;
@@ -488,19 +640,22 @@ export async function stopDaemon(opts?: {
   platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string }> {
+  const profilePaths = opts?.profile ? resolveProfilePaths({ profile: opts.profile }) : null;
   const platform = opts?.platform ?? process.platform;
-  const plistPath = opts?.plistPath ?? LAUNCHD_PLIST_PATH;
-  const unitPath = opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH;
-  const statePath = opts?.statePath ?? REMOTE_DAEMON_STATE_PATH;
-  const pidPath = opts?.pidPath ?? REMOTE_DAEMON_PID_PATH;
+  const launchdLabel = opts?.label ?? profilePaths?.launchdLabel ?? LAUNCHD_LABEL;
+  const systemdService = opts?.serviceName ?? profilePaths?.systemdServiceName ?? SYSTEMD_SERVICE_NAME;
+  const plistPath = opts?.plistPath ?? profilePaths?.launchdPlistPath ?? LAUNCHD_PLIST_PATH;
+  const unitPath = opts?.systemdUnitPath ?? profilePaths?.systemdUnitPath ?? SYSTEMD_UNIT_PATH;
+  const statePath = opts?.statePath ?? profilePaths?.daemonStatePath ?? REMOTE_DAEMON_STATE_PATH;
+  const pidPath = opts?.pidPath ?? profilePaths?.daemonPidPath ?? REMOTE_DAEMON_PID_PATH;
   const run = opts?.runCommand ?? defaultCommandRunner;
 
   let stoppedSomething = false;
   if (platform === "darwin" && existsSync(plistPath)) {
-    const res = await run(["/bin/launchctl", "bootout", `${getLaunchdDomain()}/${LAUNCHD_LABEL}`]);
+    const res = await run(["/bin/launchctl", "bootout", `${getLaunchdDomain()}/${launchdLabel}`]);
     if (res.exitCode === 0) stoppedSomething = true;
   } else if (platform === "linux" && existsSync(unitPath)) {
-    const res = await run(["systemctl", "--user", "stop", SYSTEMD_SERVICE_NAME]);
+    const res = await run(["systemctl", "--user", "stop", systemdService]);
     if (res.exitCode === 0) stoppedSomething = true;
   }
 
@@ -532,6 +687,9 @@ export async function stopDaemon(opts?: {
 }
 
 export async function uninstallDaemon(opts?: {
+  profile?: string;
+  label?: string;
+  serviceName?: string;
   plistPath?: string;
   systemdUnitPath?: string;
   statePath?: string;
@@ -539,15 +697,17 @@ export async function uninstallDaemon(opts?: {
   platform?: NodeJS.Platform;
   runCommand?: CommandRunner;
 }): Promise<{ ok: boolean; message: string }> {
+  const profilePaths = opts?.profile ? resolveProfilePaths({ profile: opts.profile }) : null;
   const platform = opts?.platform ?? process.platform;
+  const systemdService = opts?.serviceName ?? profilePaths?.systemdServiceName ?? SYSTEMD_SERVICE_NAME;
   const servicePath =
     platform === "linux"
-      ? (opts?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
-      : (opts?.plistPath ?? LAUNCHD_PLIST_PATH);
+      ? (opts?.systemdUnitPath ?? profilePaths?.systemdUnitPath ?? SYSTEMD_UNIT_PATH)
+      : (opts?.plistPath ?? profilePaths?.launchdPlistPath ?? LAUNCHD_PLIST_PATH);
   const run = opts?.runCommand ?? defaultCommandRunner;
 
   if (platform === "linux") {
-    await run(["systemctl", "--user", "disable", "--now", SYSTEMD_SERVICE_NAME]);
+    await run(["systemctl", "--user", "disable", "--now", systemdService]);
   }
   await stopDaemon(opts);
   if (existsSync(servicePath)) {
@@ -567,6 +727,21 @@ export async function uninstallDaemon(opts?: {
   return { ok: true, message: `Uninstalled launchd service (${servicePath})` };
 }
 
+function readTailChunk(file: string, maxBytes = TAIL_READ_WINDOW_BYTES): string {
+  const stat = statSync(file);
+  if (stat.size <= 0) return "";
+  const len = Math.min(stat.size, maxBytes);
+  const start = stat.size - len;
+  const buf = Buffer.allocUnsafe(len);
+  const fd = openSync(file, "r");
+  try {
+    const bytesRead = readSync(fd, buf, 0, len, start);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function readDaemonLogs(lines = 40, logPath = REMOTE_STDOUT_LOG, errPath = REMOTE_STDERR_LOG): string {
   const out: string[] = [];
   for (const [label, file] of [
@@ -575,7 +750,7 @@ export function readDaemonLogs(lines = 40, logPath = REMOTE_STDOUT_LOG, errPath 
   ] as const) {
     if (!existsSync(file)) continue;
     try {
-      const content = readFileSync(file, "utf8").trim();
+      const content = readTailChunk(file).trim();
       if (!content) continue;
       const tail = content.split("\n").slice(-lines);
       out.push(`── ${label} (${file}) ──`);

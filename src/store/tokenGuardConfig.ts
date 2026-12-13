@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 
 export type SecurityGuardAction = "ask" | "deny" | "warn";
@@ -78,7 +78,7 @@ export function saveTokenGuardConfig(
 ): TokenGuardConfig {
   const next = { ...loadTokenGuardConfig(configPath), ...patch };
   try {
-    mkdirSync(AEOLUS_DIR, { recursive: true });
+    mkdirSync(dirname(configPath), { recursive: true });
     const tmp = `${configPath}.tmp.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
     renameSync(tmp, configPath);

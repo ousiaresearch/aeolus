@@ -50,25 +50,35 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
+def aeolus_home() -> Path:
+    override = os.environ.get("AEOLUS_HOME", "").strip()
+    if override:
+        return Path(override).expanduser()
+    profile = os.environ.get("AEOLUS_PROFILE", "").strip()
+    if profile and profile.lower() != "default" and "/" not in profile and ".." not in profile:
+        return Path.home() / ".gemini" / "aeolus" / "profiles" / profile
+    return Path.home() / ".gemini" / "aeolus"
+
+
 def config_path() -> Path:
     override = os.environ.get("AEOLUS_GUARD_CONFIG", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".gemini" / "aeolus" / "token-guard.json"
+    return aeolus_home() / "token-guard.json"
 
 
 def verify_ledger_path() -> Path:
     override = os.environ.get("AEOLUS_VERIFY_LEDGER_PATH", "").strip()
     if override:
         return Path(override).expanduser()
-    return Path.home() / ".gemini" / "aeolus" / "verify-ledger.json"
+    return aeolus_home() / "verify-ledger.json"
 
 
 def guardrail_state_path(payload: dict[str, Any]) -> Path:
     art_dir = payload.get("artifactDirectoryPath")
     if isinstance(art_dir, str) and art_dir.strip():
         return Path(art_dir).expanduser() / "scratch" / ".guardrail_state.json"
-    return Path.home() / ".gemini" / "aeolus" / ".guardrail_state.json"
+    return aeolus_home() / ".guardrail_state.json"
 
 
 def load_json_dict(path: Path) -> dict[str, Any]:
