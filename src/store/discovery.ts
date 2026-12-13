@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
@@ -27,6 +27,9 @@ export interface AgyTuiConfig {
   showThoughtCloud: boolean;
   soundEnabled: boolean;
   effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  defaultMode?: "default" | "accept-edits" | "auto" | "plan";
+  pivotPreference?: "auto" | "gemini" | "claude";
+  importSources?: Array<"hermes" | "claude" | "codex">;
   setupCompletedAt?: string;
   configVersion?: number;
 }
@@ -45,10 +48,10 @@ export const DEFAULT_TUI_CONFIG: AgyTuiConfig = {
   soundEnabled: false,
 };
 
-export function loadTuiConfig(): AgyTuiConfig {
+export function loadTuiConfig(configPath = AGY_TUI_CONFIG_PATH): AgyTuiConfig {
   try {
-    if (!existsSync(AGY_TUI_CONFIG_PATH)) return { ...DEFAULT_TUI_CONFIG };
-    const parsed = JSON.parse(readFileSync(AGY_TUI_CONFIG_PATH, "utf8")) as Partial<AgyTuiConfig>;
+    if (!existsSync(configPath)) return { ...DEFAULT_TUI_CONFIG };
+    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Partial<AgyTuiConfig>;
     return {
       ...DEFAULT_TUI_CONFIG,
       ...parsed,
@@ -58,11 +61,16 @@ export function loadTuiConfig(): AgyTuiConfig {
   }
 }
 
-export function saveTuiConfig(patch: Partial<AgyTuiConfig>): AgyTuiConfig {
-  const next = { ...loadTuiConfig(), ...patch };
+export function saveTuiConfig(
+  patch: Partial<AgyTuiConfig>,
+  configPath = AGY_TUI_CONFIG_PATH,
+): AgyTuiConfig {
+  const next = { ...loadTuiConfig(configPath), ...patch };
   try {
     mkdirSync(AGY_TUI_DIR, { recursive: true });
-    writeFileSync(AGY_TUI_CONFIG_PATH, JSON.stringify(next, null, 2) + "\n", "utf8");
+    const tmp = `${configPath}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n", "utf8");
+    renameSync(tmp, configPath);
   } catch {
     // non-fatal if read-only
   }

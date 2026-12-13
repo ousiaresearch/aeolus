@@ -57,6 +57,13 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     source: "cockpit",
   },
   {
+    cmd: "/setup",
+    usage: "[section|--quick|--express]",
+    desc: "Open interactive setup wizard (auth | plugin | theme | model | identity | mcp | import)",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
     cmd: "/theme",
     usage: "[id]",
     desc: "Switch or list elemental themes (e.g. /theme carbon-6)",

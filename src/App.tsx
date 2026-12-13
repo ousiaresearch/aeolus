@@ -5,6 +5,7 @@ import {
   useSelectionHandler,
   useTerminalDimensions,
 } from "@opentui/react";
+import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgyAcpClient } from "./acp/client.js";
@@ -26,6 +27,13 @@ import { TopBar } from "./components/TopBar.js";
 import { loadEikonAsset } from "./eikon/parser.js";
 import { isModalLayer, resolveActiveFocusLayer } from "./keys/focusLayers.js";
 import {
+  isSetupSectionId,
+  type SetupMode,
+  type SetupSectionId,
+} from "./setup/cliArgs.js";
+import { needsSetupSchemaNudge } from "./setup/configBackup.js";
+import { SetupWizard } from "./setup/SetupWizard.js";
+import {
   appReducer,
   createInitialAppState,
   type AppState,
@@ -34,6 +42,7 @@ import {
 } from "./store/appStore.js";
 import { willBustWarmCache } from "./store/cacheClock.js";
 import {
+  AGY_TUI_CONFIG_PATH,
   discoverLocalCustomizations,
   loadTuiConfig,
   readGitBranchFast,
@@ -107,6 +116,11 @@ export function App({
   const [slashSelectedIdx, setSlashSelectedIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [historyIdx, setHistoryIdx] = useState<number | null>(null);
+  const [setupLaunchOpts, setSetupLaunchOpts] = useState<{
+    mode?: SetupMode;
+    section?: SetupSectionId;
+    reset?: boolean;
+  }>({ mode: "reconfigure" });
   const clientRef = useRef<AgyAcpClient | null>(null);
   const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const soundRef = useRef(state.soundEnabled);
@@ -160,6 +174,14 @@ export function App({
     }, 3200);
     return () => clearTimeout(timer);
   }, [state.toast?.id, isOffline]);
+
+  // Subtle one-time configVersion / setup nudge for existing pre-setup configs (never hijacks)
+  useEffect(() => {
+    if (isOffline) return;
+    if (needsSetupSchemaNudge(savedCfg, existsSync(AGY_TUI_CONFIG_PATH))) {
+      showToast("Tip: Run /setup --quick to calibrate quota, guardrails & themes", "info");
+    }
+  }, [isOffline, savedCfg, showToast]);
 
   const handleDraftChange = useCallback((val: string) => {
     setDraft(val);
@@ -655,6 +677,26 @@ export function App({
           dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
           return;
         }
+        if (lower === "/setup") {
+          const tokens = arg
+            .split(/\s+/)
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean);
+          const nextOpts: { mode?: SetupMode; section?: SetupSectionId; reset?: boolean } = {
+            mode: "reconfigure",
+          };
+          for (const tok of tokens) {
+            if (tok === "--quick" || tok === "quick") nextOpts.mode = "quick";
+            else if (tok === "--express" || tok === "express") nextOpts.mode = "express";
+            else if (tok === "--full" || tok === "full") nextOpts.mode = "full";
+            else if (tok === "--minimal" || tok === "minimal") nextOpts.mode = "minimal";
+            else if (tok === "--reset" || tok === "reset") nextOpts.reset = true;
+            else if (isSetupSectionId(tok)) nextOpts.section = tok;
+          }
+          setSetupLaunchOpts(nextOpts);
+          dispatch({ type: "SET_OVERLAY", overlay: "setup" });
+          return;
+        }
         if (lower === "/pivot") {
           await handleSmartPivot(arg || undefined);
           return;
@@ -900,6 +942,9 @@ export function App({
       } else if (actionId === "overlay:sessions") {
         void refreshSessions();
         dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
+      } else if (actionId === "overlay:setup") {
+        setSetupLaunchOpts({ mode: "reconfigure" });
+        dispatch({ type: "SET_OVERLAY", overlay: "setup" });
       } else if (actionId === "overlay:diagnostics") {
         dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
       } else if (actionId === "cmd:pivot") {
@@ -1350,6 +1395,65 @@ export function App({
             }
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "setup" && !state.pendingPermission ? (
+        <SetupWizard
+          cwd={cwd}
+          variant="overlay"
+          mode={setupLaunchOpts.mode}
+          section={setupLaunchOpts.section}
+          reset={setupLaunchOpts.reset}
+          disableAnimation={isOffline}
+          onRequestLogin={async () => {
+            try {
+              await renderer.suspend();
+              const proc = Bun.spawnSync(["agy", "acp", "--login"], {
+                stdin: "inherit",
+                stdout: "inherit",
+                stderr: "inherit",
+              });
+              await renderer.resume();
+              return {
+                ok: proc.exitCode === 0,
+                message:
+                  proc.exitCode === 0
+                    ? "agy acp --login completed"
+                    : `agy acp --login exited with code ${proc.exitCode}`,
+              };
+            } catch (err) {
+              try {
+                await renderer.resume();
+              } catch {
+                // ignore
+              }
+              return {
+                ok: false,
+                message: err instanceof Error ? err.message : String(err),
+              };
+            }
+          }}
+          onComplete={(result) => {
+            invalidateThemeCache();
+            dispatch({
+              type: "APPLY_SETUP_CONFIG",
+              themeId: result.config.theme,
+              autoThemeByModel: result.config.autoThemeByModel,
+              eikonPreset: result.config.eikonPreset,
+              effort: result.config.effort ?? state.effort,
+              tokenGuard: result.tokenGuard,
+              customizations: discoverLocalCustomizations(cwd),
+            });
+            showToast(
+              `Setup saved · ${result.config.theme} · pin ${fmtTokens(result.tokenGuard.softContextPinTokens)}/${fmtTokens(result.tokenGuard.hardContextPinTokens)}`,
+              "success",
+            );
+          }}
+          onAbort={() => {
+            dispatch({ type: "SET_OVERLAY", overlay: null });
+            showToast("Setup cancelled — config unchanged", "info");
+          }}
         />
       ) : null}
     </box>

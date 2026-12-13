@@ -54,7 +54,7 @@ export interface TurnUsageSnapshot {
   usage: AcpTurnUsage;
 }
 
-export type ActiveOverlay = "model_picker" | "session_switcher" | "diagnostics" | null;
+export type ActiveOverlay = "model_picker" | "session_switcher" | "diagnostics" | "setup" | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface AppState {
@@ -123,6 +123,15 @@ export type AppAction =
   | { type: "SET_EFFORT"; effort: ReasoningEffort }
   | { type: "SET_QUOTA"; quota: FirstPartyQuotaSnapshot }
   | { type: "SET_TOKEN_GUARD"; config: TokenGuardConfig }
+  | {
+      type: "APPLY_SETUP_CONFIG";
+      themeId: string;
+      autoThemeByModel: boolean;
+      eikonPreset: "braille" | "d30";
+      effort: ReasoningEffort;
+      tokenGuard: TokenGuardConfig;
+      customizations?: LocalCustomizations;
+    }
   | { type: "SET_REFRESHING_SESSIONS"; refreshing: boolean }
   | { type: "SET_AGENT_INFO"; info: string }
   | { type: "SET_ACTIVITY"; activity: AgentActivityState; note?: string }
@@ -344,6 +353,21 @@ export function appReducer(state: AppState, action: AppAction): AppState {
           ...state.cacheClock,
           warmTtlSeconds: action.config.coldCacheIdleSeconds,
         },
+      };
+    case "APPLY_SETUP_CONFIG":
+      return {
+        ...state,
+        themeId: action.themeId,
+        autoThemeByModel: action.autoThemeByModel,
+        eikonPreset: action.eikonPreset,
+        effort: action.effort,
+        tokenGuard: action.tokenGuard,
+        cacheClock: {
+          ...state.cacheClock,
+          warmTtlSeconds: action.tokenGuard.coldCacheIdleSeconds,
+        },
+        customizations: action.customizations ?? state.customizations,
+        activeOverlay: null,
       };
     case "SET_REFRESHING_SESSIONS":
       return { ...state, isRefreshingSessions: action.refreshing };

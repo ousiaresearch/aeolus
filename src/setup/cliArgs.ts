@@ -1,0 +1,202 @@
+import { resolve } from "node:path";
+import { formatBucketSummary } from "../store/quota.js";
+import { fmtTokens } from "../utils/format.js";
+import type { PreflightReport } from "./preflight.js";
+
+export const SETUP_SECTIONS = [
+  "auth",
+  "plugin",
+  "theme",
+  "model",
+  "identity",
+  "mcp",
+  "import",
+] as const;
+
+export type SetupSectionId = (typeof SETUP_SECTIONS)[number];
+export type SetupMode = "first-run" | "express" | "full" | "quick" | "reconfigure" | "minimal";
+
+export interface ParsedCliArgs {
+  command: "run" | "setup" | "help";
+  cwd: string;
+  theme?: string;
+  preset?: "braille" | "d30";
+  resumeSessionId?: string;
+  extraAcpArgs: string[];
+  setup: {
+    section?: SetupSectionId;
+    mode?: SetupMode;
+    reset: boolean;
+    nonInteractive: boolean;
+  };
+}
+
+export function isSetupSectionId(value: string): value is SetupSectionId {
+  return (SETUP_SECTIONS as readonly string[]).includes(value);
+}
+
+export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCliArgs {
+  let command: "run" | "setup" | "help" = "run";
+  let cwd = baseCwd;
+  let theme: string | undefined;
+  let preset: "braille" | "d30" | undefined;
+  let resumeSessionId: string | undefined;
+  const extraAcpArgs: string[] = [];
+  const setup: ParsedCliArgs["setup"] = {
+    reset: false,
+    nonInteractive: false,
+  };
+
+  let startIdx = 0;
+  if (argv[0] === "setup") {
+    command = "setup";
+    startIdx = 1;
+    if (argv[1] && !argv[1].startsWith("-") && isSetupSectionId(argv[1].toLowerCase())) {
+      setup.section = argv[1].toLowerCase() as SetupSectionId;
+      startIdx = 2;
+    }
+  }
+
+  for (let i = startIdx; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h" || a === "--help") {
+      command = "help";
+      return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup };
+    } else if (a === "--cwd" && argv[i + 1]) {
+      cwd = resolve(argv[++i]);
+    } else if (a === "--theme" && argv[i + 1]) {
+      theme = argv[++i];
+    } else if (a === "--preset" && argv[i + 1]) {
+      const p = argv[++i];
+      if (p === "braille" || p === "d30") preset = p;
+    } else if ((a === "--resume" || a === "-r") && argv[i + 1]) {
+      resumeSessionId = argv[++i];
+    } else if (a === "--sandbox") {
+      extraAcpArgs.push("--sandbox");
+    } else if (a === "--yolo" || a === "--dangerously-skip-permissions") {
+      extraAcpArgs.push("--dangerously-skip-permissions");
+    } else if (a === "--agent" && argv[i + 1]) {
+      extraAcpArgs.push("--agent", argv[++i]);
+    } else if (a === "--add-dir" && argv[i + 1]) {
+      extraAcpArgs.push("--add-dir", resolve(argv[++i]));
+    } else if (command === "setup") {
+      if (a === "--express") setup.mode = "express";
+      else if (a === "--full") setup.mode = "full";
+      else if (a === "--quick") setup.mode = "quick";
+      else if (a === "--minimal") setup.mode = "minimal";
+      else if (a === "--reset") setup.reset = true;
+      else if (a === "--non-interactive" || a === "--ci") setup.nonInteractive = true;
+      else if (!a.startsWith("-") && !setup.section && isSetupSectionId(a.toLowerCase())) {
+        setup.section = a.toLowerCase() as SetupSectionId;
+      }
+    }
+  }
+
+  return { command, cwd, theme, preset, resumeSessionId, extraAcpArgs, setup };
+}
+
+export function isNonInteractiveSetup(
+  opts: ParsedCliArgs["setup"],
+  stdinIsTTY: boolean = Boolean(process.stdin.isTTY),
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    opts.nonInteractive ||
+    !stdinIsTTY ||
+    env.AGY_TUI_NONINTERACTIVE === "1" ||
+    env.CI === "true"
+  );
+}
+
+/**
+ * Clean plain-text diagnostics and next-step commands for CI, piped shells,
+ * or `agy-tui setup --non-interactive` (never attempts to launch OpenTUI).
+ */
+export function formatNonInteractiveSetupReport(report: PreflightReport): {
+  text: string;
+  exitCode: 0 | 1;
+} {
+  const lines: string[] = [];
+  const nextSteps: string[] = [];
+
+  lines.push("agy-tui setup — non-interactive readiness check");
+  lines.push("────────────────────────────────────────────────────────────");
+
+  if (report.agyBinary.found) {
+    lines.push(
+      `  ✓ agy binary      ${report.agyBinary.version ?? "found"} (${report.agyBinary.path})`,
+    );
+  } else {
+    lines.push("  ✖ agy binary      not found on PATH");
+    nextSteps.push("Install Antigravity CLI (agy) and verify `which agy`.");
+  }
+
+  if (report.authenticated) {
+    const g = `Gemini ${formatBucketSummary(report.quota.gemini?.weekly ?? report.quota.gemini?.fiveHour)}`;
+    const c = `Claude/GPT ${formatBucketSummary(report.quota.thirdParty?.weekly ?? report.quota.thirdParty?.fiveHour)}`;
+    lines.push(`  ✓ First-party auth active (${g} | ${c})`);
+  } else {
+    lines.push(`  ⚠ First-party auth ${report.quota.error ?? "not verified"}`);
+    nextSteps.push("agy acp --login");
+  }
+
+  if (report.plugin.installed && report.plugin.enabled) {
+    lines.push(
+      `  ✓ agy-token-guard installed${report.plugin.version ? ` v${report.plugin.version}` : ""} (soft ${fmtTokens(report.currentTokenGuard.softContextPinTokens)} / hard ${fmtTokens(report.currentTokenGuard.hardContextPinTokens)})`,
+    );
+  } else {
+    lines.push("  ⚠ agy-token-guard not installed or disabled");
+    nextSteps.push("bun run install:token-guard");
+  }
+
+  lines.push(
+    `  ● Theme / Eikon   ${report.currentConfig.theme} · ${report.currentConfig.eikonPreset} · autoMorph=${report.currentConfig.autoThemeByModel ? "on" : "off"} · ${report.eikonCatalogCount} .eikon assets`,
+  );
+
+  const existingIdentity = report.identityFiles.filter((f) => f.exists);
+  const idTokens = existingIdentity.reduce((acc, f) => acc + f.tokens, 0);
+  if (existingIdentity.length > 0) {
+    lines.push(
+      `  ✓ Identity files  ${existingIdentity.map((f) => f.name).join(", ")} (~${idTokens} tok)`,
+    );
+  } else {
+    lines.push("  ○ Identity files  none configured (0 extra cached tokens)");
+  }
+
+  const activeHeavyMcps = report.mcpServers.filter((m) => !m.disabled && m.heavyHint);
+  if (report.mcpServers.length === 0) {
+    lines.push("  ○ MCP servers     none configured");
+  } else if (activeHeavyMcps.length > 0) {
+    lines.push(
+      `  ⚠ MCP hygiene     ${report.mcpServers.length} configured (${activeHeavyMcps.map((m) => m.name).join(", ")} active with high tool budget)`,
+    );
+    for (const m of activeHeavyMcps) {
+      nextSteps.push(`agy mcp disable ${m.name}   # ${m.heavyHint}`);
+    }
+  } else {
+    lines.push(`  ✓ MCP hygiene     ${report.mcpServers.length} configured, no heavy warnings`);
+  }
+
+  const detectedForeign = report.foreignAgents.filter((a) => a.exists);
+  if (detectedForeign.length > 0) {
+    lines.push(
+      `  ○ Foreign agents  ${detectedForeign.map((a) => `${a.id} (${a.skillCount} skills, ${a.sessionCount} sessions)`).join(" · ")} [non-secret scan]`,
+    );
+  }
+
+  lines.push("────────────────────────────────────────────────────────────");
+  if (nextSteps.length > 0) {
+    lines.push("Suggested next commands:");
+    for (const step of nextSteps) {
+      lines.push(`  $ ${step}`);
+    }
+  } else {
+    lines.push("All core checks ready. Run `agy-tui` in an interactive terminal to launch.");
+  }
+
+  const ok = report.agyBinary.found && report.authenticated;
+  return {
+    text: lines.join("\n") + "\n",
+    exitCode: ok ? 0 : 1,
+  };
+}

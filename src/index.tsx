@@ -1,23 +1,29 @@
-import { createCliRenderer } from "@opentui/core";
+import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
-import { resolve } from "node:path";
+import { useState } from "react";
 import { App } from "./App.js";
+import {
+  formatNonInteractiveSetupReport,
+  isNonInteractiveSetup,
+  parseCliArgs,
+  SETUP_SECTIONS,
+  type ParsedCliArgs,
+} from "./setup/cliArgs.js";
+import { needsFirstRunSetup } from "./setup/configBackup.js";
+import { runSetupPreflight } from "./setup/preflight.js";
+import { SetupWizard } from "./setup/SetupWizard.js";
 import { getAllThemes } from "./themes/builtins.js";
 
-function parseArgs(argv: string[]) {
-  let cwd = process.cwd();
-  let theme: string | undefined;
-  let preset: "braille" | "d30" | undefined;
-  let resumeSessionId: string | undefined;
-  const extraAcpArgs: string[] = [];
+function printHelp() {
+  const themes = getAllThemes()
+    .map((t) => t.id)
+    .join(", ");
+  const sections = SETUP_SECTIONS.join(" | ");
+  console.log(`agy-tui — Antigravity Elemental OpenTUI Cockpit (agy acp + Risomorphism-1911)
 
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "-h" || a === "--help") {
-      const themes = getAllThemes().map((t) => t.id).join(", ");
-      console.log(`agy-tui — Antigravity Elemental OpenTUI Cockpit (agy acp + Risomorphism-1911)
-
-Usage: agy-tui [options]
+Usage:
+  agy-tui [options]
+  agy-tui setup [section] [setup-options]
 
 Options:
   --cwd <path>          Working directory for the session (default: current dir)
@@ -29,55 +35,148 @@ Options:
   --agent <name>        Start agy acp with a specific custom agent
   --add-dir <path>      Add extra workspace directory (repeatable)
   -h, --help            Show this help
+
+Setup Subcommand:
+  agy-tui setup [${sections}]
+  --express             Fast ~10s setup (auth, token-guard, elemental theme)
+  --full                Full 6-section guided onboarding
+  --quick               Configure missing/uncalibrated fields only
+  --minimal             Write clean defaults (blank slate)
+  --reset               Reset defaults after creating a timestamped backup
+  --non-interactive     Print plain-text readiness report & exit (auto in non-TTY/CI)
 `);
-      process.exit(0);
-    } else if (a === "--cwd" && argv[i + 1]) {
-      cwd = resolve(argv[++i]);
-    } else if (a === "--theme" && argv[i + 1]) {
-      theme = argv[++i];
-    } else if (a === "--preset" && argv[i + 1]) {
-      const p = argv[++i];
-      if (p === "braille" || p === "d30") preset = p;
-    } else if ((a === "--resume" || a === "-r") && argv[i + 1]) {
-      resumeSessionId = argv[++i];
-    } else if (a === "--sandbox") {
-      extraAcpArgs.push("--sandbox");
-    } else if (a === "--yolo" || a === "--dangerously-skip-permissions") {
-      extraAcpArgs.push("--dangerously-skip-permissions");
-    } else if (a === "--agent" && argv[i + 1]) {
-      extraAcpArgs.push("--agent", argv[++i]);
-    } else if (a === "--add-dir" && argv[i + 1]) {
-      extraAcpArgs.push("--add-dir", resolve(argv[++i]));
+}
+
+async function runInteractiveLogin(renderer: CliRenderer): Promise<{ ok: boolean; message: string }> {
+  try {
+    await renderer.suspend();
+    const proc = Bun.spawnSync(["agy", "acp", "--login"], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    await renderer.resume();
+    return {
+      ok: proc.exitCode === 0,
+      message:
+        proc.exitCode === 0
+          ? "agy acp --login completed"
+          : `agy acp --login exited with code ${proc.exitCode}`,
+    };
+  } catch (err) {
+    try {
+      await renderer.resume();
+    } catch {
+      // ignore
     }
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+interface BootstrapRootProps {
+  opts: ParsedCliArgs;
+  renderer: CliRenderer;
+  startInSetup: boolean;
+  explicitSetupCommand: boolean;
+  onExit: (code?: number) => void;
+}
+
+function BootstrapRoot({
+  opts,
+  renderer,
+  startInSetup,
+  explicitSetupCommand,
+  onExit,
+}: BootstrapRootProps) {
+  const [inSetup, setInSetup] = useState(startInSetup);
+  const [resolvedTheme, setResolvedTheme] = useState<string | undefined>(opts.theme);
+  const [resolvedPreset, setResolvedPreset] = useState<"braille" | "d30" | undefined>(opts.preset);
+
+  if (inSetup) {
+    return (
+      <SetupWizard
+        cwd={opts.cwd}
+        variant="standalone"
+        mode={opts.setup.mode ?? (explicitSetupCommand ? "reconfigure" : "first-run")}
+        section={opts.setup.section}
+        reset={opts.setup.reset}
+        onRequestLogin={() => runInteractiveLogin(renderer)}
+        onComplete={(result, action) => {
+          if (action === "exit") {
+            onExit(0);
+            return;
+          }
+          setResolvedTheme(opts.theme ?? result.config.theme);
+          setResolvedPreset(opts.preset ?? result.config.eikonPreset);
+          setInSetup(false);
+        }}
+        onAbort={() => {
+          if (explicitSetupCommand) {
+            onExit(0);
+          } else {
+            // Bare first-run: allow skipping straight into Chat without mutating config
+            setInSetup(false);
+          }
+        }}
+      />
+    );
   }
 
-  return { cwd, theme, preset, resumeSessionId, extraAcpArgs };
+  return (
+    <App
+      cwd={opts.cwd}
+      initialTheme={resolvedTheme}
+      initialPreset={resolvedPreset}
+      resumeSessionId={opts.resumeSessionId}
+      extraAcpArgs={opts.extraAcpArgs}
+      onQuit={() => onExit(0)}
+    />
+  );
 }
 
 async function main() {
-  const opts = parseArgs(process.argv.slice(2));
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.command === "help") {
+    printHelp();
+    process.exit(0);
+  }
+
+  const explicitSetupCommand = opts.command === "setup";
+  const autoFirstRun = opts.command === "run" && needsFirstRunSetup();
+
+  // Clean non-interactive mode for `agy-tui setup --non-interactive` or piped/CI shells
+  if (explicitSetupCommand && isNonInteractiveSetup(opts.setup)) {
+    const report = await runSetupPreflight({ cwd: opts.cwd });
+    const formatted = formatNonInteractiveSetupReport(report);
+    process.stdout.write(formatted.text);
+    process.exit(formatted.exitCode);
+  }
+
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
     enableMouseMovement: true,
   });
 
-  const cleanup = () => {
+  const cleanup = (code = 0) => {
     try {
       renderer.destroy();
     } catch {
       // ignore
     }
-    process.exit(0);
+    process.exit(code);
   };
-  process.once("SIGTERM", cleanup);
+  process.once("SIGTERM", () => cleanup(0));
 
   createRoot(renderer).render(
-    <App
-      cwd={opts.cwd}
-      initialTheme={opts.theme}
-      initialPreset={opts.preset}
-      resumeSessionId={opts.resumeSessionId}
-      extraAcpArgs={opts.extraAcpArgs}
+    <BootstrapRoot
+      opts={opts}
+      renderer={renderer}
+      startInSetup={explicitSetupCommand || (autoFirstRun && Boolean(process.stdin.isTTY))}
+      explicitSetupCommand={explicitSetupCommand}
+      onExit={cleanup}
     />,
   );
 }
