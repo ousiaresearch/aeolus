@@ -12,19 +12,24 @@ import { basename, join } from "node:path";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { AgyAcpClient } from "./acp/client.js";
 import type { AcpSessionSummary } from "./acp/types.js";
+import { AgentsDockModal } from "./components/AgentsDockModal.js";
 import { ChatView } from "./components/ChatView.js";
 import { CommandPalette } from "./components/CommandPalette.js";
 import { ConfigView } from "./components/ConfigView.js";
 import { ContextView } from "./components/ContextView.js";
+import { CuratorModal } from "./components/CuratorModal.js";
 import { CustomizationsView } from "./components/CustomizationsView.js";
 import { DiagnosticsDrawer } from "./components/DiagnosticsDrawer.js";
 import { DiffDrawer } from "./components/DiffDrawer.js";
 import { DoctorModal } from "./components/DoctorModal.js";
 import { EikonStudioView } from "./components/EikonStudioView.js";
+import { InsightsModal } from "./components/InsightsModal.js";
+import { KanbanModal } from "./components/KanbanModal.js";
 import { ModelPickerModal } from "./components/ModelPickerModal.js";
 import { PendingWritesModal } from "./components/PendingWritesModal.js";
 import { PermissionModal } from "./components/PermissionModal.js";
 import { RemoteControlModal } from "./components/RemoteControlModal.js";
+import { SearchModal } from "./components/SearchModal.js";
 import { SessionSwitcherModal } from "./components/SessionSwitcherModal.js";
 import { SessionsView } from "./components/SessionsView.js";
 import { Sidebar } from "./components/Sidebar.js";
@@ -47,7 +52,52 @@ import {
   type CockpitTab,
   type ReasoningEffort,
 } from "./store/appStore.js";
+import {
+  advanceLoopAfterTurn,
+  buildGoalPrompt,
+  buildLoopTickPrompt,
+  createGoalContract,
+  createLoopState,
+  evaluateGoalGates,
+  parseGoalArgs,
+  parseLoopArgs,
+  saveGoalContract,
+  type GoalContract,
+  type LoopState,
+} from "./store/autonomy.js";
 import { willBustWarmCache } from "./store/cacheClock.js";
+import {
+  addSchedule,
+  createWorkspaceTabSnapshot,
+  executeStopFanOut,
+  getDueSchedules,
+  KanbanStore,
+  loadSchedules,
+  removeSchedule,
+  runScheduledAutomation,
+  toggleSchedule,
+  type KanbanStatus,
+  type KanbanTask,
+  type ScheduledAutomation,
+} from "./store/orchestration.js";
+import {
+  exportSessionTranscript,
+  SessionIndexDb,
+  type SearchHit,
+  type SessionInsightsReport,
+  type TranscriptSource,
+} from "./store/sessionIndex.js";
+import {
+  archiveSkill,
+  auditSkill,
+  buildRefinePrompt,
+  curateSkills,
+  lintSkill,
+  runHeadlessRefine,
+  stageRefineProposals,
+  type CuratedSkillEntry,
+  type CuratorInventory,
+} from "./store/skillsHygiene.js";
 import {
   captureCheckpoint,
   listCheckpoints,
@@ -212,6 +262,21 @@ export function App({
   const guardianModeRef = useRef<ApprovalGuardianMode>(state.approvalGuardianMode);
   guardianModeRef.current = state.approvalGuardianMode;
   const ephemeralForkBuffersRef = useRef<Map<string, string>>(new Map());
+  const loopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const goalContractRef = useRef<GoalContract | null>(state.goalContract);
+  goalContractRef.current = state.goalContract;
+  const loopStateRef = useRef<LoopState | null>(state.loopState);
+  loopStateRef.current = state.loopState;
+  const subagentsRef = useRef(state.subagents);
+  subagentsRef.current = state.subagents;
+  const messagesRef = useRef(state.messages);
+  messagesRef.current = state.messages;
+  const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [insightsReport, setInsightsReport] = useState<SessionInsightsReport | null>(null);
+  const [curatorInventory, setCuratorInventory] = useState<CuratorInventory | null>(null);
+  const [kanbanTasks, setKanbanTasks] = useState<KanbanTask[]>([]);
+  const [kanbanReadyIds, setKanbanReadyIds] = useState<Set<string>>(new Set());
+  const [schedulesList, setSchedulesList] = useState<ScheduledAutomation[]>([]);
   const chatScrollRef = useRef<ScrollBoxRenderable | null>(null);
   const soundRef = useRef(state.soundEnabled);
   soundRef.current = state.soundEnabled;
@@ -588,7 +653,140 @@ export function App({
     return () => clearInterval(interval);
   }, [isOffline, refreshQuota]);
 
+  const refreshInsights = useCallback((syncFirst = true) => {
+    const db = new SessionIndexDb();
+    try {
+      if (syncFirst) db.syncAllSources();
+      if (state.sessionId && messagesRef.current.length > 0) {
+        db.upsertLiveSession({
+          sessionId: state.sessionId,
+          title: state.sessionTitle || state.sessionId,
+          cwd: state.cwd,
+          model: state.currentModelId,
+          messages: messagesRef.current,
+          tokensIn: state.contextUsage.turnUsage?.inputTokens,
+          tokensOut: state.contextUsage.turnUsage?.outputTokens,
+          cacheRead: state.contextUsage.turnUsage?.cachedReadTokens,
+        });
+      }
+      const report = db.computeInsights();
+      setInsightsReport(report);
+      return report;
+    } finally {
+      db.close();
+    }
+  }, [state.contextUsage.turnUsage, state.currentModelId, state.cwd, state.sessionId, state.sessionTitle]);
+
+  const refreshCurator = useCallback(() => {
+    const inv = curateSkills(state.cwd);
+    setCuratorInventory(inv);
+    return inv;
+  }, [state.cwd]);
+
+  const refreshKanban = useCallback(() => {
+    const store = new KanbanStore();
+    try {
+      const all = store.listTasks();
+      const ready = store.getReadyTasks();
+      setKanbanTasks(all);
+      setKanbanReadyIds(new Set(ready.map((t) => t.id)));
+      return { all, ready };
+    } finally {
+      store.close();
+    }
+  }, []);
+
+  const refreshSchedules = useCallback(() => {
+    const list = loadSchedules();
+    setSchedulesList(list);
+    return list;
+  }, []);
+
+  const handleStopAllFanOut = useCallback(async () => {
+    if (loopTimerRef.current) {
+      clearTimeout(loopTimerRef.current);
+      loopTimerRef.current = null;
+    }
+    const activeSids = [
+      ...(state.sessionId ? [state.sessionId] : []),
+      ...ephemeralForkBuffersRef.current.keys(),
+    ];
+    const runningSubIds = subagentsRef.current
+      .filter((s) => s.status === "running")
+      .map((s) => s.id);
+    const report = await executeStopFanOut({
+      activeSessionIds: activeSids,
+      cancelSession: (sid) => {
+        clientRef.current?.cancel(sid);
+      },
+      runningSubagentIds: runningSubIds,
+      markSubagentsCancelled: (ids) => dispatch({ type: "MARK_SUBAGENTS_CANCELLED", ids }),
+      stopBgJobs: () => {
+        const running = bgJobsRef.current.list().filter((j) => j.status === "running").length;
+        bgJobsRef.current.stopAll();
+        return running;
+      },
+      stopLoop: () => {
+        if (!loopStateRef.current) return false;
+        dispatch({ type: "SET_LOOP", loop: { ...loopStateRef.current, status: "stopped", nextTickAt: null } });
+        return true;
+      },
+      stopGoal: () => {
+        if (!goalContractRef.current || goalContractRef.current.status === "achieved") return false;
+        const aborted: GoalContract = { ...goalContractRef.current, status: "aborted", updatedAt: new Date().toISOString() };
+        saveGoalContract(aborted);
+        dispatch({ type: "SET_GOAL", goal: aborted });
+        return true;
+      },
+    });
+    showToast(
+      `Stop fan-out: ${report.cancelledSessions} sess, ${report.killedBgJobs} bg, ${report.cancelledSubagents} subagents`,
+      "warning",
+    );
+  }, [showToast, state.sessionId]);
+
+  useEffect(() => {
+    if (isOffline) return;
+    const timer = setInterval(() => {
+      if (isEstopActive()) return;
+      const due = getDueSchedules(loadSchedules());
+      for (const job of due) {
+        const subId = `sched_${job.id}_${Date.now().toString(36)}`;
+        dispatch({
+          type: "UPSERT_SUBAGENT",
+          subagent: {
+            id: subId,
+            kind: "schedule",
+            label: `${job.name} (${job.cron})`,
+            status: "running",
+            startedAt: Date.now(),
+          },
+        });
+        void runScheduledAutomation(job).then((res) => {
+          dispatch({
+            type: "UPSERT_SUBAGENT",
+            subagent: {
+              id: subId,
+              kind: "schedule",
+              label: `${job.name} (${job.cron})`,
+              status: res.ok ? "completed" : "failed",
+              startedAt: Date.now(),
+              finishedAt: Date.now(),
+              summary: res.job.lastOutputPreview.slice(0, 60),
+            },
+          });
+          setSchedulesList(loadSchedules());
+        });
+      }
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [isOffline]);
+
   const handleExit = useCallback(() => {
+    if (loopTimerRef.current) {
+      clearTimeout(loopTimerRef.current);
+      loopTimerRef.current = null;
+    }
     clientRef.current?.close();
     bgJobsRef.current.stopAll();
     wakeLockRef.current.stop();
@@ -1495,6 +1693,462 @@ export function App({
           showToast(`Tool details ${next ? "EXPANDED" : "compact"}`, "info");
           return;
         }
+        if (lower === "/goal") {
+          const parsed = parseGoalArgs(arg);
+          if (parsed.subcommand === "status") {
+            const g = goalContractRef.current;
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: g
+                ? `Goal [${g.status}] (${g.iterations}/${g.maxIterations}): ${g.objective}${g.lastGateResult ? `\nLast gate: ${g.lastGateResult.summary}` : ""}`
+                : "No active goal. Start one with `/goal <objective> [--freeze path1,path2] [--verify cmd] [--wait-pid pid]`.",
+            });
+            return;
+          }
+          if (parsed.subcommand === "stop" || parsed.subcommand === "clear") {
+            if (parsed.subcommand === "clear") {
+              saveGoalContract(null);
+              dispatch({ type: "SET_GOAL", goal: null });
+              showToast("Cleared goal contract", "info");
+            } else if (goalContractRef.current) {
+              const aborted: GoalContract = {
+                ...goalContractRef.current,
+                status: "aborted",
+                updatedAt: new Date().toISOString(),
+              };
+              saveGoalContract(aborted);
+              dispatch({ type: "SET_GOAL", goal: aborted });
+              showToast("Stopped standing goal", "warning");
+            }
+            return;
+          }
+          if (parsed.subcommand === "verify") {
+            const g = goalContractRef.current;
+            if (!g) {
+              showToast("No active goal to verify", "warning");
+              return;
+            }
+            dispatch({ type: "SET_GOAL", goal: { ...g, status: "verifying" } });
+            const { goal: updated, gate } = await evaluateGoalGates(g);
+            saveGoalContract(updated);
+            dispatch({ type: "SET_GOAL", goal: updated });
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: `Goal gate ${gate.ok ? "PASSED" : "FAILED"}: ${gate.summary}`,
+            });
+            return;
+          }
+          if (!parsed.objective) {
+            showToast("Usage: /goal <objective> [--freeze f1,f2] [--verify cmd] [--wait-pid pid]", "warning");
+            return;
+          }
+          try {
+            const contract = createGoalContract(state.cwd, parsed);
+            saveGoalContract(contract);
+            dispatch({ type: "SET_GOAL", goal: contract });
+            showToast(
+              `Goal armed (${contract.frozenFiles.length} frozen, max ${contract.maxIterations} iter)`,
+              "success",
+            );
+            if (contract.status === "active" && clientRef.current && state.sessionId) {
+              const promptText = buildGoalPrompt(contract);
+              const nextGoal: GoalContract = { ...contract, iterations: 1, updatedAt: new Date().toISOString() };
+              saveGoalContract(nextGoal);
+              dispatch({ type: "SET_GOAL", goal: nextGoal });
+              void handleSubmitPrompt(promptText);
+            }
+          } catch (err) {
+            showToast(`Goal error: ${err instanceof Error ? err.message : String(err)}`, "error");
+          }
+          return;
+        }
+        if (lower === "/loop") {
+          const parsed = parseLoopArgs(arg);
+          if (parsed.subcommand === "status") {
+            const l = loopStateRef.current;
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: l
+                ? `Loop [${l.status}] tick ${l.tick}/${l.maxTicks}: ${l.prompt} (${l.lastOutcome})`
+                : "No active loop. Start one with `/loop <prompt> [--max 10] [--base 5s] [--max-delay 5m]`.",
+            });
+            return;
+          }
+          if (parsed.subcommand === "stop" || parsed.subcommand === "pause") {
+            if (loopTimerRef.current) {
+              clearTimeout(loopTimerRef.current);
+              loopTimerRef.current = null;
+            }
+            if (loopStateRef.current) {
+              dispatch({
+                type: "SET_LOOP",
+                loop: { ...loopStateRef.current, status: "stopped", nextTickAt: null, lastOutcome: "Stopped by user" },
+              });
+              showToast("Autonomous loop stopped", "info");
+            }
+            return;
+          }
+          if (parsed.subcommand === "resume") {
+            const cur = loopStateRef.current;
+            if (!cur) {
+              showToast("No loop to resume", "warning");
+              return;
+            }
+            if (isEstopActive()) {
+              showToast("ESTOP is active — run /pause off first", "error");
+              return;
+            }
+            const resumed: LoopState = { ...cur, status: "running", tick: cur.tick + 1, nextTickAt: null };
+            dispatch({ type: "SET_LOOP", loop: resumed });
+            void handleSubmitPrompt(buildLoopTickPrompt(cur));
+            return;
+          }
+          if (!parsed.prompt) {
+            showToast("Usage: /loop <prompt> [--max 10] [--base 5s] [--max-delay 5m]", "warning");
+            return;
+          }
+          if (isEstopActive()) {
+            showToast("ESTOP is active — clear /pause before starting /loop", "error");
+            return;
+          }
+          if (loopTimerRef.current) {
+            clearTimeout(loopTimerRef.current);
+            loopTimerRef.current = null;
+          }
+          const created = createLoopState(parsed);
+          const firstTick: LoopState = { ...created, tick: 1 };
+          dispatch({ type: "SET_LOOP", loop: firstTick });
+          showToast(`Loop started (max ${created.maxTicks} ticks, sentinel ${created.sentinel})`, "success");
+          void handleSubmitPrompt(buildLoopTickPrompt(created));
+          return;
+        }
+        if (lower === "/search") {
+          setSearchInitialQuery(arg);
+          const db = new SessionIndexDb();
+          try {
+            db.syncAllSources();
+            if (state.sessionId && messagesRef.current.length > 0) {
+              db.upsertLiveSession({
+                sessionId: state.sessionId,
+                title: state.sessionTitle || state.sessionId,
+                cwd: state.cwd,
+                model: state.currentModelId,
+                messages: messagesRef.current,
+              });
+            }
+          } finally {
+            db.close();
+          }
+          dispatch({ type: "SET_OVERLAY", overlay: "search" });
+          return;
+        }
+        if (lower === "/insights") {
+          refreshInsights(true);
+          dispatch({ type: "SET_OVERLAY", overlay: "insights" });
+          return;
+        }
+        if (lower === "/save") {
+          const parts = arg.split(/\s+/).filter(Boolean);
+          const fmtArg = (parts[0] ?? "md").toLowerCase();
+          const format: "md" | "json" | "html" =
+            fmtArg === "json" || fmtArg === "html" || fmtArg === "md" ? fmtArg : "md";
+          const outPath =
+            fmtArg === "json" || fmtArg === "html" || fmtArg === "md" ? parts[1] : parts[0];
+          const res = exportSessionTranscript({
+            sessionId: state.sessionId || "local",
+            title: state.sessionTitle || "agy-tui session",
+            cwd: state.cwd,
+            model: state.currentModelId || "default",
+            mode: state.currentModeId || "default",
+            messages: messagesRef.current,
+            usage: state.contextUsage.turnUsage,
+            format,
+            outPath,
+          });
+          showToast(
+            `Saved ${res.format.toUpperCase()} (${res.messageCount} msgs, ${res.redactions} redacted) → ${basename(res.path)}`,
+            "success",
+          );
+          dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Exported session to ${res.path}` });
+          return;
+        }
+        if (lower === "/refine") {
+          const subId = `refine_${Date.now().toString(36)}`;
+          dispatch({
+            type: "UPSERT_SUBAGENT",
+            subagent: {
+              id: subId,
+              kind: "refine",
+              label: arg ? `Refine: ${arg}` : "Background session refinement",
+              status: "running",
+              startedAt: Date.now(),
+            },
+          });
+          showToast("Running /refine background review…", "info");
+          void (async () => {
+            try {
+              let rawOut = "";
+              if (clientRef.current && state.sessionId) {
+                try {
+                  const forked = await clientRef.current.forkSession(state.sessionId, state.cwd);
+                  ephemeralForkBuffersRef.current.set(forked.sessionId, "");
+                  try {
+                    await clientRef.current.prompt(
+                      forked.sessionId,
+                      buildRefinePrompt(messagesRef.current, arg || undefined),
+                    );
+                    rawOut = ephemeralForkBuffersRef.current.get(forked.sessionId) ?? "";
+                  } finally {
+                    ephemeralForkBuffersRef.current.delete(forked.sessionId);
+                  }
+                } catch {
+                  rawOut = "";
+                }
+              }
+              const res = rawOut.trim()
+                ? stageRefineProposals(rawOut)
+                : await runHeadlessRefine({
+                    messages: messagesRef.current,
+                    cwd: state.cwd,
+                    focus: arg || undefined,
+                  });
+              dispatch({
+                type: "UPSERT_SUBAGENT",
+                subagent: {
+                  id: subId,
+                  kind: "refine",
+                  label: arg ? `Refine: ${arg}` : "Background session refinement",
+                  status: "completed",
+                  startedAt: Date.now(),
+                  finishedAt: Date.now(),
+                  summary: `Staged ${res.stagedWrites.length} proposal(s)`,
+                },
+              });
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text: `✦ /refine complete: ${res.rawSummary}\nStaged ${res.stagedWrites.length} pending write(s) (${res.memoryBullets.length} memory bullet(s), ${res.skillDrafts.length} skill draft(s)). Open /pending to review & approve.`,
+              });
+              showToast(`Refined: ${res.stagedWrites.length} staged write(s) in /pending`, "success");
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              dispatch({
+                type: "UPSERT_SUBAGENT",
+                subagent: {
+                  id: subId,
+                  kind: "refine",
+                  label: "Background session refinement",
+                  status: "failed",
+                  startedAt: Date.now(),
+                  finishedAt: Date.now(),
+                  summary: msg.slice(0, 60),
+                },
+              });
+              showToast(`/refine failed: ${msg}`, "error");
+            }
+          })();
+          return;
+        }
+        if (lower === "/skills" || lower === "/curator") {
+          const sub = arg.toLowerCase();
+          const inv = refreshCurator();
+          if (lower === "/skills" && (sub === "audit" || sub === "lint")) {
+            const lines = inv.skills.map((s) =>
+              sub === "audit"
+                ? `[${s.audit.grade}] ${s.name} (${s.audit.findings.length} finding(s))`
+                : `[${s.lint.ok ? "OK" : "ERR"}] ${s.name} (~${s.lint.estimatedTokens}t, ${s.lint.issues.length} issue(s))`,
+            );
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                lines.length > 0
+                  ? `Skills ${sub} (${inv.skills.length} skill(s)):\n${lines.join("\n")}`
+                  : "No installed skills found.",
+            });
+            return;
+          }
+          dispatch({ type: "SET_OVERLAY", overlay: "curator" });
+          return;
+        }
+        if (lower === "/agents") {
+          if (arg.toLowerCase() === "stop-all" || arg.toLowerCase() === "stop") {
+            await handleStopAllFanOut();
+            return;
+          }
+          refreshSchedules();
+          dispatch({ type: "SET_OVERLAY", overlay: "agents" });
+          return;
+        }
+        if (lower === "/tab") {
+          const parts = arg.split(/\s+/).filter(Boolean);
+          const sub = (parts[0] ?? "list").toLowerCase();
+          if (sub === "list") {
+            const lines = state.workspaceTabs.map(
+              (t, i) => `${i + 1}. ${t.id === state.activeWorkspaceTabId ? "●" : "○"} ${t.label} (${t.cwd})`,
+            );
+            dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Workspace Tabs:\n${lines.join("\n")}` });
+            return;
+          }
+          if (sub === "new") {
+            const targetCwd = parts[1] ? join(state.cwd, parts[1]) : state.cwd;
+            let newSid: string | null = null;
+            if (clientRef.current) {
+              try {
+                const res = await clientRef.current.newSession(targetCwd);
+                newSid = res.sessionId;
+              } catch {
+                // offline or unavailable
+              }
+            }
+            const snap = createWorkspaceTabSnapshot({
+              cwd: targetCwd,
+              sessionId: newSid,
+              currentModelId: state.currentModelId,
+              currentModeId: state.currentModeId,
+            });
+            dispatch({ type: "ADD_WORKSPACE_TAB", tab: snap, activate: true });
+            showToast(`Opened workspace tab: ${snap.label}`, "success");
+            return;
+          }
+          if (sub === "close") {
+            dispatch({ type: "CLOSE_WORKSPACE_TAB", tabId: state.activeWorkspaceTabId });
+            showToast("Closed active workspace tab", "info");
+            return;
+          }
+          const idx = Number.parseInt(sub, 10) - 1;
+          if (Number.isInteger(idx) && state.workspaceTabs[idx]) {
+            const target = state.workspaceTabs[idx]!;
+            dispatch({
+              type: "SWITCH_WORKSPACE_TAB",
+              tabId: target.id,
+              gitBranch: readGitBranchFast(target.cwd),
+            });
+            showToast(`Switched to workspace tab: ${target.label}`, "info");
+          } else {
+            showToast("Usage: /tab new [path] | list | <n> | close", "warning");
+          }
+          return;
+        }
+        if (lower === "/schedule") {
+          const trimmed = arg.trim();
+          const sub = trimmed.split(/\s+/)[0]?.toLowerCase() ?? "list";
+          if (!trimmed || sub === "list") {
+            const list = refreshSchedules();
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                list.length === 0
+                  ? 'No schedules. Add one with `/schedule add "*/30 * * * *" Check git status`.'
+                  : list
+                      .map((j) => `${j.id} [${j.enabled ? "ON" : "OFF"}] (${j.cron}) ${j.name} — ${j.lastStatus}`)
+                      .join("\n"),
+            });
+            return;
+          }
+          if (sub === "add") {
+            const m = trimmed.match(/^add\s+["']([^"']+)["']\s+([\s\S]+)$/i);
+            if (!m) {
+              showToast('Usage: /schedule add "*/30 * * * *" <prompt>', "warning");
+              return;
+            }
+            try {
+              const job = addSchedule({
+                name: m[2]!.trim().slice(0, 32),
+                cron: m[1]!.trim(),
+                prompt: m[2]!.trim(),
+                cwd: state.cwd,
+              });
+              refreshSchedules();
+              showToast(`Scheduled ${job.id} (${job.cron})`, "success");
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : String(err), "error");
+            }
+            return;
+          }
+          const rest = trimmed.slice(sub.length).trim();
+          if (sub === "rm" || sub === "remove") {
+            const ok = removeSchedule(rest);
+            refreshSchedules();
+            showToast(ok ? `Removed schedule ${rest}` : `Schedule not found: ${rest}`, ok ? "info" : "warning");
+            return;
+          }
+          if (sub === "toggle") {
+            const updated = toggleSchedule(rest);
+            refreshSchedules();
+            showToast(
+              updated ? `${updated.name} is now ${updated.enabled ? "ON" : "OFF"}` : `Not found: ${rest}`,
+              updated ? "info" : "warning",
+            );
+            return;
+          }
+          if (sub === "run") {
+            const job = loadSchedules().find((j) => j.id === rest || j.name === rest);
+            if (!job) {
+              showToast(`Schedule not found: ${rest}`, "warning");
+              return;
+            }
+            showToast(`Running schedule ${job.name}…`, "info");
+            void runScheduledAutomation(job).then((res) => {
+              refreshSchedules();
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text: `Schedule ${job.name} [${res.job.lastStatus}]: ${res.output.slice(0, 500)}`,
+              });
+            });
+            return;
+          }
+          refreshSchedules();
+          dispatch({ type: "SET_OVERLAY", overlay: "agents" });
+          return;
+        }
+        if (lower === "/kanban") {
+          const trimmed = arg.trim();
+          if (!trimmed) {
+            refreshKanban();
+            dispatch({ type: "SET_OVERLAY", overlay: "kanban" });
+            return;
+          }
+          const parts = trimmed.split(/\s+/);
+          const sub = parts[0]!.toLowerCase();
+          const store = new KanbanStore();
+          try {
+            if (sub === "add") {
+              const title = trimmed.slice(3).trim().replace(/^["']|["']$/g, "");
+              if (!title) {
+                showToast("Usage: /kanban add <title>", "warning");
+                return;
+              }
+              const task = store.createTask({ title, cwd: state.cwd });
+              showToast(`Kanban task created: ${task.id}`, "success");
+            } else if (sub === "dep" && parts[1] && parts[2]) {
+              store.addDependency(parts[1], parts[2]);
+              showToast(`Linked ${parts[1]} ← ${parts[2]}`, "success");
+            } else if (sub === "move" && parts[1] && parts[2]) {
+              store.updateStatus(parts[1], parts[2] as KanbanStatus);
+              showToast(`Moved ${parts[1]} → ${parts[2]}`, "info");
+            } else if (sub === "rm" && parts[1]) {
+              store.deleteTask(parts[1]);
+              showToast(`Deleted task ${parts[1]}`, "info");
+            } else if (sub === "ready") {
+              const ready = store.getReadyTasks();
+              dispatch({
+                type: "PUSH_SYSTEM_NOTICE",
+                text:
+                  ready.length === 0
+                    ? "No ready Kanban tasks."
+                    : `Ready tasks:\n${ready.map((t) => `- ${t.id}: ${t.title}`).join("\n")}`,
+              });
+              return;
+            }
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : String(err), "error");
+            return;
+          } finally {
+            store.close();
+          }
+          refreshKanban();
+          dispatch({ type: "SET_OVERLAY", overlay: "kanban" });
+          return;
+        }
         if (lower === "/wake") {
           const wantOn =
             arg === "on" ? true : arg === "off" ? false : !wakeLockRef.current.active;
@@ -1759,6 +2413,92 @@ export function App({
         dispatch({ type: "TURN_FINISHED", stopReason: res?.stopReason, usage: res?.usage });
         playChime("done", soundRef.current);
         void refreshQuota(false);
+        // Persist live session into FTS5 index (best-effort)
+        try {
+          const idxDb = new SessionIndexDb();
+          try {
+            idxDb.upsertLiveSession({
+              sessionId: state.sessionId,
+              title: state.sessionTitle || state.sessionId,
+              cwd: state.cwd,
+              model: state.currentModelId,
+              messages: messagesRef.current,
+              tokensIn: res?.usage?.inputTokens,
+              tokensOut: res?.usage?.outputTokens,
+              cacheRead: res?.usage?.cachedReadTokens,
+            });
+          } finally {
+            idxDb.close();
+          }
+        } catch {
+          // non-fatal
+        }
+
+        // Standing /goal gate verification
+        const activeGoal = goalContractRef.current;
+        if (activeGoal && activeGoal.status === "active") {
+          dispatch({ type: "SET_GOAL", goal: { ...activeGoal, status: "verifying" } });
+          const { goal: evaluated, gate } = await evaluateGoalGates(activeGoal);
+          saveGoalContract(evaluated);
+          dispatch({ type: "SET_GOAL", goal: evaluated });
+          if (gate.ok) {
+            showToast(`◈ Goal achieved: ${evaluated.objective.slice(0, 40)}`, "success");
+          } else if (
+            evaluated.status === "active" &&
+            evaluated.iterations < evaluated.maxIterations &&
+            !gate.estopActive &&
+            !gate.waitPidAlive
+          ) {
+            const nextGoal: GoalContract = {
+              ...evaluated,
+              iterations: evaluated.iterations + 1,
+              updatedAt: new Date().toISOString(),
+            };
+            saveGoalContract(nextGoal);
+            dispatch({ type: "SET_GOAL", goal: nextGoal });
+            const retryPrompt = buildGoalPrompt(evaluated, gate.summary);
+            setTimeout(() => {
+              void handleSubmitPrompt(retryPrompt);
+            }, 120);
+            return;
+          }
+        }
+
+        // Self-paced exponential-backoff /loop tick scheduling
+        const activeLoop = loopStateRef.current;
+        if (activeLoop && activeLoop.status === "running") {
+          const lastAsst = [...messagesRef.current].reverse().find((m) => m.role === "assistant");
+          const { nextState, delayMs, reason } = advanceLoopAfterTurn(
+            activeLoop,
+            lastAsst?.content ?? "",
+          );
+          dispatch({ type: "SET_LOOP", loop: nextState });
+          if (delayMs !== null && nextState.status === "waiting") {
+            if (loopTimerRef.current) clearTimeout(loopTimerRef.current);
+            loopTimerRef.current = setTimeout(() => {
+              const latest = loopStateRef.current;
+              if (!latest || latest.status !== "waiting") return;
+              if (isEstopActive()) {
+                dispatch({
+                  type: "SET_LOOP",
+                  loop: { ...latest, status: "paused_estop", nextTickAt: null, lastOutcome: "Paused by ESTOP" },
+                });
+                return;
+              }
+              const runningNext: LoopState = {
+                ...latest,
+                status: "running",
+                tick: latest.tick + 1,
+                nextTickAt: null,
+              };
+              dispatch({ type: "SET_LOOP", loop: runningNext });
+              void handleSubmitPrompt(buildLoopTickPrompt(latest));
+            }, delayMs);
+          } else {
+            showToast(`Loop finished: ${reason}`, nextState.status === "completed" ? "success" : "warning");
+          }
+        }
+
         // Auto-drain live prompt queue
         const nextQueued = queuedPromptsRef.current[0];
         if (nextQueued) {
@@ -1869,6 +2609,24 @@ export function App({
         dispatch({ type: "SET_OVERLAY", overlay: "remote" });
       } else if (actionId === "overlay:doctor") {
         dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+      } else if (actionId === "overlay:search") {
+        void handleSubmitPrompt("/search");
+      } else if (actionId === "overlay:insights") {
+        refreshInsights(true);
+        dispatch({ type: "SET_OVERLAY", overlay: "insights" });
+      } else if (actionId === "overlay:curator") {
+        refreshCurator();
+        dispatch({ type: "SET_OVERLAY", overlay: "curator" });
+      } else if (actionId === "overlay:agents") {
+        refreshSchedules();
+        dispatch({ type: "SET_OVERLAY", overlay: "agents" });
+      } else if (actionId === "overlay:kanban") {
+        refreshKanban();
+        dispatch({ type: "SET_OVERLAY", overlay: "kanban" });
+      } else if (actionId === "cmd:refine") {
+        void handleSubmitPrompt("/refine");
+      } else if (actionId === "cmd:save_md") {
+        void handleSubmitPrompt("/save md");
       } else if (actionId === "cmd:handoff") {
         void handleSubmitPrompt("/handoff");
       } else if (actionId === "cmd:review_cross") {
@@ -2246,6 +3004,9 @@ export function App({
                 void refreshSessions();
                 dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
               }}
+              onVerifyGoal={() => void handleSubmitPrompt("/goal verify")}
+              onStopGoal={() => void handleSubmitPrompt("/goal stop")}
+              onStopLoop={() => void handleSubmitPrompt("/loop stop")}
             />
           ) : state.activeTab === "context" ? (
             <ContextView
@@ -2486,6 +3247,161 @@ export function App({
           terminalWidth={width}
           onCopyCommand={(cmd, label) => {
             copyPayload(cmd, label, false);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "search" && !state.pendingPermission ? (
+        <SearchModal
+          theme={theme}
+          terminalWidth={width}
+          initialQuery={searchInitialQuery}
+          onSearch={(q: string, src: TranscriptSource | "all") => {
+            const db = new SessionIndexDb();
+            try {
+              return db.search(q, { source: src, limit: 30 });
+            } finally {
+              db.close();
+            }
+          }}
+          onReindex={() => {
+            const db = new SessionIndexDb();
+            try {
+              const rep = db.syncAllSources();
+              return `Synced ${rep.totalSessions} sess (${rep.indexedFiles} new)`;
+            } finally {
+              db.close();
+            }
+          }}
+          onOpenHit={(hit: SearchHit) => {
+            dispatch({ type: "SET_OVERLAY", overlay: null });
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: `[${hit.source}] ${hit.title} (${hit.updatedAt.slice(0, 10)})\nPath: ${hit.sourcePath}\nExcerpt: ${hit.snippet}`,
+            });
+            showToast(`Loaded search hit: ${hit.title.slice(0, 32)}`, "info");
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "insights" && !state.pendingPermission && insightsReport ? (
+        <InsightsModal
+          theme={theme}
+          terminalWidth={width}
+          report={insightsReport}
+          onRefresh={() => {
+            refreshInsights(true);
+            showToast("Re-synced session insights", "info");
+          }}
+          onExportMd={() => {
+            dispatch({ type: "SET_OVERLAY", overlay: null });
+            void handleSubmitPrompt("/save md");
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "curator" && !state.pendingPermission && curatorInventory ? (
+        <CuratorModal
+          theme={theme}
+          terminalWidth={width}
+          inventory={curatorInventory}
+          onArchiveSkill={(entry: CuratedSkillEntry) => {
+            try {
+              const res = archiveSkill(entry.dir);
+              refreshCurator();
+              showToast(`Archived ${res.name} + .tar.gz backup`, "success");
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : String(err), "error");
+            }
+          }}
+          onRefresh={() => {
+            refreshCurator();
+            showToast("Rescanned skills hygiene", "info");
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "agents" && !state.pendingPermission ? (
+        <AgentsDockModal
+          theme={theme}
+          terminalWidth={width}
+          workspaceTabs={state.workspaceTabs}
+          activeWorkspaceTabId={state.activeWorkspaceTabId}
+          subagents={state.subagents}
+          backgroundJobs={bgJobsRef.current.list()}
+          schedules={schedulesList}
+          onSwitchWorkspaceTab={(tabId) => {
+            const target = state.workspaceTabs.find((t) => t.id === tabId);
+            if (target) {
+              dispatch({
+                type: "SWITCH_WORKSPACE_TAB",
+                tabId,
+                gitBranch: readGitBranchFast(target.cwd),
+              });
+              showToast(`Switched workspace tab: ${target.label}`, "info");
+            }
+          }}
+          onKillBgJob={(jobId) => {
+            bgJobsRef.current.stop(jobId);
+            showToast(`Stopped bg job ${jobId}`, "info");
+          }}
+          onRunScheduleNow={(job) => {
+            showToast(`Running schedule ${job.name}…`, "info");
+            void runScheduledAutomation(job).then((res) => {
+              refreshSchedules();
+              showToast(`Schedule ${job.name}: ${res.job.lastStatus}`, res.ok ? "success" : "warning");
+            });
+          }}
+          onToggleSchedule={(jobId) => {
+            toggleSchedule(jobId);
+            refreshSchedules();
+          }}
+          onStopAllFanOut={() => {
+            void handleStopAllFanOut();
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      ) : null}
+
+      {state.activeOverlay === "kanban" && !state.pendingPermission ? (
+        <KanbanModal
+          theme={theme}
+          terminalWidth={width}
+          tasks={kanbanTasks}
+          readyIds={kanbanReadyIds}
+          onCycleStatus={(task, next) => {
+            const store = new KanbanStore();
+            try {
+              store.updateStatus(task.id, next);
+            } finally {
+              store.close();
+            }
+            refreshKanban();
+          }}
+          onDispatchTask={(task) => {
+            const store = new KanbanStore();
+            try {
+              store.updateStatus(task.id, "in_progress");
+            } finally {
+              store.close();
+            }
+            refreshKanban();
+            void handleSubmitPrompt(
+              `[Kanban Task ${task.id}] ${task.title}${task.description ? `\n${task.description}` : ""}`,
+            );
+          }}
+          onDeleteTask={(taskId) => {
+            const store = new KanbanStore();
+            try {
+              store.deleteTask(taskId);
+            } finally {
+              store.close();
+            }
+            refreshKanban();
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />

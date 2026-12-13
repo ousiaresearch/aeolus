@@ -19,7 +19,13 @@ import {
   resetCacheClock,
   type PromptCacheClockState,
 } from "./cacheClock.js";
+import type { GoalContract, LoopState } from "./autonomy.js";
 import type { LocalCustomizations } from "./discovery.js";
+import {
+  createWorkspaceTabSnapshot,
+  type SubagentActivity,
+  type WorkspaceTabSnapshot,
+} from "./orchestration.js";
 import type { FirstPartyQuotaSnapshot } from "./quota.js";
 import {
   DEFAULT_TOKEN_GUARD_CONFIG,
@@ -63,6 +69,11 @@ export type ActiveOverlay =
   | "doctor"
   | "diff_drawer"
   | "pending_writes"
+  | "search"
+  | "insights"
+  | "curator"
+  | "agents"
+  | "kanban"
   | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ChatDensity = "comfortable" | "compact";
@@ -117,6 +128,13 @@ export interface AppState {
   quota: FirstPartyQuotaSnapshot | null;
   cacheClock: PromptCacheClockState;
   tokenGuard: TokenGuardConfig;
+
+  // Phase 3+ Autonomy & Multi-Session Orchestration
+  goalContract: GoalContract | null;
+  loopState: LoopState | null;
+  workspaceTabs: WorkspaceTabSnapshot[];
+  activeWorkspaceTabId: string;
+  subagents: SubagentActivity[];
 
   // Local Discovery & Diagnostics
   customizations: LocalCustomizations;
@@ -181,7 +199,14 @@ export type AppAction =
   | { type: "ENQUEUE_PROMPT"; text: string }
   | { type: "SHIFT_QUEUED_PROMPT" }
   | { type: "CLEAR_QUEUED_PROMPTS" }
-  | { type: "REWIND_LAST_TURN" };
+  | { type: "REWIND_LAST_TURN" }
+  | { type: "SET_GOAL"; goal: GoalContract | null }
+  | { type: "SET_LOOP"; loop: LoopState | null }
+  | { type: "UPSERT_SUBAGENT"; subagent: SubagentActivity }
+  | { type: "MARK_SUBAGENTS_CANCELLED"; ids: string[] }
+  | { type: "ADD_WORKSPACE_TAB"; tab: WorkspaceTabSnapshot; activate?: boolean }
+  | { type: "SWITCH_WORKSPACE_TAB"; tabId: string; gitBranch?: string }
+  | { type: "CLOSE_WORKSPACE_TAB"; tabId: string };
 
 export function createInitialAppState(init: {
   cwd: string;
@@ -201,6 +226,12 @@ export function createInitialAppState(init: {
   approvalGuardianMode?: ApprovalGuardianSetting;
 }): AppState {
   const tokenGuard = init.tokenGuard ?? { ...DEFAULT_TOKEN_GUARD_CONFIG };
+  const initialTab = createWorkspaceTabSnapshot({
+    cwd: init.cwd,
+    sessionId: null,
+    currentModelId: "",
+    currentModeId: "default",
+  });
   return {
     activeTab: "chat",
     themeId: init.themeId,
@@ -244,6 +275,11 @@ export function createInitialAppState(init: {
     quota: null,
     cacheClock: createInitialCacheClock(tokenGuard.coldCacheIdleSeconds),
     tokenGuard,
+    goalContract: null,
+    loopState: null,
+    workspaceTabs: [initialTab],
+    activeWorkspaceTabId: initialTab.id,
+    subagents: [],
     customizations: init.customizations,
     stderrLogs: [],
     inputHistory: [],
@@ -727,6 +763,123 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         messages: state.messages.slice(0, lastUserIdx),
+        activeThought: "",
+      };
+    }
+    case "SET_GOAL":
+      return { ...state, goalContract: action.goal };
+    case "SET_LOOP":
+      return { ...state, loopState: action.loop };
+    case "UPSERT_SUBAGENT": {
+      const idx = state.subagents.findIndex((s) => s.id === action.subagent.id);
+      const next =
+        idx >= 0
+          ? state.subagents.map((s, i) => (i === idx ? action.subagent : s))
+          : [...state.subagents.slice(-24), action.subagent];
+      return { ...state, subagents: next };
+    }
+    case "MARK_SUBAGENTS_CANCELLED": {
+      const idSet = new Set(action.ids);
+      const now = Date.now();
+      return {
+        ...state,
+        subagents: state.subagents.map((s) =>
+          idSet.has(s.id) && s.status === "running"
+            ? { ...s, status: "cancelled", finishedAt: now, summary: "Cancelled by stop fan-out" }
+            : s,
+        ),
+      };
+    }
+    case "ADD_WORKSPACE_TAB": {
+      const synced = state.workspaceTabs.map((t) =>
+        t.id === state.activeWorkspaceTabId
+          ? {
+              ...t,
+              cwd: state.cwd,
+              sessionId: state.sessionId,
+              sessionTitle: state.sessionTitle || t.sessionTitle,
+              currentModelId: state.currentModelId,
+              currentModeId: state.currentModeId,
+              messages: state.messages,
+              plan: state.plan,
+              contextUsage: state.contextUsage,
+            }
+          : t,
+      );
+      const nextTabs = [...synced, action.tab];
+      if (!action.activate) {
+        return { ...state, workspaceTabs: nextTabs };
+      }
+      return {
+        ...state,
+        workspaceTabs: nextTabs,
+        activeWorkspaceTabId: action.tab.id,
+        cwd: action.tab.cwd,
+        sessionId: action.tab.sessionId,
+        sessionTitle: action.tab.sessionTitle,
+        currentModelId: action.tab.currentModelId || state.currentModelId,
+        currentModeId: action.tab.currentModeId || state.currentModeId,
+        messages: action.tab.messages,
+        plan: action.tab.plan,
+        contextUsage: action.tab.contextUsage,
+        activeThought: "",
+      };
+    }
+    case "SWITCH_WORKSPACE_TAB": {
+      if (action.tabId === state.activeWorkspaceTabId) return state;
+      const target = state.workspaceTabs.find((t) => t.id === action.tabId);
+      if (!target) return state;
+      const synced = state.workspaceTabs.map((t) =>
+        t.id === state.activeWorkspaceTabId
+          ? {
+              ...t,
+              cwd: state.cwd,
+              sessionId: state.sessionId,
+              sessionTitle: state.sessionTitle || t.sessionTitle,
+              currentModelId: state.currentModelId,
+              currentModeId: state.currentModeId,
+              messages: state.messages,
+              plan: state.plan,
+              contextUsage: state.contextUsage,
+            }
+          : t,
+      );
+      return {
+        ...state,
+        workspaceTabs: synced,
+        activeWorkspaceTabId: target.id,
+        cwd: target.cwd,
+        gitBranch: action.gitBranch ?? state.gitBranch,
+        sessionId: target.sessionId,
+        sessionTitle: target.sessionTitle,
+        currentModelId: target.currentModelId || state.currentModelId,
+        currentModeId: target.currentModeId || state.currentModeId,
+        messages: target.messages,
+        plan: target.plan,
+        contextUsage: target.contextUsage,
+        activeThought: "",
+      };
+    }
+    case "CLOSE_WORKSPACE_TAB": {
+      if (state.workspaceTabs.length <= 1) return state;
+      const remaining = state.workspaceTabs.filter((t) => t.id !== action.tabId);
+      if (remaining.length === state.workspaceTabs.length) return state;
+      if (action.tabId !== state.activeWorkspaceTabId) {
+        return { ...state, workspaceTabs: remaining };
+      }
+      const nextActive = remaining[0]!;
+      return {
+        ...state,
+        workspaceTabs: remaining,
+        activeWorkspaceTabId: nextActive.id,
+        cwd: nextActive.cwd,
+        sessionId: nextActive.sessionId,
+        sessionTitle: nextActive.sessionTitle,
+        currentModelId: nextActive.currentModelId || state.currentModelId,
+        currentModeId: nextActive.currentModeId || state.currentModeId,
+        messages: nextActive.messages,
+        plan: nextActive.plan,
+        contextUsage: nextActive.contextUsage,
         activeThought: "",
       };
     }

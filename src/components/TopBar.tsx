@@ -117,6 +117,11 @@ export function TopBar({
 
       {showMeta && (
         <box flexDirection="row" gap={1} alignItems="center" flexShrink={0}>
+          {state.workspaceTabs.length > 1 ? (
+            <text wrapMode="none">
+              <span fg={p.accent}>{`⧉ ${state.workspaceTabs.findIndex((t) => t.id === state.activeWorkspaceTabId) + 1}/${state.workspaceTabs.length}`}</span>
+            </text>
+          ) : null}
           {showGitAndTitle && state.sessionTitle ? (
             <text wrapMode="none">
               <span fg={p.textMuted}>{truncate(state.sessionTitle, 18)}</span>

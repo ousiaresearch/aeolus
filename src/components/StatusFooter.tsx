@@ -123,6 +123,15 @@ export function StatusFooter({
   const showHints = width >= 116;
   const showEikonBadge = width >= 76;
   const barWidth = width >= 96 ? 8 : 5;
+  const activeGoalBadge =
+    state.goalContract && state.goalContract.status !== "aborted"
+      ? `◈G:${state.goalContract.iterations}/${state.goalContract.maxIterations}`
+      : "";
+  const activeLoopBadge =
+    state.loopState && state.loopState.status !== "stopped" && state.loopState.status !== "completed"
+      ? `↻L:${state.loopState.tick}/${state.loopState.maxTicks}`
+      : "";
+  const runningSubagents = state.subagents.filter((s) => s.status === "running").length;
 
   return (
     <box
@@ -210,6 +219,19 @@ export function StatusFooter({
               {warmth.hitRatePct !== null ? (
                 <span fg={p.textMuted}>{` ◎${warmth.hitRatePct.toFixed(0)}%`}</span>
               ) : null}
+            </text>
+          </box>
+        ) : null}
+
+        {activeGoalBadge || activeLoopBadge || runningSubagents > 0 ? (
+          <box flexDirection="row" gap={1} flexShrink={0}>
+            <text wrapMode="none">
+              <span fg={p.borderMuted}>│</span>
+            </text>
+            <text wrapMode="none">
+              {activeGoalBadge ? <span fg={p.accent}>{`${activeGoalBadge} `}</span> : null}
+              {activeLoopBadge ? <span fg={p.secondary}>{`${activeLoopBadge} `}</span> : null}
+              {runningSubagents > 0 ? <span fg={p.warning}>{`⚡${runningSubagents}`}</span> : null}
             </text>
           </box>
         ) : null}

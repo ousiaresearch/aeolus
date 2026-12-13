@@ -1,0 +1,590 @@
+import { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import type { AcpContextUsage, AcpPlanEntry } from "../acp/types.js";
+import type { ChatMessage } from "./appStore.js";
+import { ESTOP_PATH, isEstopActive, readEstopReason } from "../remote/remoteConfig.js";
+import { saveJsonAtomic } from "../setup/configBackup.js";
+import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
+import { AGY_TUI_DIR } from "./discovery.js";
+import { redactSecrets } from "./redact.js";
+
+export const SCHEDULES_FILE_PATH = join(AGY_TUI_DIR, "schedules.json");
+export const KANBAN_DB_PATH = join(AGY_TUI_DIR, "kanban.db");
+
+// ── Concurrent Workspace Tabs (agy acp --process-per-session) ───────────────
+
+export interface WorkspaceTabSnapshot {
+  id: string;
+  label: string;
+  cwd: string;
+  sessionId: string | null;
+  sessionTitle: string;
+  currentModelId: string;
+  currentModeId: string;
+  messages: ChatMessage[];
+  plan: AcpPlanEntry[];
+  contextUsage: AcpContextUsage;
+  createdAt: number;
+}
+
+export function createWorkspaceTabSnapshot(opts: {
+  cwd: string;
+  sessionId: string | null;
+  sessionTitle?: string;
+  currentModelId: string;
+  currentModeId: string;
+  messages?: ChatMessage[];
+  plan?: AcpPlanEntry[];
+  contextUsage?: AcpContextUsage;
+}): WorkspaceTabSnapshot {
+  const absCwd = resolve(opts.cwd);
+  return {
+    id: `wt_${randomUUID().slice(0, 6)}`,
+    label: basename(absCwd) || absCwd,
+    cwd: absCwd,
+    sessionId: opts.sessionId,
+    sessionTitle: opts.sessionTitle || basename(absCwd) || "Workspace",
+    currentModelId: opts.currentModelId,
+    currentModeId: opts.currentModeId,
+    messages: opts.messages ?? [],
+    plan: opts.plan ?? [],
+    contextUsage: opts.contextUsage ?? {
+      used: 0,
+      size: 1_048_576,
+    },
+    createdAt: Date.now(),
+  };
+}
+
+// ── Live Subagent / Ephemeral Fork Tracking & Stop Fan-Out Invariant ────────
+
+export type SubagentKind = "btw" | "refine" | "review" | "goal" | "schedule" | "worker";
+export type SubagentStatus = "running" | "completed" | "cancelled" | "failed";
+
+export interface SubagentActivity {
+  id: string;
+  kind: SubagentKind;
+  label: string;
+  sessionId?: string;
+  status: SubagentStatus;
+  startedAt: number;
+  finishedAt?: number;
+  summary?: string;
+}
+
+export interface StopFanOutReport {
+  cancelledSessions: number;
+  cancelledSubagents: number;
+  killedBgJobs: number;
+  stoppedLoop: boolean;
+  stoppedGoal: boolean;
+}
+
+export async function executeStopFanOut(handlers: {
+  activeSessionIds: string[];
+  cancelSession: (sid: string) => Promise<void> | void;
+  runningSubagentIds: string[];
+  markSubagentsCancelled: (ids: string[]) => void;
+  stopBgJobs: () => number;
+  stopLoop: () => boolean;
+  stopGoal: () => boolean;
+}): Promise<StopFanOutReport> {
+  const stoppedLoop = handlers.stopLoop();
+  const stoppedGoal = handlers.stopGoal();
+  const killedBgJobs = handlers.stopBgJobs();
+
+  const uniqueSids = [...new Set(handlers.activeSessionIds.filter(Boolean))];
+  let cancelledSessions = 0;
+  await Promise.allSettled(
+    uniqueSids.map(async (sid) => {
+      await handlers.cancelSession(sid);
+      cancelledSessions += 1;
+    }),
+  );
+
+  if (handlers.runningSubagentIds.length > 0) {
+    handlers.markSubagentsCancelled(handlers.runningSubagentIds);
+  }
+
+  return {
+    cancelledSessions,
+    cancelledSubagents: handlers.runningSubagentIds.length,
+    killedBgJobs,
+    stoppedLoop,
+    stoppedGoal,
+  };
+}
+
+// ── Scheduled `agy -p` Automations ──────────────────────────────────────────
+
+export interface ScheduledAutomation {
+  id: string;
+  name: string;
+  cron: string;
+  prompt: string;
+  cwd: string;
+  model: string;
+  effort: "none" | "low" | "medium" | "high";
+  enabled: boolean;
+  createdAt: string;
+  lastRunAt: string | null;
+  lastStatus: "idle" | "ok" | "error" | "skipped_estop";
+  lastOutputPreview: string;
+}
+
+export interface AutomationRunResult {
+  job: ScheduledAutomation;
+  ok: boolean;
+  skippedEstop?: boolean;
+  output: string;
+}
+
+function matchesCronField(field: string, value: number, min: number, max: number): boolean {
+  const trimmed = field.trim();
+  if (trimmed === "*") return true;
+
+  for (const part of trimmed.split(",")) {
+    const stepParts = part.split("/");
+    const rangeExpr = stepParts[0]!;
+    const step = stepParts[1] ? Number.parseInt(stepParts[1], 10) : 1;
+    if (!Number.isInteger(step) || step <= 0) return false;
+
+    if (rangeExpr === "*") {
+      if ((value - min) % step === 0) return true;
+      continue;
+    }
+
+    if (rangeExpr.includes("-")) {
+      const [loStr, hiStr] = rangeExpr.split("-");
+      const lo = Number.parseInt(loStr ?? "", 10);
+      const hi = Number.parseInt(hiStr ?? "", 10);
+      if (
+        Number.isInteger(lo) &&
+        Number.isInteger(hi) &&
+        lo >= min &&
+        hi <= max &&
+        value >= lo &&
+        value <= hi &&
+        (value - lo) % step === 0
+      ) {
+        return true;
+      }
+      continue;
+    }
+
+    const exact = Number.parseInt(rangeExpr, 10);
+    if (Number.isInteger(exact) && exact === value) return true;
+  }
+
+  return false;
+}
+
+export function isValidCronExpression(expr: string): boolean {
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  return fields.every((f) => /^[\d*,\-/]+$/.test(f));
+}
+
+export function matchesCronExpression(expr: string, date: Date): boolean {
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return false;
+  const [minF, hourF, domF, monF, dowF] = fields as [string, string, string, string, string];
+  return (
+    matchesCronField(minF, date.getMinutes(), 0, 59) &&
+    matchesCronField(hourF, date.getHours(), 0, 23) &&
+    matchesCronField(domF, date.getDate(), 1, 31) &&
+    matchesCronField(monF, date.getMonth() + 1, 1, 12) &&
+    matchesCronField(dowF, date.getDay(), 0, 6)
+  );
+}
+
+export function loadSchedules(filePath = SCHEDULES_FILE_PATH): ScheduledAutomation[] {
+  if (!existsSync(filePath)) return [];
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown;
+    return Array.isArray(parsed) ? (parsed as ScheduledAutomation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSchedules(
+  schedules: ScheduledAutomation[],
+  filePath = SCHEDULES_FILE_PATH,
+): void {
+  mkdirSync(dirname(filePath), { recursive: true });
+  saveJsonAtomic(filePath, schedules);
+}
+
+export function addSchedule(
+  opts: {
+    name: string;
+    cron: string;
+    prompt: string;
+    cwd: string;
+    model?: string;
+    effort?: ScheduledAutomation["effort"];
+  },
+  filePath = SCHEDULES_FILE_PATH,
+): ScheduledAutomation {
+  if (!isValidCronExpression(opts.cron)) {
+    throw new Error(`Invalid 5-field cron expression: "${opts.cron}"`);
+  }
+  const schedules = loadSchedules(filePath);
+  const job: ScheduledAutomation = {
+    id: `sched_${randomUUID().slice(0, 8)}`,
+    name: opts.name.trim() || "Automation",
+    cron: opts.cron.trim(),
+    prompt: opts.prompt.trim(),
+    cwd: resolve(opts.cwd),
+    model: opts.model?.trim() || "Gemini 4 Hydrogen",
+    effort: opts.effort ?? "low",
+    enabled: true,
+    createdAt: new Date().toISOString(),
+    lastRunAt: null,
+    lastStatus: "idle",
+    lastOutputPreview: "",
+  };
+  schedules.push(job);
+  saveSchedules(schedules, filePath);
+  return job;
+}
+
+export function removeSchedule(idOrName: string, filePath = SCHEDULES_FILE_PATH): boolean {
+  const schedules = loadSchedules(filePath);
+  const next = schedules.filter((s) => s.id !== idOrName && s.name !== idOrName);
+  if (next.length === schedules.length) return false;
+  saveSchedules(next, filePath);
+  return true;
+}
+
+export function toggleSchedule(
+  idOrName: string,
+  filePath = SCHEDULES_FILE_PATH,
+): ScheduledAutomation | null {
+  const schedules = loadSchedules(filePath);
+  let updated: ScheduledAutomation | null = null;
+  const next = schedules.map((s) => {
+    if (s.id === idOrName || s.name === idOrName) {
+      updated = { ...s, enabled: !s.enabled };
+      return updated;
+    }
+    return s;
+  });
+  if (updated) saveSchedules(next, filePath);
+  return updated;
+}
+
+export function getDueSchedules(
+  schedules: ScheduledAutomation[],
+  now = new Date(),
+): ScheduledAutomation[] {
+  const minuteBucket = now.toISOString().slice(0, 16); // YYYY-MM-DDTHH:MM
+  return schedules.filter((job) => {
+    if (!job.enabled) return false;
+    if (!matchesCronExpression(job.cron, now)) return false;
+    if (job.lastRunAt && job.lastRunAt.slice(0, 16) === minuteBucket) return false;
+    return true;
+  });
+}
+
+export async function runScheduledAutomation(
+  job: ScheduledAutomation,
+  options: {
+    filePath?: string;
+    estopPath?: string;
+    runner?: CommandRunner;
+  } = {},
+): Promise<AutomationRunResult> {
+  const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
+  const estopPath = options.estopPath ?? ESTOP_PATH;
+  const runner = options.runner ?? defaultCommandRunner;
+  const nowIso = new Date().toISOString();
+
+  if (isEstopActive(estopPath)) {
+    const reason = readEstopReason(estopPath);
+    const updated: ScheduledAutomation = {
+      ...job,
+      lastRunAt: nowIso,
+      lastStatus: "skipped_estop",
+      lastOutputPreview: `Skipped due to ESTOP (${reason})`,
+    };
+    persistScheduleUpdate(updated, filePath);
+    return { job: updated, ok: false, skippedEstop: true, output: updated.lastOutputPreview };
+  }
+
+  const res = await runner([
+    "agy",
+    "-p",
+    job.prompt,
+    "--model",
+    job.model,
+    "--effort",
+    job.effort,
+    "--disable-slash-commands",
+  ]);
+
+  const safeOut = redactSecrets((res.stdout || res.stderr || "").trim());
+  const ok = res.exitCode === 0;
+  const updated: ScheduledAutomation = {
+    ...job,
+    lastRunAt: nowIso,
+    lastStatus: ok ? "ok" : "error",
+    lastOutputPreview: safeOut.replace(/\s+/g, " ").slice(0, 240) || (ok ? "(no output)" : `exit ${res.exitCode}`),
+  };
+  persistScheduleUpdate(updated, filePath);
+  return { job: updated, ok, output: safeOut };
+}
+
+function persistScheduleUpdate(updated: ScheduledAutomation, filePath: string): void {
+  const all = loadSchedules(filePath);
+  const idx = all.findIndex((s) => s.id === updated.id);
+  if (idx >= 0) {
+    all[idx] = updated;
+    saveSchedules(all, filePath);
+  }
+}
+
+// ── Durable SQLite /kanban DAG Board ────────────────────────────────────────
+
+export type KanbanStatus = "todo" | "in_progress" | "blocked" | "done" | "failed";
+
+export interface KanbanTask {
+  id: string;
+  title: string;
+  description: string;
+  status: KanbanStatus;
+  priority: number;
+  cwd: string;
+  dependsOn: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export class KanbanStore {
+  readonly db: Database;
+  readonly dbPath: string;
+
+  constructor(dbPath = KANBAN_DB_PATH) {
+    this.dbPath = dbPath;
+    if (dbPath !== ":memory:") {
+      mkdirSync(dirname(dbPath), { recursive: true });
+    }
+    this.db = new Database(dbPath);
+    this.initSchema();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS tasks (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        priority INTEGER NOT NULL DEFAULT 2,
+        cwd TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS task_deps (
+        task_id TEXT NOT NULL,
+        depends_on_id TEXT NOT NULL,
+        PRIMARY KEY (task_id, depends_on_id),
+        FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+        FOREIGN KEY (depends_on_id) REFERENCES tasks(id) ON DELETE CASCADE
+      );
+    `);
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  createTask(opts: {
+    title: string;
+    description?: string;
+    priority?: number;
+    cwd?: string;
+    dependsOn?: string[];
+  }): KanbanTask {
+    const id = `kb_${randomUUID().slice(0, 6)}`;
+    const now = new Date().toISOString();
+    const priority = Math.max(1, Math.min(5, opts.priority ?? 2));
+    this.db
+      .query(
+        `INSERT INTO tasks (id, title, description, status, priority, cwd, created_at, updated_at)
+         VALUES (?, ?, ?, 'todo', ?, ?, ?, ?)`,
+      )
+      .run(id, opts.title.trim(), opts.description?.trim() ?? "", priority, opts.cwd ?? "", now, now);
+
+    if (opts.dependsOn) {
+      for (const depId of opts.dependsOn) {
+        this.addDependency(id, depId);
+      }
+    }
+
+    return this.getTask(id)!;
+  }
+
+  getTask(id: string): KanbanTask | null {
+    const row = this.db
+      .query<
+        {
+          id: string;
+          title: string;
+          description: string;
+          status: KanbanStatus;
+          priority: number;
+          cwd: string;
+          created_at: string;
+          updated_at: string;
+        },
+        [string]
+      >("SELECT * FROM tasks WHERE id = ?")
+      .get(id);
+    if (!row) return null;
+    const deps = this.db
+      .query<{ depends_on_id: string }, [string]>(
+        "SELECT depends_on_id FROM task_deps WHERE task_id = ?",
+      )
+      .all(id)
+      .map((r) => r.depends_on_id);
+    return {
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      priority: row.priority,
+      cwd: row.cwd,
+      dependsOn: deps,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  listTasks(): KanbanTask[] {
+    const rows = this.db
+      .query<
+        {
+          id: string;
+          title: string;
+          description: string;
+          status: KanbanStatus;
+          priority: number;
+          cwd: string;
+          created_at: string;
+          updated_at: string;
+        },
+        []
+      >("SELECT * FROM tasks ORDER BY priority ASC, created_at ASC")
+      .all();
+
+    const depRows = this.db
+      .query<{ task_id: string; depends_on_id: string }, []>(
+        "SELECT task_id, depends_on_id FROM task_deps",
+      )
+      .all();
+    const depMap = new Map<string, string[]>();
+    for (const d of depRows) {
+      const list = depMap.get(d.task_id) ?? [];
+      list.push(d.depends_on_id);
+      depMap.set(d.task_id, list);
+    }
+
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      priority: row.priority,
+      cwd: row.cwd,
+      dependsOn: depMap.get(row.id) ?? [],
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  wouldCreateCycle(taskId: string, dependsOnId: string): boolean {
+    if (taskId === dependsOnId) return true;
+    const depRows = this.db
+      .query<{ task_id: string; depends_on_id: string }, []>(
+        "SELECT task_id, depends_on_id FROM task_deps",
+      )
+      .all();
+    const adj = new Map<string, string[]>();
+    for (const r of depRows) {
+      const list = adj.get(r.task_id) ?? [];
+      list.push(r.depends_on_id);
+      adj.set(r.task_id, list);
+    }
+
+    // Adding taskId -> dependsOnId creates a cycle iff dependsOnId can already reach taskId
+    const visited = new Set<string>();
+    const stack = [dependsOnId];
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      if (cur === taskId) return true;
+      if (visited.has(cur)) continue;
+      visited.add(cur);
+      for (const nxt of adj.get(cur) ?? []) {
+        stack.push(nxt);
+      }
+    }
+    return false;
+  }
+
+  addDependency(taskId: string, dependsOnId: string): void {
+    if (!this.getTask(taskId)) throw new Error(`Task not found: ${taskId}`);
+    if (!this.getTask(dependsOnId)) throw new Error(`Dependency task not found: ${dependsOnId}`);
+    if (this.wouldCreateCycle(taskId, dependsOnId)) {
+      throw new Error(`Cycle detected: ${taskId} cannot depend on ${dependsOnId}`);
+    }
+    this.db
+      .query("INSERT OR IGNORE INTO task_deps (task_id, depends_on_id) VALUES (?, ?)")
+      .run(taskId, dependsOnId);
+  }
+
+  removeDependency(taskId: string, dependsOnId: string): void {
+    this.db
+      .query("DELETE FROM task_deps WHERE task_id = ? AND depends_on_id = ?")
+      .run(taskId, dependsOnId);
+  }
+
+  updateStatus(id: string, status: KanbanStatus): KanbanTask | null {
+    const now = new Date().toISOString();
+    const res = this.db
+      .query("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?")
+      .run(status, now, id);
+    if (res.changes === 0) return null;
+    return this.getTask(id);
+  }
+
+  deleteTask(id: string): boolean {
+    const res = this.db.query("DELETE FROM tasks WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  getReadyTasks(): KanbanTask[] {
+    const all = this.listTasks();
+    const byId = new Map(all.map((t) => [t.id, t]));
+    return all.filter((t) => {
+      if (t.status !== "todo") return false;
+      return t.dependsOn.every((depId) => byId.get(depId)?.status === "done");
+    });
+  }
+
+  getBlockedTasks(): KanbanTask[] {
+    const all = this.listTasks();
+    const byId = new Map(all.map((t) => [t.id, t]));
+    return all.filter((t) => {
+      if (t.status === "blocked") return true;
+      if (t.status !== "todo") return false;
+      return t.dependsOn.some((depId) => byId.get(depId)?.status !== "done");
+    });
+  }
+}

@@ -22,6 +22,7 @@ import type { AgyTheme } from "../themes/types.js";
 import { Accordion } from "../ui/Accordion.js";
 import { fmtClockTime, fmtDuration, tintHex, truncate } from "../utils/format.js";
 import { EikonStage } from "./EikonStage.js";
+import { GoalBar, LoopBar } from "./AutonomyBars.js";
 
 export const LOCAL_SLASH_COMMANDS = COCKPIT_SLASH_COMMANDS;
 
@@ -75,6 +76,9 @@ interface ChatViewProps {
   onSelectTab?: (tab: CockpitTab) => void;
   onOpenModelPicker?: () => void;
   onOpenSessionSwitcher?: () => void;
+  onVerifyGoal?: () => void;
+  onStopGoal?: () => void;
+  onStopLoop?: () => void;
 }
 
 function sourceBadge(source: SlashCommandSource): string {
@@ -467,6 +471,9 @@ export function ChatView({
   onSelectTab,
   onOpenModelPicker,
   onOpenSessionSwitcher,
+  onVerifyGoal,
+  onStopGoal,
+  onStopLoop,
 }: ChatViewProps) {
   const textareaRef = useRef<TextareaRenderable | null>(null);
   useLayoutEffect(() => {
@@ -496,6 +503,23 @@ export function ChatView({
 
   return (
     <box flexDirection="column" flexGrow={1} height="100%" gap={0}>
+      {state.goalContract ? (
+        <GoalBar
+          goal={state.goalContract}
+          theme={theme}
+          width={paneWidth}
+          onVerify={onVerifyGoal}
+          onStop={onStopGoal}
+        />
+      ) : null}
+      {state.loopState ? (
+        <LoopBar
+          loop={state.loopState}
+          theme={theme}
+          width={paneWidth}
+          onStop={onStopLoop}
+        />
+      ) : null}
       {/* Main Conversation Stream */}
       <scrollbox
         ref={scrollRef}

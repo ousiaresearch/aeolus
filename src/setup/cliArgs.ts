@@ -37,13 +37,24 @@ export const REMOTE_DAEMON_ACTIONS: readonly RemoteDaemonAction[] = [
 ];
 
 export interface ParsedCliArgs {
-  command: "run" | "setup" | "remote" | "gateway" | "daemon" | "help";
+  command:
+    | "run"
+    | "setup"
+    | "remote"
+    | "gateway"
+    | "daemon"
+    | "search"
+    | "insights"
+    | "schedule"
+    | "kanban"
+    | "help";
   cwd: string;
   theme?: string;
   preset?: "braille" | "d30";
   resumeSessionId?: string;
   worktree?: string | true;
   extraAcpArgs: string[];
+  subArgs: string[];
   setup: {
     section?: SetupSectionId;
     mode?: SetupMode;
@@ -77,6 +88,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
   let resumeSessionId: string | undefined;
   let worktree: string | true | undefined;
   const extraAcpArgs: string[] = [];
+  const subArgs: string[] = [];
   const setup: ParsedCliArgs["setup"] = {
     reset: false,
     nonInteractive: false,
@@ -137,13 +149,21 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       remote.action = argv[1].toLowerCase() as RemoteDaemonAction;
       startIdx = 2;
     }
+  } else if (
+    argv[0] === "search" ||
+    argv[0] === "insights" ||
+    argv[0] === "schedule" ||
+    argv[0] === "kanban"
+  ) {
+    command = argv[0];
+    startIdx = 1;
   }
 
   for (let i = startIdx; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       command = "help";
-      return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, setup, remote };
+      return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, subArgs, setup, remote };
     } else if (a === "--cwd" && argv[i + 1]) {
       cwd = resolve(argv[++i]);
     } else if (a === "-w" || a === "--worktree") {
@@ -161,12 +181,21 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       resumeSessionId = argv[++i];
     } else if (a === "--sandbox") {
       extraAcpArgs.push("--sandbox");
+    } else if (a === "--process-per-session") {
+      extraAcpArgs.push("--process-per-session");
     } else if (a === "--yolo" || a === "--dangerously-skip-permissions") {
       extraAcpArgs.push("--dangerously-skip-permissions");
     } else if (a === "--agent" && argv[i + 1]) {
       extraAcpArgs.push("--agent", argv[++i]);
     } else if (a === "--add-dir" && argv[i + 1]) {
       extraAcpArgs.push("--add-dir", resolve(argv[++i]));
+    } else if (
+      command === "search" ||
+      command === "insights" ||
+      command === "schedule" ||
+      command === "kanban"
+    ) {
+      subArgs.push(a);
     } else if (command === "setup") {
       if (a === "--express") setup.mode = "express";
       else if (a === "--full") setup.mode = "full";
@@ -211,7 +240,7 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     }
   }
 
-  return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, setup, remote };
+  return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, subArgs, setup, remote };
 }
 
 export function isNonInteractiveSetup(

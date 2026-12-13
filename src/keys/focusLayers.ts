@@ -1,4 +1,4 @@
-import type { CockpitTab } from "../store/appStore.js";
+import type { ActiveOverlay, CockpitTab } from "../store/appStore.js";
 
 /**
  * Ordered modal/input focus priority stack.
@@ -15,16 +15,7 @@ export type FocusLayer =
 
 export interface FocusLayerInput {
   hasPendingPermission: boolean;
-  activeOverlay:
-    | "model_picker"
-    | "session_switcher"
-    | "diagnostics"
-    | "setup"
-    | "remote"
-    | "doctor"
-    | "diff_drawer"
-    | "pending_writes"
-    | null;
+  activeOverlay: ActiveOverlay;
   commandPaletteOpen: boolean;
   activeTab: CockpitTab;
   slashMenuOpen: boolean;
