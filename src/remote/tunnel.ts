@@ -1,8 +1,13 @@
 import { existsSync } from "node:fs";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
 
-export type TunnelMode = "auto" | "cloudflared" | "tailscale" | "none";
-export type ActiveTunnelProvider = "cloudflared" | "tailscale-serve" | "tailscale-ip" | "none";
+export type TunnelMode = "auto" | "cloudflared-named" | "cloudflared" | "tailscale" | "none";
+export type ActiveTunnelProvider =
+  | "cloudflared-named"
+  | "cloudflared"
+  | "tailscale-serve"
+  | "tailscale-ip"
+  | "none";
 
 export interface TunnelHandle {
   provider: ActiveTunnelProvider;
@@ -15,8 +20,54 @@ export interface TunnelHandle {
 export interface StartTunnelOptions {
   mode: TunnelMode;
   localPort: number;
+  /** Named Cloudflare tunnel name or UUID (runs `cloudflared tunnel run`). */
+  cloudflaredTunnelName?: string;
+  /** Optional Cloudflare Zero Trust tunnel token (`cloudflared tunnel run --token`). */
+  cloudflaredTunnelToken?: string;
+  /** Public HTTPS base URL configured for the named Cloudflare tunnel (e.g. `https://agy.domain.com`). */
+  cloudflaredPublicUrl?: string;
   onUrlChanged?: (newBaseUrl: string) => void;
   onLog?: (line: string) => void;
+}
+
+export interface NamedCloudflareTunnelInfo {
+  id: string;
+  name: string;
+}
+
+/**
+ * Lists locally authenticated Cloudflare Named Tunnels (`cloudflared tunnel list --output json`),
+ * returning `[]` cleanly if `cloudflared` is missing or unauthenticated.
+ */
+export function listLocalCloudflaredTunnels(): NamedCloudflareTunnelInfo[] {
+  const bin = resolveExecutable(CLOUDFLARED_CANDIDATES);
+  if (!bin) return [];
+  try {
+    const res = Bun.spawnSync([bin, "tunnel", "list", "--output", "json"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 3000,
+    });
+    if (res.exitCode !== 0) return [];
+    const parsed = JSON.parse(new TextDecoder().decode(res.stdout)) as Array<{
+      id?: string;
+      name?: string;
+      deleted_at?: string | null;
+    }>;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((t) => !t.deleted_at && typeof t.name === "string" && t.name.trim().length > 0)
+      .map((t) => ({ id: String(t.id ?? ""), name: String(t.name).trim() }));
+  } catch {
+    return [];
+  }
+}
+
+export function normalizePublicHttpsUrl(raw?: string): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const withProto = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  return withProto.replace(/\/+$/, "");
 }
 
 const CLOUDFLARED_CANDIDATES = [
@@ -205,8 +256,110 @@ async function startCloudflaredTunnel(
 }
 
 /**
+ * Starts a persistent **Named Cloudflare Tunnel** (`cloudflared tunnel run`) backed by
+ * either a Zero Trust token (`--token`) or a local named tunnel + origin URL, providing a
+ * permanent HTTPS hostname without `trycloudflare.com` rotation. Auto-restarts with backoff.
+ */
+async function startNamedCloudflaredTunnel(
+  bin: string,
+  localPort: number,
+  opts: Pick<
+    StartTunnelOptions,
+    "cloudflaredTunnelName" | "cloudflaredTunnelToken" | "cloudflaredPublicUrl" | "onUrlChanged" | "onLog"
+  >,
+): Promise<TunnelHandle> {
+  let stopped = false;
+  let currentProc: ReturnType<typeof Bun.spawn> | null = null;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let backoffMs = 2000;
+
+  const publicUrl = normalizePublicHttpsUrl(opts.cloudflaredPublicUrl);
+  const tunnelToken = opts.cloudflaredTunnelToken?.trim();
+  const tunnelName = opts.cloudflaredTunnelName?.trim();
+
+  const args = tunnelToken
+    ? [bin, "tunnel", "--no-autoupdate", "run", "--token", tunnelToken]
+    : [bin, "tunnel", "--no-autoupdate", "run", "--url", `http://127.0.0.1:${localPort}`, tunnelName!];
+
+  const launchAttempt = (): Promise<boolean> =>
+    new Promise((resolveReady) => {
+      let settled = false;
+      const finish = (ready: boolean) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeout);
+          resolveReady(ready);
+        }
+      };
+
+      const timeout = setTimeout(() => finish(true), 8_000);
+      const proc = Bun.spawn(args, { stdout: "pipe", stderr: "pipe" });
+      currentProc = proc;
+
+      const watchStream = async (stream: ReadableStream<Uint8Array> | null) => {
+        if (!stream) return;
+        const reader = stream.getReader();
+        const dec = new TextDecoder();
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            const text = dec.decode(value, { stream: true });
+            if (/Registered tunnel connection/i.test(text)) {
+              backoffMs = 2000;
+              opts.onLog?.(
+                `Named Cloudflare Tunnel (${tunnelName || "token"}) connected${publicUrl ? `: ${publicUrl}` : ""}`,
+              );
+              if (publicUrl) opts.onUrlChanged?.(publicUrl);
+              finish(true);
+            }
+          }
+        } catch {
+          // stream closed
+        }
+      };
+
+      void watchStream(proc.stderr as ReadableStream<Uint8Array>);
+      void watchStream(proc.stdout as ReadableStream<Uint8Array>);
+
+      proc.exited.then((code) => {
+        finish(false);
+        if (stopped) return;
+        opts.onLog?.(
+          `Named cloudflared exited (code ${code ?? "?"}) — restarting in ${Math.round(backoffMs / 1000)}s…`,
+        );
+        restartTimer = setTimeout(() => {
+          if (!stopped) void launchAttempt();
+        }, backoffMs);
+        backoffMs = Math.min(30_000, backoffMs * 2);
+      });
+    });
+
+  const ok = await launchAttempt();
+
+  return {
+    provider: "cloudflared-named",
+    publicBaseUrl: publicUrl,
+    error: ok
+      ? undefined
+      : `Named Cloudflare Tunnel (${tunnelName || "token"}) failed to connect; verify tunnel credentials and DNS route`,
+    stop: () => {
+      stopped = true;
+      if (restartTimer) clearTimeout(restartTimer);
+      try {
+        currentProc?.kill();
+      } catch {
+        // ignore
+      }
+      currentProc = null;
+    },
+  };
+}
+
+/**
  * Starts a cellular-reachable HTTPS tunnel for the Mobile Web Companion PWA.
- * - `auto`: Tailscale Serve (permanent HTTPS hostname) → Cloudflare Quick Tunnel (instant HTTPS over 5G/LTE) → Tailscale IP → none
+ * - `auto`: Tailscale Serve → Named Cloudflare Tunnel (if configured) → Cloudflare Quick Tunnel → Tailscale IP → none
+ * - `cloudflared-named`: Persistent Named Cloudflare Tunnel (requires `--tunnel-name` or `--tunnel-token`)
  * - `cloudflared`: Cloudflare Quick Tunnel (`https://*.trycloudflare.com`)
  * - `tailscale`: Tailscale Serve / Tailscale mesh IP
  * - `none`: Local/LAN only
@@ -220,6 +373,9 @@ export async function startCellularTunnel(
   }
 
   const probe = await detectAvailableTunnelProvider(run);
+  const hasNamedCloudflare = Boolean(
+    opts.cloudflaredTunnelName?.trim() || opts.cloudflaredTunnelToken?.trim(),
+  );
 
   const tryTailscale = async (): Promise<TunnelHandle | null> => {
     if (!probe.tailscale.connected || !probe.tailscale.bin) return null;
@@ -273,6 +429,26 @@ export async function startCellularTunnel(
     };
   }
 
+  if (opts.mode === "cloudflared-named") {
+    if (!probe.cloudflaredBin) {
+      return {
+        provider: "none",
+        publicBaseUrl: null,
+        error: "cloudflared not found (install via `brew install cloudflared`)",
+        stop: () => {},
+      };
+    }
+    if (!hasNamedCloudflare) {
+      return {
+        provider: "none",
+        publicBaseUrl: null,
+        error: "No named Cloudflare tunnel configured (pass `--tunnel-name <name> --tunnel-url https://...`)",
+        stop: () => {},
+      };
+    }
+    return startNamedCloudflaredTunnel(probe.cloudflaredBin, opts.localPort, opts);
+  }
+
   if (opts.mode === "cloudflared") {
     if (!probe.cloudflaredBin) {
       return {
@@ -285,10 +461,13 @@ export async function startCellularTunnel(
     return startCloudflaredTunnel(probe.cloudflaredBin, opts.localPort, opts);
   }
 
-  // `auto` mode: Tailscale Serve first (stable HTTPS URL), then cloudflared (works on any 5G/LTE iPhone!)
+  // `auto` mode: Tailscale Serve first, then Named Cloudflare Tunnel (stable URL), then Quick Tunnel
   if (probe.tailscale.connected && probe.tailscale.dnsName) {
     const ts = await tryTailscale();
     if (ts) return ts;
+  }
+  if (probe.cloudflaredBin && hasNamedCloudflare) {
+    return startNamedCloudflaredTunnel(probe.cloudflaredBin, opts.localPort, opts);
   }
   if (probe.cloudflaredBin) {
     return startCloudflaredTunnel(probe.cloudflaredBin, opts.localPort, opts);

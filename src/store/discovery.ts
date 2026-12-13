@@ -28,13 +28,97 @@ export interface AgyTuiConfig {
   soundEnabled: boolean;
   effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
   defaultMode?: "default" | "accept-edits" | "auto" | "plan";
+  defaultModel?: string;
   pivotPreference?: "auto" | "gemini" | "claude";
   importSources?: Array<"hermes" | "claude" | "codex">;
   setupCompletedAt?: string;
   configVersion?: number;
   density?: "comfortable" | "compact";
   detailsExpanded?: boolean;
+  focusMode?: boolean;
+  mouseCapture?: boolean;
   approvalGuardianMode?: "off" | "advisory" | "smart";
+  // CLI / `agy acp` launch flag equivalents (persisted in config.json; CLI flags override)
+  acpSandbox?: boolean;
+  acpYolo?: boolean;
+  acpProcessPerSession?: boolean;
+  acpDisableTelemetry?: boolean;
+  acpIncludeDefaultCustomizations?: boolean;
+  acpAgent?: string;
+  acpAddDirs?: string[];
+  acpIdeMcpPort?: number;
+  acpLogFile?: string;
+  defaultWorktree?: boolean;
+  autoRemoteControl?: boolean;
+}
+
+/**
+ * Merges persisted `AgyTuiConfig` ACP launch flags with explicit CLI `extraAcpArgs`.
+ * Explicit CLI arguments always take precedence and are never duplicated.
+ */
+export function buildAcpArgsFromConfig(
+  cfg: Partial<AgyTuiConfig>,
+  cliExtraArgs: readonly string[] = [],
+): string[] {
+  const args: string[] = [];
+  const hasFlag = (name: string) =>
+    cliExtraArgs.some((a) => a === name || a.startsWith(`${name}=`));
+
+  if (cfg.acpSandbox && !hasFlag("--sandbox")) {
+    args.push("--sandbox");
+  }
+  if (cfg.acpYolo && !hasFlag("--dangerously-skip-permissions")) {
+    args.push("--dangerously-skip-permissions");
+  }
+  if (cfg.acpProcessPerSession && !hasFlag("--process-per-session")) {
+    args.push("--process-per-session");
+  }
+  if (cfg.acpDisableTelemetry && !hasFlag("--disable-telemetry")) {
+    args.push("--disable-telemetry");
+  }
+  if (
+    cfg.acpIncludeDefaultCustomizations === false &&
+    !hasFlag("--include-default-customizations")
+  ) {
+    args.push("--include-default-customizations=false");
+  }
+  if (cfg.acpAgent && cfg.acpAgent.trim() && !hasFlag("--agent")) {
+    args.push("--agent", cfg.acpAgent.trim());
+  }
+  if (Array.isArray(cfg.acpAddDirs)) {
+    const cliDirs = new Set<string>();
+    for (let i = 0; i < cliExtraArgs.length; i++) {
+      if (cliExtraArgs[i] === "--add-dir" && cliExtraArgs[i + 1]) {
+        cliDirs.add(cliExtraArgs[i + 1]);
+      }
+    }
+    for (const dir of cfg.acpAddDirs) {
+      const trimmed = dir.trim();
+      if (trimmed && !cliDirs.has(trimmed)) {
+        args.push("--add-dir", trimmed);
+      }
+    }
+  }
+  if (
+    typeof cfg.acpIdeMcpPort === "number" &&
+    cfg.acpIdeMcpPort > 0 &&
+    !hasFlag("--ide-mcp-port")
+  ) {
+    args.push("--ide-mcp-port", String(cfg.acpIdeMcpPort));
+  }
+  if (cfg.acpLogFile && cfg.acpLogFile.trim() && !hasFlag("--log-file")) {
+    args.push("--log-file", cfg.acpLogFile.trim());
+  }
+
+  return [...args, ...cliExtraArgs];
+}
+
+export function describeEffectiveAcpCommand(
+  cfg: Partial<AgyTuiConfig>,
+  cliExtraArgs: readonly string[] = [],
+): string {
+  const effective = buildAcpArgsFromConfig(cfg, cliExtraArgs);
+  return effective.length > 0 ? `agy acp ${effective.join(" ")}` : "agy acp";
 }
 
 export const AGY_TUI_DIR = join(homedir(), ".gemini", "agy-tui");

@@ -37,7 +37,18 @@ import { StatusFooter } from "./components/StatusFooter.js";
 import { TopBar } from "./components/TopBar.js";
 import { loadEikonAsset } from "./eikon/parser.js";
 import { isModalLayer, resolveActiveFocusLayer } from "./keys/focusLayers.js";
-import { isEstopActive, setEstopState } from "./remote/remoteConfig.js";
+import {
+  isEstopActive,
+  loadRemoteConfig,
+  saveRemoteConfig,
+  setEstopState,
+  type RemoteConfig,
+} from "./remote/remoteConfig.js";
+import {
+  listLocalCloudflaredTunnels,
+  type NamedCloudflareTunnelInfo,
+} from "./remote/tunnel.js";
+import { getNativeRemoteControlStatus, startNativeRemoteControl } from "./remote/nativeRc.js";
 import {
   isSetupSectionId,
   type SetupMode,
@@ -137,10 +148,13 @@ import { runVerifySuite } from "./store/verify.js";
 import { createWorktree, listWorktrees, removeWorktree } from "./store/worktree.js";
 import {
   AGY_TUI_CONFIG_PATH,
+  buildAcpArgsFromConfig,
+  describeEffectiveAcpCommand,
   discoverLocalCustomizations,
   loadTuiConfig,
   readGitBranchFast,
   saveTuiConfig,
+  type AgyTuiConfig,
 } from "./store/discovery.js";
 import {
   appendMemoryFact,
@@ -158,7 +172,12 @@ import {
   loadSkillBundles,
   type SlashCommandEntry,
 } from "./store/slashCommands.js";
-import { loadTokenGuardConfig, updateContextPin } from "./store/tokenGuardConfig.js";
+import {
+  loadTokenGuardConfig,
+  saveTokenGuardConfig,
+  updateContextPin,
+  type TokenGuardConfig,
+} from "./store/tokenGuardConfig.js";
 import { redactSecrets } from "./store/redact.js";
 import {
   BackgroundJobRegistry,
@@ -182,6 +201,10 @@ export interface AppProps {
   cwd: string;
   initialTheme?: string;
   initialPreset?: "braille" | "d30";
+  initialModel?: string;
+  initialEffort?: ReasoningEffort;
+  initialMode?: "default" | "accept-edits" | "auto" | "plan";
+  autoRemoteControl?: boolean;
   initialDraft?: string;
   resumeSessionId?: string;
   extraAcpArgs?: string[];
@@ -197,6 +220,10 @@ export function App({
   cwd,
   initialTheme,
   initialPreset,
+  initialModel,
+  initialEffort,
+  initialMode,
+  autoRemoteControl,
   initialDraft,
   resumeSessionId,
   extraAcpArgs,
@@ -208,6 +235,25 @@ export function App({
 
   const savedCfg = useMemo(() => loadTuiConfig(), []);
   const savedTokenGuard = useMemo(() => loadTokenGuardConfig(), []);
+  const [tuiConfig, setTuiConfig] = useState<AgyTuiConfig>(savedCfg);
+  const [remoteConfig, setRemoteConfig] = useState<RemoteConfig>(() => loadRemoteConfig());
+  const [acpRestartNonce, setAcpRestartNonce] = useState(0);
+  const [activeAcpCommand, setActiveAcpCommand] = useState<string>(() =>
+    describeEffectiveAcpCommand(savedCfg, extraAcpArgs),
+  );
+  const [mouseCaptureEnabled, setMouseCaptureEnabled] = useState<boolean>(
+    savedCfg.mouseCapture !== false,
+  );
+  const localCloudflareTunnels = useMemo<NamedCloudflareTunnelInfo[]>(
+    () => (offlineTestState ? [] : listLocalCloudflaredTunnels()),
+    [offlineTestState],
+  );
+  const effectiveAcpArgs = useMemo(
+    () => buildAcpArgsFromConfig(tuiConfig, extraAcpArgs),
+    [tuiConfig, extraAcpArgs],
+  );
+  const effectiveAcpArgsRef = useRef<string[]>(effectiveAcpArgs);
+  effectiveAcpArgsRef.current = effectiveAcpArgs;
   const [state, dispatch] = useReducer(
     appReducer,
     undefined,
@@ -222,13 +268,14 @@ export function App({
         showSidebar: savedCfg.showSidebar,
         showThoughtCloud: savedCfg.showThoughtCloud,
         soundEnabled: savedCfg.soundEnabled,
-        effort: savedCfg.effort ?? "high",
+        effort: initialEffort ?? savedCfg.effort ?? "high",
         density: savedCfg.density ?? "comfortable",
         showDetails: savedCfg.detailsExpanded ?? false,
         approvalGuardianMode: savedCfg.approvalGuardianMode ?? "off",
         tokenGuard: savedTokenGuard,
         customizations: discoverLocalCustomizations(cwd),
       }),
+      ...(savedCfg.focusMode ? { focusMode: true } : {}),
       ...(offlineTestState ?? {}),
     }),
   );
@@ -802,9 +849,11 @@ export function App({
   useEffect(() => {
     if (offlineTestState) return;
     let cancelled = false;
+    const launchArgs = [...effectiveAcpArgsRef.current];
+    setActiveAcpCommand(launchArgs.length > 0 ? `agy acp ${launchArgs.join(" ")}` : "agy acp");
     const client = new AgyAcpClient({
       cwd,
-      extraArgs: extraAcpArgs,
+      extraArgs: launchArgs,
       onSessionUpdate: (sid, update) => {
         if (cancelled) return;
         // Isolate ephemeral `/btw` ACP fork streams so they never pollute main chat history
@@ -911,6 +960,45 @@ export function App({
           currentModeId: sess.modes?.currentModeId,
         });
 
+        // Apply CLI or saved startup --model / --mode overrides if available
+        const desiredModel = initialModel || savedCfg.defaultModel;
+        if (desiredModel && sess.models?.availableModels) {
+          const matchedModel = sess.models.availableModels.find(
+            (m) =>
+              m.modelId.toLowerCase() === desiredModel.toLowerCase() ||
+              m.name.toLowerCase() === desiredModel.toLowerCase(),
+          );
+          if (matchedModel && matchedModel.modelId !== sess.models.currentModelId) {
+            try {
+              await client.setModel(sess.sessionId, matchedModel.modelId);
+              if (!cancelled) dispatch({ type: "SET_MODEL", modelId: matchedModel.modelId });
+            } catch {
+              // non-fatal
+            }
+          }
+        }
+        const desiredMode = initialMode || savedCfg.defaultMode;
+        if (desiredMode && desiredMode !== sess.modes?.currentModeId) {
+          try {
+            await client.setMode(sess.sessionId, desiredMode);
+            if (!cancelled) dispatch({ type: "SET_MODE", modeId: desiredMode });
+          } catch {
+            // non-fatal
+          }
+        }
+
+        // Optional `--remote-control` startup hook
+        if (autoRemoteControl || savedCfg.autoRemoteControl) {
+          try {
+            const rc = await getNativeRemoteControlStatus();
+            if (!rc.running) {
+              await startNativeRemoteControl({ sessionScoped: true });
+            }
+          } catch {
+            // non-fatal
+          }
+        }
+
         try {
           const list = await client.listSessions();
           if (!cancelled) dispatch({ type: "SET_SESSIONS", sessions: list });
@@ -933,7 +1021,7 @@ export function App({
       client.close();
       clientRef.current = null;
     };
-  }, [cwd, resumeSessionId, extraAcpArgs, offlineTestState]);
+  }, [cwd, resumeSessionId, extraAcpArgs, offlineTestState, acpRestartNonce]);
 
   const selectThemeManual = useCallback(
     (themeId: string) => {
@@ -3059,24 +3147,93 @@ export function App({
               theme={theme}
               width={mainPaneWidth}
               focused={!modalOpen}
+              tuiConfig={tuiConfig}
+              remoteConfig={remoteConfig}
+              cliExtraAcpArgs={extraAcpArgs}
+              activeAcpCommand={activeAcpCommand}
+              localCloudflareTunnels={localCloudflareTunnels}
+              mouseCapture={mouseCaptureEnabled}
               onSelectTheme={selectThemeManual}
-              onSelectModel={(m) => void selectModel(m)}
-              onSelectMode={(m) => void selectMode(m)}
+              onSelectModel={(m) => {
+                setTuiConfig(saveTuiConfig({ defaultModel: m }));
+                void selectModel(m);
+              }}
+              onSelectMode={(m) => {
+                if (m === "default" || m === "accept-edits" || m === "auto" || m === "plan") {
+                  setTuiConfig(saveTuiConfig({ defaultMode: m }));
+                }
+                void selectMode(m);
+              }}
               onSetEffort={setEffort}
               onToggleAutoMorph={toggleAutoMorph}
               onToggleEikonPreset={toggleEikonPreset}
               onToggleSound={() => {
                 dispatch({ type: "TOGGLE_SOUND" });
-                saveTuiConfig({ soundEnabled: !state.soundEnabled });
+                setTuiConfig(saveTuiConfig({ soundEnabled: !state.soundEnabled }));
                 showToast(`Sound ${!state.soundEnabled ? "ON ♪" : "off"}`, "info");
               }}
               onToggleSidebar={() => {
                 dispatch({ type: "TOGGLE_SIDEBAR" });
-                saveTuiConfig({ showSidebar: !state.showSidebar });
+                setTuiConfig(saveTuiConfig({ showSidebar: !state.showSidebar }));
               }}
               onToggleThought={() => {
                 dispatch({ type: "TOGGLE_THOUGHT_CLOUD" });
-                saveTuiConfig({ showThoughtCloud: !state.showThoughtCloud });
+                setTuiConfig(saveTuiConfig({ showThoughtCloud: !state.showThoughtCloud }));
+              }}
+              onSetDensity={(next) => {
+                dispatch({ type: "SET_DENSITY", density: next });
+                setTuiConfig(saveTuiConfig({ density: next }));
+                showToast(`Chat density: ${next}`, "info");
+              }}
+              onToggleDetails={() => {
+                const next = !state.showDetails;
+                dispatch({ type: "TOGGLE_DETAILS", value: next });
+                setTuiConfig(saveTuiConfig({ detailsExpanded: next }));
+                showToast(`Tool details: ${next ? "expanded" : "collapsed"}`, "info");
+              }}
+              onToggleFocusMode={() => {
+                const next = !state.focusMode;
+                dispatch({ type: "TOGGLE_FOCUS_MODE", value: next });
+                setTuiConfig(saveTuiConfig({ focusMode: next }));
+                showToast(`Focus mode ${next ? "ON" : "off"}`, "info");
+              }}
+              onToggleMouseCapture={() => {
+                const next = !mouseCaptureEnabled;
+                setMouseCaptureEnabled(next);
+                try {
+                  renderer.useMouse = next;
+                } catch {
+                  // headless test renderer
+                }
+                setTuiConfig(saveTuiConfig({ mouseCapture: next }));
+                showToast(`Mouse capture ${next ? "ON" : "off (OS text selection)"}`, "info");
+              }}
+              onSetGuardianMode={(mode) => {
+                dispatch({ type: "SET_GUARDIAN_MODE", mode });
+                setTuiConfig(saveTuiConfig({ approvalGuardianMode: mode }));
+                showToast(`Approval guardian → ${mode}`, "info");
+              }}
+              onUpdateTuiConfig={(patch, toastMsg) => {
+                const next = Object.keys(patch).length > 0 ? saveTuiConfig(patch) : tuiConfig;
+                setTuiConfig(next);
+                if (toastMsg) showToast(toastMsg, "info");
+              }}
+              onUpdateTokenGuard={(patch, toastMsg) => {
+                const next = saveTokenGuardConfig(patch);
+                dispatch({ type: "SET_TOKEN_GUARD", config: next });
+                if (toastMsg) showToast(toastMsg, "success");
+              }}
+              onUpdateRemoteConfig={(patch, toastMsg) => {
+                const next = Object.keys(patch).length > 0 ? saveRemoteConfig(patch) : remoteConfig;
+                setRemoteConfig(next);
+                if (toastMsg) showToast(toastMsg, "info");
+              }}
+              onRestartAcp={() => {
+                setAcpRestartNonce((n) => n + 1);
+                showToast("Restarting agy acp with updated CLI flags…", "info");
+              }}
+              onOpenRemoteHub={() => {
+                dispatch({ type: "SET_OVERLAY", overlay: "remote" });
               }}
             />
           ) : (

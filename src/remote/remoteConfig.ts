@@ -19,11 +19,24 @@ export const REMOTE_DAEMON_STATE_PATH = join(AGY_TUI_DIR, "remote-daemon.json");
 export const REMOTE_DAEMON_PID_PATH = join(AGY_TUI_DIR, "remote-daemon.pid");
 export const REMOTE_LOGS_DIR = join(AGY_TUI_DIR, "logs");
 
+export type RemoteTunnelMode =
+  | "auto"
+  | "cloudflared-named"
+  | "cloudflared"
+  | "tailscale"
+  | "none";
+
 export interface RemoteConfig {
   webPort: number;
   webHost: string;
   webToken: string;
-  tunnelMode: "auto" | "cloudflared" | "tailscale" | "none";
+  tunnelMode: RemoteTunnelMode;
+  /** Optional persistent Cloudflare Named Tunnel name/UUID (stable HTTPS URL, no trycloudflare rotation). */
+  cloudflaredTunnelName?: string;
+  /** Public HTTPS base URL mapped to the named Cloudflare Tunnel (e.g. `https://agy.example.com`). */
+  cloudflaredPublicUrl?: string;
+  /** Optional Cloudflare Zero Trust connector token (`cloudflared tunnel run --token ...`). */
+  cloudflaredTunnelToken?: string;
   daemonCwd?: string;
   telegramAllowedUsers: string[];
   telegramStreamDebounceMs: number;

@@ -12,6 +12,7 @@
     "dev": "bun --watch src/index.tsx",
     "build:eikons": "python3 scripts/build_elemental_eikons.py",
     "validate:plugin": "agy plugin validate --strict ./plugins/agy-token-guard",
+    "install:plugin": "bun run scripts/install_token_guard.ts",
     "install:token-guard": "bun run scripts/install_token_guard.ts",
     "typecheck": "bunx tsc --noEmit",
     "test": "bun test"

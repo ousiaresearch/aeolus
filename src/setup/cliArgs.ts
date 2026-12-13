@@ -51,6 +51,10 @@ export interface ParsedCliArgs {
   cwd: string;
   theme?: string;
   preset?: "braille" | "d30";
+  model?: string;
+  effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
+  mode?: "default" | "accept-edits" | "auto" | "plan";
+  remoteControl?: boolean;
   resumeSessionId?: string;
   worktree?: string | true;
   extraAcpArgs: string[];
@@ -65,7 +69,10 @@ export interface ParsedCliArgs {
     action: RemoteDaemonAction;
     port?: number;
     host?: string;
-    tunnelMode?: "auto" | "cloudflared" | "tailscale" | "none";
+    tunnelMode?: "auto" | "cloudflared-named" | "cloudflared" | "tailscale" | "none";
+    tunnelName?: string;
+    tunnelUrl?: string;
+    tunnelToken?: string;
     withTelegram: boolean;
     withWeb: boolean;
     noQr: boolean;
@@ -85,6 +92,10 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
   let cwd = baseCwd;
   let theme: string | undefined;
   let preset: "braille" | "d30" | undefined;
+  let model: string | undefined;
+  let effort: ParsedCliArgs["effort"];
+  let mode: ParsedCliArgs["mode"];
+  let remoteControl: boolean | undefined;
   let resumeSessionId: string | undefined;
   let worktree: string | true | undefined;
   const extraAcpArgs: string[] = [];
@@ -163,7 +174,22 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     const a = argv[i];
     if (a === "-h" || a === "--help") {
       command = "help";
-      return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, subArgs, setup, remote };
+      return {
+        command,
+        cwd,
+        theme,
+        preset,
+        model,
+        effort,
+        mode,
+        remoteControl,
+        resumeSessionId,
+        worktree,
+        extraAcpArgs,
+        subArgs,
+        setup,
+        remote,
+      };
     } else if (a === "--cwd" && argv[i + 1]) {
       cwd = resolve(argv[++i]);
     } else if (a === "-w" || a === "--worktree") {
@@ -177,6 +203,20 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     } else if (a === "--preset" && argv[i + 1]) {
       const p = argv[++i];
       if (p === "braille" || p === "d30") preset = p;
+    } else if (a === "--model" && argv[i + 1]) {
+      model = argv[++i];
+    } else if (a === "--effort" && argv[i + 1]) {
+      const e = argv[++i].toLowerCase();
+      if (e === "none" || e === "low" || e === "medium" || e === "high" || e === "xhigh" || e === "max") {
+        effort = e;
+      }
+    } else if (a === "--mode" && argv[i + 1]) {
+      const m = argv[++i].toLowerCase();
+      if (m === "default" || m === "accept-edits" || m === "auto" || m === "plan") {
+        mode = m;
+      }
+    } else if (a === "--remote-control") {
+      remoteControl = true;
     } else if ((a === "--resume" || a === "-r") && argv[i + 1]) {
       resumeSessionId = argv[++i];
     } else if (a === "--sandbox") {
@@ -185,6 +225,17 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
       extraAcpArgs.push("--process-per-session");
     } else if (a === "--yolo" || a === "--dangerously-skip-permissions") {
       extraAcpArgs.push("--dangerously-skip-permissions");
+    } else if (a === "--disable-telemetry") {
+      extraAcpArgs.push("--disable-telemetry");
+    } else if (a === "--no-default-customizations") {
+      extraAcpArgs.push("--include-default-customizations=false");
+    } else if (a === "--ide-mcp-port" && argv[i + 1]) {
+      const p = Number.parseInt(argv[++i], 10);
+      if (Number.isFinite(p) && p > 0 && p <= 65535) {
+        extraAcpArgs.push("--ide-mcp-port", String(p));
+      }
+    } else if (a === "--log-file" && argv[i + 1]) {
+      extraAcpArgs.push("--log-file", resolve(argv[++i]));
     } else if (a === "--agent" && argv[i + 1]) {
       extraAcpArgs.push("--agent", argv[++i]);
     } else if (a === "--add-dir" && argv[i + 1]) {
@@ -214,9 +265,21 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
         remote.host = argv[++i];
       } else if (a === "--tunnel" && argv[i + 1]) {
         const tm = argv[++i].toLowerCase();
-        if (tm === "auto" || tm === "cloudflared" || tm === "tailscale" || tm === "none") {
+        if (
+          tm === "auto" ||
+          tm === "cloudflared-named" ||
+          tm === "cloudflared" ||
+          tm === "tailscale" ||
+          tm === "none"
+        ) {
           remote.tunnelMode = tm;
         }
+      } else if (a === "--tunnel-name" && argv[i + 1]) {
+        remote.tunnelName = argv[++i];
+      } else if (a === "--tunnel-url" && argv[i + 1]) {
+        remote.tunnelUrl = argv[++i];
+      } else if (a === "--tunnel-token" && argv[i + 1]) {
+        remote.tunnelToken = argv[++i];
       } else if (a === "--no-tunnel") {
         remote.tunnelMode = "none";
       } else if (a === "--telegram") {
@@ -240,7 +303,22 @@ export function parseCliArgs(argv: string[], baseCwd = process.cwd()): ParsedCli
     }
   }
 
-  return { command, cwd, theme, preset, resumeSessionId, worktree, extraAcpArgs, subArgs, setup, remote };
+  return {
+    command,
+    cwd,
+    theme,
+    preset,
+    model,
+    effort,
+    mode,
+    remoteControl,
+    resumeSessionId,
+    worktree,
+    extraAcpArgs,
+    subArgs,
+    setup,
+    remote,
+  };
 }
 
 export function isNonInteractiveSetup(

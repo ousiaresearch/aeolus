@@ -109,6 +109,18 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   if (opts.remote.tunnelMode) {
     saveRemoteConfig({ tunnelMode: opts.remote.tunnelMode });
   }
+  if (opts.remote.tunnelName || opts.remote.tunnelUrl || opts.remote.tunnelToken) {
+    saveRemoteConfig({
+      ...(opts.remote.tunnelName ? { cloudflaredTunnelName: opts.remote.tunnelName } : {}),
+      ...(opts.remote.tunnelUrl ? { cloudflaredPublicUrl: opts.remote.tunnelUrl } : {}),
+      ...(opts.remote.tunnelToken ? { cloudflaredTunnelToken: opts.remote.tunnelToken } : {}),
+      ...(opts.remote.tunnelMode ? {} : { tunnelMode: "cloudflared-named" }),
+    });
+    console.log(
+      `✓ Saved Named Cloudflare Tunnel config (${opts.remote.tunnelName ?? "token"}${opts.remote.tunnelUrl ? ` → ${opts.remote.tunnelUrl}` : ""})`,
+    );
+    configuredSomething = true;
+  }
 
   const cfg = loadRemoteConfig();
   const action = opts.remote.action;
@@ -147,11 +159,15 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
       await stopDaemon();
     }
 
+    const resolvedTunnel = (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode;
+    const resolvedHost =
+      opts.remote.host ?? (resolvedTunnel === "none" ? cfg.webHost || "0.0.0.0" : "127.0.0.1");
+
     const res = await installAndStartDaemon({
       cwd: opts.cwd,
       port: opts.remote.port ?? cfg.webPort,
-      host: opts.remote.host ?? cfg.webHost,
-      tunnelMode: (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode,
+      host: resolvedHost,
+      tunnelMode: resolvedTunnel,
       withWeb,
       withTelegram,
     });
@@ -301,6 +317,9 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       tunnelHandle = await startCellularTunnel({
         mode: tunnelMode,
         localPort: webHandle.port,
+        cloudflaredTunnelName: opts.remote.tunnelName ?? cfg.cloudflaredTunnelName,
+        cloudflaredPublicUrl: opts.remote.tunnelUrl ?? cfg.cloudflaredPublicUrl,
+        cloudflaredTunnelToken: opts.remote.tunnelToken ?? cfg.cloudflaredTunnelToken,
         onLog: (line) => console.log(`[tunnel] ${line}`),
         onUrlChanged: (newBase) => {
           publicUrlWithToken = `${newBase}${tokenSuffix}`;

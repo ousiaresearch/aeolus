@@ -22,6 +22,7 @@ import {
   runScheduledAutomation,
   type KanbanStatus,
 } from "./store/orchestration.js";
+import { loadTuiConfig } from "./store/discovery.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
 import { getAllThemes } from "./themes/builtins.js";
@@ -37,7 +38,7 @@ Usage:
   agy-tui [options]
   agy-tui setup [section] [setup-options]
   agy-tui daemon [install|start|stop|restart|status|logs|uninstall]
-  agy-tui remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared|tailscale|none] [-d]
+  agy-tui remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   agy-tui gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
   agy-tui search <query>                 Full-text FTS5 search across agy/hermes/claude/codex sessions
   agy-tui insights                       Print pool, cache-hit, tool & workspace telemetry summary
@@ -45,17 +46,25 @@ Usage:
   agy-tui kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
 
 Options:
-  --cwd <path>          Working directory for the session (default: current dir)
-  --theme <id>          Pin initial theme (${themes})
-  --preset <mode>       Eikon render preset: braille | d30 (default: braille)
-  --resume, -r <id>     Resume an existing Antigravity session ID
-  -w, --worktree [name] Launch inside an isolated git worktree branch (agy/<name>)
-  --process-per-session Enable isolated ACP worker processes per workspace tab
-  --sandbox             Launch agy acp with terminal sandbox enabled
-  --yolo                Pass --dangerously-skip-permissions to agy acp
-  --agent <name>        Start agy acp with a specific custom agent
-  --add-dir <path>      Add extra workspace directory (repeatable)
-  -h, --help            Show this help
+  --cwd <path>                Working directory for the session (default: current dir)
+  --theme <id>                Pin initial theme (${themes})
+  --preset <mode>             Eikon render preset: braille | d30 (default: braille)
+  --model <id>                Startup model override (persisted via Config tab)
+  --effort <level>            Reasoning effort: none|low|medium|high|xhigh|max
+  --mode <mode>               Execution mode: default|accept-edits|auto|plan
+  --resume, -r <id>           Resume an existing Antigravity session ID
+  -w, --worktree [name]       Launch inside an isolated git worktree branch (agy/<name>)
+  --process-per-session       Enable isolated ACP worker processes per workspace tab
+  --sandbox                   Launch agy acp with terminal sandbox enabled
+  --yolo                      Pass --dangerously-skip-permissions to agy acp
+  --disable-telemetry         Pass --disable-telemetry to agy acp
+  --no-default-customizations Disable built-in AGY default skills/agents
+  --agent <name>              Start agy acp with a specific custom agent
+  --add-dir <path>            Add extra workspace directory (repeatable)
+  --ide-mcp-port <port>       Connect ACP to host IDE MCP server port
+  --log-file <path>           Override ACP log file path
+  --remote-control            Auto-start native agy remote-control on startup
+  -h, --help                  Show this help
 
 Setup Subcommand:
   agy-tui setup [${sections}]
@@ -72,7 +81,10 @@ Mobile & Remote Control (Cellular 5G/LTE + Background Daemon):
   agy-tui remote              Run iPhone Mobile Web Companion PWA + cellular HTTPS tunnel + QR code
   agy-tui remote --telegram   Run Mobile Web PWA + Telegram Gateway together on one agy acp session
   agy-tui gateway             Run Telegram Bot Gateway (non-blocking polling, inline Approve/Deny)
-  --tunnel <mode>             Cellular HTTPS tunnel: auto (default) | cloudflared | tailscale | none
+  --tunnel <mode>             Cellular HTTPS tunnel: auto | cloudflared-named | cloudflared | tailscale | none
+  --tunnel-name <name>        Named Cloudflare Tunnel name/UUID (persistent HTTPS URL)
+  --tunnel-url <https://...>  Public HTTPS base URL mapped to your named Cloudflare Tunnel
+  --tunnel-token <token>      Cloudflare Zero Trust connector token (cloudflared tunnel run --token)
   -d, --detach                Detach and run in the background immediately
   --port, -p <port>           Local port for Mobile Web PWA (default: 8787)
   --host <ip>                 Bind address (default: 127.0.0.1 when tunneled, 0.0.0.0 with --no-tunnel)
@@ -164,6 +176,10 @@ function BootstrapRoot({
       cwd={opts.cwd}
       initialTheme={resolvedTheme}
       initialPreset={resolvedPreset}
+      initialModel={opts.model}
+      initialEffort={opts.effort}
+      initialMode={opts.mode}
+      autoRemoteControl={opts.remoteControl}
       resumeSessionId={opts.resumeSessionId}
       extraAcpArgs={opts.extraAcpArgs}
       onQuit={() => onExit(0)}
@@ -178,8 +194,10 @@ async function main() {
     process.exit(0);
   }
 
-  if (opts.worktree) {
-    const wtName = typeof opts.worktree === "string" ? opts.worktree : undefined;
+  const savedStartupCfg = opts.command === "run" ? loadTuiConfig() : null;
+  const effectiveWorktree = opts.worktree ?? (savedStartupCfg?.defaultWorktree ? true : undefined);
+  if (effectiveWorktree) {
+    const wtName = typeof effectiveWorktree === "string" ? effectiveWorktree : undefined;
     const created = createWorktree(opts.cwd, wtName);
     if (!created.ok || !created.path) {
       console.error(`Failed to create worktree: ${created.error ?? "unknown error"}`);

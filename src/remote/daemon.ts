@@ -258,8 +258,9 @@ export async function installAndStartDaemon(opts: {
 }): Promise<{ ok: boolean; message: string; plistPath: string }> {
   const cfg = loadRemoteConfig();
   const port = opts.port ?? cfg.webPort;
-  const host = opts.host ?? cfg.webHost;
   const tunnelMode = opts.tunnelMode ?? cfg.tunnelMode ?? "auto";
+  // Harden tunneled daemons to loopback by default unless an explicit host override is provided
+  const host = opts.host ?? (tunnelMode === "none" ? cfg.webHost || "0.0.0.0" : "127.0.0.1");
   const withWeb = opts.withWeb ?? true;
   const withTelegram = opts.withTelegram ?? true;
   const repoRoot = opts.repoRoot ?? DEFAULT_REPO_ROOT;
