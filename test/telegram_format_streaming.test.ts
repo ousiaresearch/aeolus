@@ -353,4 +353,116 @@ describe("Hermes-grade Telegram streaming & anti-truncation delivery", () => {
     expect(p1.markdown).toContain("… ▍");
     expect(chunkTelegramHtmlAware(huge).every((c) => markdownToTelegramHtml(c).length <= 4096)).toBe(true);
   });
+
+  test("separates intermediate progress messages, tool milestones, and final reply into distinct messages and drafts", async () => {
+    const bridge = makeMockBridge({
+      onPrompt: async (_text, emit) => {
+        // Segment 0: intermediate progress message before tools run
+        emit({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Step 1: inspecting config and patching parser." },
+        });
+        // Tool call seals Segment 0 as its own milestone message and opens dedicated progress card
+        emit({
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-steps",
+          title: "update_steps",
+          kind: "other",
+          status: "in_progress",
+          rawInput: {
+            steps: [
+              { title: "Patch parser", status: "done" },
+              { title: "Run verification suite", status: "in_progress" },
+            ],
+          },
+        });
+        emit({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-steps",
+          title: "update_steps",
+          status: "completed",
+        });
+        // Segment 1: second milestone update before another tool call
+        emit({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Step 2: parser fixed, running tests now." },
+        });
+        emit({
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-run",
+          title: "run_command",
+          kind: "execute",
+          status: "in_progress",
+        });
+        emit({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-run",
+          title: "run_command",
+          status: "completed",
+        });
+        // Segment 2: final answer
+        emit({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All checks green — shipped cleanly!" },
+        });
+      },
+    });
+    await bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 300;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      bridge,
+      receiptsPath: join(tempDir, "receipts-seg.json"),
+      toolVerbosity: "compact",
+      cleanupProgress: true,
+      streamingTransport: "auto",
+      streamDebounceMs: 0,
+      apiCall,
+    });
+    gw.start();
+
+    try {
+      await gw.handleUpdate({
+        update_id: 9,
+        message: { message_id: 9, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "ship it" },
+      });
+      await gw.waitForIdle();
+
+      const sends = apiCalls.filter((c) => c.method === "sendMessage").map((c) => String(c.body.text ?? ""));
+      const drafts = apiCalls.filter((c) => c.method === "sendMessageDraft");
+
+      // 1. Each intermediate progress message became its OWN standalone message
+      const step1Msg = sends.find((t) => t.includes("Step 1: inspecting config"));
+      const step2Msg = sends.find((t) => t.includes("Step 2: parser fixed"));
+      const finalMsg = sends[sends.length - 1]!;
+      expect(step1Msg).toBeDefined();
+      expect(step2Msg).toBeDefined();
+      expect(step1Msg).not.toContain("Step 2:");
+      expect(step2Msg).not.toContain("Step 1:");
+      // 2. Final message contains ONLY the final answer (zero re-dump of earlier progress messages!)
+      expect(finalMsg).toContain("All checks green — shipped cleanly!");
+      expect(finalMsg).not.toContain("Step 1:");
+      expect(finalMsg).not.toContain("Step 2:");
+      // 3. Dedicated progress card rendered milestones even AFTER Step 1 prose had streamed
+      expect(sends.some((t) => t.includes("Milestones") && t.includes("Patch parser"))).toBe(true);
+      // 4. Each prose segment streamed into its own distinct draft_id containing ONLY that segment
+      const distinctDraftIds = new Set(drafts.map((d) => d.body.draft_id));
+      expect(distinctDraftIds.size).toBeGreaterThanOrEqual(3);
+      const lastDraftText = String(drafts[drafts.length - 1]!.body.text ?? "");
+      expect(lastDraftText).toContain("All checks green");
+      expect(lastDraftText).not.toContain("Step 1:");
+    } finally {
+      gw.stop();
+      bridge.close();
+    }
+  });
 });

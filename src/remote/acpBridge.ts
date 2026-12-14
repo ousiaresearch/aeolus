@@ -126,12 +126,26 @@ export interface ColdCacheCompactStatus {
 
 export type BridgeEvent =
   | { type: "snapshot"; snapshot: BridgeSnapshot }
-  | { type: "delta"; text: string; fullText: string; messageId?: string }
+  | {
+      type: "delta";
+      text: string;
+      fullText: string;
+      segmentText?: string;
+      segmentIndex?: number;
+      messageId?: string;
+    }
+  | { type: "progress_message"; text: string; segmentIndex: number; messageId?: string }
   | { type: "thought"; text: string; messageId?: string }
   | { type: "tool_call"; toolCall: AcpToolCall; delta?: ToolCallDelta; messageId?: string }
   | { type: "permission_request"; approval: PendingApproval }
   | { type: "permission_resolved"; approvalId: string; optionId: string | null; reason?: string }
-  | { type: "turn_done"; assistantText: string; stopReason?: string }
+  | {
+      type: "turn_done";
+      assistantText: string;
+      finalSegmentText?: string;
+      hadProgressMessages?: boolean;
+      stopReason?: string;
+    }
   | { type: "notice"; message: string; level: "info" | "success" | "warning" | "error" };
 
 export interface AcpClientLike {
@@ -399,6 +413,9 @@ export class RemoteAcpBridge {
   private cacheClock: PromptCacheClockState;
   private pendingCrossSurfaceHint: string | null = null;
   private lastHardPinCompactAtUsed: number | null = null;
+  private turnSegmentText = "";
+  private turnSegmentIndex = 0;
+  private turnHadProgressMessages = false;
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -739,15 +756,39 @@ export class RemoteAcpBridge {
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       const msg = this.ensureStreamingAssistant();
+      if (msg.content.length > 0 && this.turnSegmentText.length === 0) {
+        msg.content += "\n\n";
+      }
       msg.content += chunk;
+      this.turnSegmentText += chunk;
       this.state.activity = "working";
       this.state.statusNote = "Responding…";
-      this.emit({ type: "delta", text: chunk, fullText: msg.content, messageId: msg.id });
+      this.emit({
+        type: "delta",
+        text: chunk,
+        fullText: msg.content,
+        segmentText: this.turnSegmentText,
+        segmentIndex: this.turnSegmentIndex,
+        messageId: msg.id,
+      });
       return;
     }
 
     if (kind === "tool_call" || kind === "tool_call_update") {
       const msg = this.ensureStreamingAssistant();
+      if (this.turnSegmentText.trim().length > 0) {
+        const sealedText = this.turnSegmentText.trim();
+        const sealedIdx = this.turnSegmentIndex;
+        this.turnSegmentText = "";
+        this.turnSegmentIndex += 1;
+        this.turnHadProgressMessages = true;
+        this.emit({
+          type: "progress_message",
+          text: sealedText,
+          segmentIndex: sealedIdx,
+          messageId: msg.id,
+        });
+      }
       const toolCallId = String(update.toolCallId ?? `tc-${Date.now()}`);
       const existing = msg.toolCalls.find((tc) => tc.toolCallId === toolCallId);
       const rawOut = extractText(update.content);
@@ -804,7 +845,7 @@ export class RemoteAcpBridge {
       }
       this.state.activity = "tool_use";
       this.state.statusNote = nextCall.title;
-      this.emit({ type: "tool_call", toolCall: nextCall, delta, messageId: msg.id });
+      this.emit({ type: "tool_call", toolCall: { ...nextCall }, delta, messageId: msg.id });
       return;
     }
 
@@ -1150,6 +1191,10 @@ export class RemoteAcpBridge {
       }
     }
 
+    this.turnSegmentText = "";
+    this.turnSegmentIndex = 0;
+    this.turnHadProgressMessages = false;
+
     this.state.messages.push({
       id: `usr-${Date.now()}-${this.state.messages.length}`,
       role: "user",
@@ -1224,9 +1269,22 @@ export class RemoteAcpBridge {
         last.streaming = false;
         assistantText = last.content;
       }
+      const finalSegmentText = this.turnHadProgressMessages
+        ? this.turnSegmentText.trim()
+        : assistantText;
+      const hadProgressMessages = this.turnHadProgressMessages;
+      this.turnSegmentText = "";
+      this.turnSegmentIndex = 0;
+      this.turnHadProgressMessages = false;
       this.state.activity = "idle";
       this.state.statusNote = res.stopReason === "cancelled" ? "Cancelled" : "Ready";
-      this.emit({ type: "turn_done", assistantText, stopReason: res.stopReason });
+      this.emit({
+        type: "turn_done",
+        assistantText,
+        finalSegmentText,
+        hadProgressMessages,
+        stopReason: res.stopReason,
+      });
       this.broadcastSnapshot();
       void this.refreshQuota();
       return { ok: true, assistantText };

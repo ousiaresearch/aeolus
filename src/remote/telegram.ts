@@ -645,13 +645,17 @@ export class TelegramGateway {
   }> = [];
   private activeGoalRouteKey: string | null = null;
 
-  // Live streaming preview state for active turn
+  // Live streaming preview state for active turn (prose stream kept strictly separate from tool progress card)
   private streamMessageId: number | null = null;
   private streamBuried = false;
   private streamLastSentAt = 0;
   private streamLastSentLen = 0;
   private streamFloodStrikes = 0;
   private lastOverflowPreview: string | null = null;
+  private progressMessageId: number | null = null;
+  private progressBuried = false;
+  private progressLastSentAt = 0;
+  private progressSteps: Array<{ title: string; status: string }> = [];
   private streamTools: Array<{ title: string; count: number; status: string; args?: string; snippet?: string }> = [];
   private streamHasProse = false;
   private typingTimer: ReturnType<typeof setInterval> | null = null;
@@ -1172,8 +1176,9 @@ export class TelegramGateway {
               plainPrevId = plainRes.result.message_id;
               lastMsgId = plainRes.result.message_id;
               const sentRouteKey = makeTelegramRoute(chatId, extra?.threadId).key;
-              if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey && this.streamMessageId !== null) {
-                this.streamBuried = true;
+              if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey) {
+                if (this.streamMessageId !== null) this.streamBuried = true;
+                if (this.progressMessageId !== null) this.progressBuried = true;
               }
             } else {
               allPlainOk = false;
@@ -1200,8 +1205,9 @@ export class TelegramGateway {
       if (res.ok && res.result?.message_id) {
         lastMsgId = res.result.message_id;
         const sentRouteKey = makeTelegramRoute(chatId, extra?.threadId).key;
-        if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey && this.streamMessageId !== null) {
-          this.streamBuried = true;
+        if (!extra?.isStreamBubble && this.activeRoute?.key === sentRouteKey) {
+          if (this.streamMessageId !== null) this.streamBuried = true;
+          if (this.progressMessageId !== null) this.progressBuried = true;
         }
       } else if (!res.ok) {
         this.log(
@@ -1224,7 +1230,19 @@ export class TelegramGateway {
     }
   }
 
+  private async retireProgressBubble(chatId: number): Promise<void> {
+    if (this.progressMessageId === null) return;
+    const oldId = this.progressMessageId;
+    this.progressMessageId = null;
+    this.progressBuried = false;
+    this.progressLastSentAt = 0;
+    await this.deleteMessageSafe(chatId, oldId);
+  }
+
   private async detachBuriedStream(chatId: number): Promise<void> {
+    if (this.progressMessageId !== null) {
+      await this.retireProgressBubble(chatId);
+    }
     if (this.streamMessageId === null) return;
     if (!this.streamHasProse) {
       const oldId = this.streamMessageId;
@@ -1873,8 +1891,9 @@ export class TelegramGateway {
 
     // Only mark stream buried if the new message lands in the SAME active chat/topic!
     // Never overwrite `this.activeRoute` eagerly here while another chat/topic's turn is streaming.
-    if (this.activeRoute?.key === route.key && this.streamMessageId !== null) {
-      this.streamBuried = true;
+    if (this.activeRoute?.key === route.key) {
+      if (this.streamMessageId !== null) this.streamBuried = true;
+      if (this.progressMessageId !== null) this.progressBuried = true;
     }
     if (!this.activeTurnPromise) {
       this.activeRoute = route;
@@ -3920,36 +3939,62 @@ export class TelegramGateway {
     await this.answerCallbackSafe(cb.id);
   }
 
-  private resetStreamState(): void {
+  private resetProseSegmentState(): void {
     this.streamMessageId = null;
     this.streamBuried = false;
     this.streamLastSentAt = 0;
     this.streamLastSentLen = 0;
-    this.streamFloodStrikes = 0;
     this.lastOverflowPreview = null;
-    this.streamTools = [];
     this.streamHasProse = false;
     this.usedNativeDraft = false;
-    this.draftDowngradedThisTurn = false;
     this.activeDraftId = ++this.draftSeq;
   }
 
+  private resetStreamState(): void {
+    this.resetProseSegmentState();
+    this.progressMessageId = null;
+    this.progressBuried = false;
+    this.progressLastSentAt = 0;
+    this.progressSteps = [];
+    this.streamFloodStrikes = 0;
+    this.streamTools = [];
+    this.draftDowngradedThisTurn = false;
+  }
+
   private renderToolProgressPreview(): string {
+    const sections: string[] = [];
+    if (this.progressSteps.length > 0) {
+      const stepLines = this.progressSteps.slice(0, 8).map((s) => {
+        const glyph =
+          s.status === "done"
+            ? "✓"
+            : s.status === "in_progress"
+              ? "▸"
+              : s.status === "failed"
+                ? "✕"
+                : "○";
+        return `> ${glyph} ${s.title}`;
+      });
+      sections.push(`_Milestones_\n${stepLines.join("\n")}`);
+    }
     const recent = this.streamTools.slice(-6);
-    const rows = recent.map((t) => {
-      const glyph = t.status === "completed" ? "✓" : t.status === "failed" ? "✕" : "▸";
-      const mult = t.count > 1 ? ` (×${t.count})` : "";
-      if (this.toolVerbosity === "normal" && t.args) {
-        return `> ${glyph} \`${t.title}\`${mult} — \`${t.args}\``;
-      }
-      if (this.toolVerbosity === "verbose") {
-        const argPart = t.args ? ` — \`${t.args}\`` : "";
-        const snipPart = t.snippet ? `\n>   _${t.snippet}_` : "";
-        return `> ${glyph} \`${t.title}\`${mult}${argPart}${snipPart}`;
-      }
-      return `> ${glyph} \`${t.title}\`${mult}`;
-    });
-    return `_Working…_\n${rows.join("\n")}`;
+    if (recent.length > 0) {
+      const rows = recent.map((t) => {
+        const glyph = t.status === "completed" ? "✓" : t.status === "failed" ? "✕" : "▸";
+        const mult = t.count > 1 ? ` (×${t.count})` : "";
+        if (this.toolVerbosity === "normal" && t.args) {
+          return `> ${glyph} \`${t.title}\`${mult} — \`${t.args}\``;
+        }
+        if (this.toolVerbosity === "verbose") {
+          const argPart = t.args ? ` — \`${t.args}\`` : "";
+          const snipPart = t.snippet ? `\n>   _${t.snippet}_` : "";
+          return `> ${glyph} \`${t.title}\`${mult}${argPart}${snipPart}`;
+        }
+        return `> ${glyph} \`${t.title}\`${mult}`;
+      });
+      sections.push(`_Working…_\n${rows.join("\n")}`);
+    }
+    return sections.join("\n\n") || "_Working…_";
   }
 
   private async handleBridgeEvent(event: BridgeEvent): Promise<void> {
@@ -3959,6 +4004,48 @@ export class TelegramGateway {
     const threadOpt = threadId !== undefined ? { threadId } : {};
     const silentProgress = this.opts.notifications === "important";
 
+    if (event.type === "progress_message") {
+      // Seal intermediate agent narration / milestone update into its own separate message
+      // so progress updates NEVER merge into the final answer stream.
+      const milestoneText = this.scrub(event.text).trim();
+      if (this.opts.cleanupProgress && this.progressMessageId !== null) {
+        await this.retireProgressBubble(chatId);
+      } else if (this.progressMessageId !== null) {
+        this.progressMessageId = null;
+        this.progressBuried = false;
+        this.progressLastSentAt = 0;
+      }
+      if (milestoneText) {
+        if (this.streamMessageId !== null && !this.streamBuried) {
+          const sealedId = this.streamMessageId;
+          this.streamMessageId = null;
+          const editRes = await this.editMessageDetailed(chatId, sealedId, milestoneText);
+          if (!editRes.ok && !editRes.uncertain) {
+            await this.deleteMessageSafe(chatId, sealedId);
+            await this.sendTextSafe(chatId, milestoneText, {
+              ...threadOpt,
+              isStreamBubble: true,
+              disableNotification: silentProgress,
+            });
+          }
+        } else {
+          if (this.streamMessageId !== null) {
+            const staleId = this.streamMessageId;
+            this.streamMessageId = null;
+            await this.deleteMessageSafe(chatId, staleId);
+          }
+          await this.sendTextSafe(chatId, milestoneText, {
+            ...threadOpt,
+            isStreamBubble: true,
+            disableNotification: silentProgress,
+          });
+        }
+      }
+      this.resetProseSegmentState();
+      this.streamTools = [];
+      return;
+    }
+
     if (event.type === "tool_call") {
       const title = (event.toolCall.title || event.toolCall.kind || "tool").trim().slice(0, 48);
       const status = event.toolCall.status || "in_progress";
@@ -3967,7 +4054,26 @@ export class TelegramGateway {
         return;
       }
       if (this.toolVerbosity === "off") return;
-      if (this.streamHasProse || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+      if (this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+
+      // Capture structured checklist milestones when `update_steps` runs
+      const rawIn = event.toolCall.rawInput as { steps?: unknown } | undefined;
+      let hasMilestoneSteps = false;
+      if (rawIn && Array.isArray(rawIn.steps)) {
+        const parsedSteps = rawIn.steps
+          .filter(
+            (s): s is { title: string; status: string } =>
+              Boolean(s) &&
+              typeof s === "object" &&
+              typeof (s as { title?: unknown }).title === "string" &&
+              typeof (s as { status?: unknown }).status === "string",
+          )
+          .map((s) => ({ title: this.scrub(s.title).slice(0, 64), status: s.status }));
+        if (parsedSteps.length > 0) {
+          this.progressSteps = parsedSteps;
+          hasMilestoneSteps = true;
+        }
+      }
 
       const argsStr =
         this.toolVerbosity === "normal" || this.toolVerbosity === "verbose"
@@ -3990,23 +4096,27 @@ export class TelegramGateway {
         this.streamTools.push({ title, count: 1, status, args: argsStr, snippet: snippetStr });
       }
       const now = Date.now();
-      if (this.streamMessageId === null) {
+      if (this.progressMessageId === null) {
         // Don't open a brand-new "Working…" bubble purely for an already-finished tool
-        if (status === "completed" || status === "failed") return;
-      } else if (now - this.streamLastSentAt < this.opts.streamDebounceMs) {
+        // (unless it carries a structured milestone checklist update).
+        if (!hasMilestoneSteps && (status === "completed" || status === "failed")) return;
+      } else if (!hasMilestoneSteps && now - this.progressLastSentAt < this.opts.streamDebounceMs) {
         return;
       }
-      this.streamLastSentAt = now;
+      this.progressLastSentAt = now;
       const preview = this.renderToolProgressPreview();
-      if (this.streamMessageId === null) {
-        this.streamBuried = false;
-        this.streamMessageId = await this.sendTextSafe(chatId, preview, {
+      if (this.progressBuried && this.progressMessageId !== null) {
+        await this.retireProgressBubble(chatId);
+      }
+      if (this.progressMessageId === null) {
+        this.progressBuried = false;
+        this.progressMessageId = await this.sendTextSafe(chatId, preview, {
           ...threadOpt,
           isStreamBubble: true,
           disableNotification: silentProgress,
         });
-      } else if (!this.streamBuried) {
-        await this.editMessageSafe(chatId, this.streamMessageId, preview, undefined, {
+      } else {
+        await this.editMessageSafe(chatId, this.progressMessageId, preview, undefined, {
           allowTruncatePreview: true,
         });
       }
@@ -4017,47 +4127,53 @@ export class TelegramGateway {
       if (this.opts.streamingTransport === "off" || this.streamFloodStrikes >= MAX_FLOOD_STRIKES) {
         return;
       }
+      const activeText = event.segmentText ?? event.fullText;
       const firstProseChunk = !this.streamHasProse;
-      this.streamHasProse = true;
       const now = Date.now();
-      const deltaChars = event.fullText.length - this.streamLastSentLen;
-      if (
+      const deltaChars = activeText.length - this.streamLastSentLen;
+      if (firstProseChunk) {
+        if (this.opts.streamDebounceMs > 0 && activeText.trim().length < 12) {
+          return;
+        }
+      } else if (
         now - this.streamLastSentAt < this.opts.streamDebounceMs ||
         ((this.streamMessageId !== null || this.usedNativeDraft) && !this.streamBuried && deltaChars < 24)
       ) {
         return;
       }
 
-      // Build sanitized, HTML-budgeted single-bubble streaming preview (Hermes-style)
-      const preview = buildTelegramStreamingPreview(this.scrub(event.fullText), 3850, " ▍");
+      // Build sanitized, HTML-budgeted single-bubble streaming preview for ONLY the active prose segment
+      const preview = buildTelegramStreamingPreview(this.scrub(activeText), 3850, " ▍");
       if (!preview.markdown) return;
+      this.streamHasProse = true;
 
-      // Deduplicate identical overflow previews (Hermes `_last_overflow_preview`) so we don't spam
-      // Telegram edit/draft calls once the live stream passes the single-bubble preview ceiling.
+      // Deduplicate identical overflow previews so we don't spam Telegram edit/draft calls
       if (preview.overflowed && this.lastOverflowPreview === preview.html) {
-        this.streamLastSentLen = event.fullText.length;
+        this.streamLastSentLen = activeText.length;
         return;
       }
       this.streamLastSentAt = now;
-      this.streamLastSentLen = event.fullText.length;
+      this.streamLastSentLen = activeText.length;
       if (preview.overflowed) {
         this.lastOverflowPreview = preview.html;
       }
 
-      // Bot API 9.5 native `sendMessageDraft` in private DMs when transport is "auto" or "draft".
-      // If `streamMessageId` only held a transient tool-progress bubble and cleanupProgress is on,
-      // retire it cleanly on the first prose chunk so native draft streaming takes over seamlessly.
+      // Retire transient tool-progress bubble cleanly when active prose starts streaming
+      if (firstProseChunk && this.progressMessageId !== null) {
+        if (this.opts.cleanupProgress) {
+          await this.retireProgressBubble(chatId);
+        } else {
+          this.progressMessageId = null;
+          this.progressBuried = false;
+          this.progressLastSentAt = 0;
+        }
+      }
+
+      // Bot API 9.5 native `sendMessageDraft` in private DMs when transport is "auto" or "draft"
       const draftCapable =
         (this.opts.streamingTransport === "auto" || this.opts.streamingTransport === "draft") &&
         route.isPrivate &&
         !this.draftDowngradedThisTurn;
-
-      if (draftCapable && firstProseChunk && this.streamMessageId !== null && this.opts.cleanupProgress) {
-        const progId = this.streamMessageId;
-        this.streamMessageId = null;
-        this.streamBuried = false;
-        await this.deleteMessageSafe(chatId, progId);
-      }
 
       const wantDraft = draftCapable && this.streamMessageId === null;
 
@@ -4123,7 +4239,16 @@ export class TelegramGateway {
 
     if (event.type === "turn_done") {
       this.stopTyping();
-      const rawFinalText = event.assistantText.trim();
+      if (this.opts.cleanupProgress && this.progressMessageId !== null) {
+        await this.retireProgressBubble(chatId);
+      } else if (this.progressMessageId !== null) {
+        this.progressMessageId = null;
+        this.progressBuried = false;
+        this.progressLastSentAt = 0;
+      }
+      const rawFinalText = event.hadProgressMessages
+        ? (event.finalSegmentText ?? "").trim()
+        : event.assistantText.trim();
       if (!rawFinalText) {
         if (this.opts.cleanupProgress && this.streamMessageId !== null && !this.streamHasProse) {
           await this.deleteMessageSafe(chatId, this.streamMessageId);
