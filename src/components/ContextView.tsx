@@ -1,7 +1,11 @@
 import { useKeyboard } from "@opentui/react";
 import type { AppState } from "../store/appStore.js";
 import { getCacheWarmth } from "../store/cacheClock.js";
-import { formatBucketSummary } from "../store/quota.js";
+import {
+  computeQuotaBurnForecast,
+  formatBucketSummary,
+  recordQuotaSample,
+} from "../store/quota.js";
 import type { AgyTheme } from "../themes/types.js";
 import { fmtTokens, makeProgressBar } from "../utils/format.js";
 
@@ -212,6 +216,7 @@ export function ContextView({
           titleColor={p.info}
         >
           {state.quota && state.quota.groups.length > 0 ? (
+            <box flexDirection="column" gap={1}>
             <box flexDirection={twoCol ? "row" : "column"} gap={2}>
               {/* Gemini Pool */}
               <box flexDirection="column" flexGrow={1} gap={0}>
@@ -282,6 +287,20 @@ export function ContextView({
                   </span>
                 </text>
               </box>
+            </box>
+              {(() => {
+                recordQuotaSample(state.quota);
+                const gBurn = computeQuotaBurnForecast("gemini");
+                const cBurn = computeQuotaBurnForecast("third_party");
+                if (!gBurn && !cBurn) return null;
+                return (
+                  <text wrapMode="none">
+                    <span fg={p.textMuted}>
+                      {`Burn ETA · Gemini: ${gBurn?.summary ?? "n/a"} · Claude/GPT: ${cBurn?.summary ?? "n/a"}`}
+                    </span>
+                  </text>
+                );
+              })()}
             </box>
           ) : (
             <text>

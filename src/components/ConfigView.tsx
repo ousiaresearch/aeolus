@@ -556,6 +556,11 @@ export function ConfigView({
       value: "coldCacheIdleSeconds",
     },
     {
+      name: `Auto-Compact Hard Pin   [${tg.autoCompactOnHardPin !== false ? "ON" : "off"}]`,
+      description: "Automatically run /compact and continue when context crosses hard pin",
+      value: "autoCompactOnHardPin",
+    },
+    {
       name: `Hard-Pin Model Nudge    [${tg.injectModelNudgeOnHardPin ? "ON" : "off"}]`,
       description: "Inject terse compaction nudge into model when hard pin is exceeded",
       value: "injectModelNudgeOnHardPin",
@@ -637,6 +642,12 @@ export function ConfigView({
         onUpdateTokenGuard?.({ coldCacheIdleSeconds: next }, `Cold-cache TTL → ${next}s`);
         break;
       }
+      case "autoCompactOnHardPin":
+        onUpdateTokenGuard?.(
+          { autoCompactOnHardPin: tg.autoCompactOnHardPin === false },
+          `Auto-compact on hard pin ${tg.autoCompactOnHardPin === false ? "ON" : "off"}`,
+        );
+        break;
       case "injectModelNudgeOnHardPin":
         onUpdateTokenGuard?.(
           { injectModelNudgeOnHardPin: !tg.injectModelNudgeOnHardPin },

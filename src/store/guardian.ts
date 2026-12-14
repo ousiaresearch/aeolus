@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { AcpPermissionRequest } from "../acp/types.js";
 import { loadTuiConfig } from "./discovery.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
@@ -25,8 +27,38 @@ const GUARDIAN_SCHEMA = JSON.stringify({
 export interface StaticScreenOptions {
   /** User-configured glob deny rules (e.g., `"git push --force*"`). Matched case-insensitively. */
   denyRules?: readonly string[];
+  /** Declarative allow rules (`Bash(git status*)` or plain glob) evaluated AFTER hard-deny & denyRules. */
+  allowRules?: readonly string[];
+  /** Optional workspace root to load `.aeolus/policy.json` repo-level deny/allow rules. */
+  cwd?: string;
   /** When true, blocks commands that kill/restart the supervised Aeolus daemon itself. */
   supervisedDaemon?: boolean;
+}
+
+export interface ProjectPolicy {
+  allowRules: string[];
+  denyRules: string[];
+}
+
+export function loadProjectPolicy(cwd?: string): ProjectPolicy {
+  if (!cwd) return { allowRules: [], denyRules: [] };
+  const policyPath = join(cwd, ".aeolus", "policy.json");
+  try {
+    if (!existsSync(policyPath)) return { allowRules: [], denyRules: [] };
+    const parsed = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;
+    return {
+      allowRules: Array.isArray(parsed.allowRules)
+        ? parsed.allowRules.map((r) => String(r).trim()).filter(Boolean)
+        : Array.isArray(parsed.allowedTools)
+          ? parsed.allowedTools.map((r) => String(r).trim()).filter(Boolean)
+          : [],
+      denyRules: Array.isArray(parsed.denyRules)
+        ? parsed.denyRules.map((r) => String(r).trim()).filter(Boolean)
+        : [],
+    };
+  } catch {
+    return { allowRules: [], denyRules: [] };
+  }
 }
 
 /**
@@ -147,6 +179,30 @@ export function matchDenyRules(cmd: string, denyRules: readonly string[]): strin
     for (const candidate of variants) {
       if (re.test(candidate)) return trimmed;
     }
+  }
+  return null;
+}
+
+const COMPOUND_SHELL_META_RE = /(?:[;&|`]|\$\(|>\s*|<\s*|\n)/;
+
+/**
+ * Matches a single, non-compound shell command against declarative allow rules
+ * supporting both plain globs (`bun test*`) and Claude-Code style `Bash(git diff*)` syntax.
+ * Always rejects chained/piped/subshell commands so allow rules cannot be smuggled past.
+ */
+export function matchAllowRules(cmd: string, allowRules: readonly string[]): string | null {
+  if (!cmd || allowRules.length === 0) return null;
+  const collapsed = cmd.replace(/\s+/g, " ").trim();
+  if (!collapsed || COMPOUND_SHELL_META_RE.test(collapsed)) return null;
+
+  for (const rawRule of allowRules) {
+    const trimmed = rawRule.trim();
+    if (!trimmed) continue;
+    const bashWrap = trimmed.match(/^Bash\((.+)\)$/i);
+    const pattern = (bashWrap ? bashWrap[1]! : trimmed).replace(/:\*$/, "*").trim();
+    if (!pattern) continue;
+    const re = globToRegExp(pattern);
+    if (re.test(collapsed)) return trimmed;
   }
   return null;
 }
@@ -364,9 +420,13 @@ export function staticScreenPermission(
     }
   }
 
-  // 4. User-configured fnmatch glob deny rules (`token-guard.json -> denyRules`)
-  if (isShellCommand && options?.denyRules && options.denyRules.length > 0) {
-    const matchedRule = matchDenyRules(sanitizedBody, options.denyRules);
+  const projectPolicy = loadProjectPolicy(options?.cwd);
+  const effectiveDenyRules = [...(options?.denyRules ?? []), ...projectPolicy.denyRules];
+  const effectiveAllowRules = [...(options?.allowRules ?? []), ...projectPolicy.allowRules];
+
+  // 4. User-configured fnmatch glob deny rules (`token-guard.json` + `.aeolus/policy.json`)
+  if (isShellCommand && effectiveDenyRules.length > 0) {
+    const matchedRule = matchDenyRules(sanitizedBody, effectiveDenyRules);
     if (matchedRule) {
       return {
         decision: "deny",
@@ -385,6 +445,19 @@ export function staticScreenPermission(
       reason: "Bash promptvars (${...@P} / PS4) expansion requires explicit manual approval",
       source: "static",
     };
+  }
+
+  // 5b. Declarative allowRules (`token-guard.json` + `.aeolus/policy.json`) — strictly AFTER hard-deny & denyRules
+  if (isShellCommand && effectiveAllowRules.length > 0) {
+    const allowedBy = matchAllowRules(sanitizedBody, effectiveAllowRules);
+    if (allowedBy) {
+      return {
+        decision: "allow",
+        risk: "low",
+        reason: `Matched declarative allow rule: ${allowedBy}`,
+        source: "static",
+      };
+    }
   }
 
   const kind = `${request.toolCall.title ?? ""} ${request.toolCall.kind ?? ""}`.toLowerCase();
@@ -424,6 +497,7 @@ export async function evaluatePermissionGuardian(
     timeoutMs?: number;
     skipLlm?: boolean;
     denyRules?: readonly string[];
+    allowRules?: readonly string[];
     supervisedDaemon?: boolean;
     auxiliaryModel?: string;
     quota?: FirstPartyQuotaSnapshot | null;
@@ -433,6 +507,8 @@ export async function evaluatePermissionGuardian(
 
   const staticHit = staticScreenPermission(request, {
     denyRules: options?.denyRules,
+    allowRules: options?.allowRules,
+    cwd,
     supervisedDaemon: options?.supervisedDaemon,
   });
   if (staticHit) return staticHit;

@@ -135,6 +135,8 @@ export interface IdentityLoadResult {
 
 export interface BuildIdentityOptions {
   channel?: PromptChannel;
+  /** Optional workspace root to also load `.aeolus/memory/MEMORY.md` & `CLAUDE.md`. */
+  cwd?: string;
 }
 
 const IDENTITY_BUDGETS: Array<{ name: "SOUL.md" | "USER.md" | "MEMORY.md"; maxBytes: number }> = [
@@ -201,6 +203,37 @@ export function buildIdentitySystemPromptAppend(
     totalBytes += bytes;
     filesLoaded.push({ name: spec.name, bytes, tokens, truncated });
     sections.push(`<${spec.name}>\n${text}\n</${spec.name}>`);
+  }
+
+  // Optional project-scoped memory (`.aeolus/memory/MEMORY.md`) & `CLAUDE.md` discovery
+  if (opts?.cwd) {
+    const projectSpecs = [
+      { label: "PROJECT_MEMORY.md", path: join(opts.cwd, ".aeolus", "memory", "MEMORY.md"), maxBytes: 1536 },
+      { label: "CLAUDE.md", path: join(opts.cwd, "CLAUDE.md"), maxBytes: 1280 },
+    ];
+    for (const pSpec of projectSpecs) {
+      if (!existsSync(pSpec.path)) continue;
+      const containment = isContainedInDir(pSpec.path, opts.cwd);
+      if (!containment.ok) continue;
+      try {
+        const raw = readFileSync(pSpec.path, "utf8").trim();
+        if (!raw) continue;
+        const scan = scanPromptSecurity(raw);
+        if (!scan.safe) {
+          warnings.push(`Blocked ${pSpec.label}: ${scan.findings.join(", ")}`);
+          continue;
+        }
+        const cleanRaw = scan.cleanedText.trim();
+        if (!cleanRaw) continue;
+        const { text, truncated } = trimToUtf8Bytes(cleanRaw, pSpec.maxBytes);
+        const bytes = Buffer.byteLength(text, "utf8");
+        totalBytes += bytes;
+        filesLoaded.push({ name: pSpec.label, bytes, tokens: estimateTokens(text), truncated });
+        sections.push(`<${pSpec.label}>\n${text}\n</${pSpec.label}>`);
+      } catch {
+        // skip unreadable project file
+      }
+    }
   }
 
   const channel = opts?.channel;

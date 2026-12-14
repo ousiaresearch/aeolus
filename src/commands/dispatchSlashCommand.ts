@@ -54,6 +54,18 @@ import {
   type ScheduledAutomation,
 } from "../store/orchestration.js";
 import {
+  buildCiFixPrompt,
+  buildPrCreatePrompt,
+  buildPrReviewPrompt,
+  formatCiChecksSummary,
+  formatPrListSummary,
+  getPrChecksStatus,
+  listOpenPullRequests,
+} from "../store/ghWorkflows.js";
+import { formatLspReport, runLspDiagnostics } from "../store/lspClient.js";
+import { maybeStageAutoMemory, searchSemanticMemory } from "../store/semanticMemory.js";
+import { parseBatchArgs, sharedWorktreeSwarm } from "../store/worktreeSwarm.js";
+import {
   approvePendingWrite,
   clearResolvedPendingWrites,
   listPendingWrites,
@@ -332,19 +344,26 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/compact" || lower === "/compress") {
-    const baseCmd = arg ? `/compact ${arg}` : "/compact";
-    const augmented = augmentCompactPromptWithAnchors(
-      baseCmd,
-      state.messages.map((m) => ({
-        role: m.role,
-        content: m.content,
-        toolCalls: (m.toolCalls ?? []).map((tc) => ({
-          title: tc.title,
-          outputText: tc.outputText,
-          diffPath: tc.diffPath,
-        })),
+    const anchorMsgs = state.messages.map((m) => ({
+      role: m.role,
+      content: m.content,
+      toolCalls: (m.toolCalls ?? []).map((tc) => ({
+        title: tc.title,
+        outputText: tc.outputText,
+        diffPath: tc.diffPath,
       })),
-    );
+    }));
+    // Auto-memory hook: stage durable facts for human review before compaction drops detail
+    try {
+      const staged = maybeStageAutoMemory({ messages: anchorMsgs, cwd });
+      if (staged) {
+        showToast(`Staged auto-memory proposal (${staged.id}) — review with /pending`, "info");
+      }
+    } catch {
+      // non-fatal
+    }
+    const baseCmd = arg ? `/compact ${arg}` : "/compact";
+    const augmented = augmentCompactPromptWithAnchors(baseCmd, anchorMsgs);
     return { handled: false, forwardPrompt: augmented };
   }
   if (lower === "/btw") {
@@ -1229,6 +1248,116 @@ export async function dispatchSlashCommand(
   if (lower === "/artifact" || lower === "/artifacts") {
     ctx.setArtifactInitialQuery?.(arg);
     dispatch({ type: "SET_OVERLAY", overlay: "artifacts" });
+    return { handled: true };
+  }
+  if (lower === "/term") {
+    dispatch({ type: "SET_OVERLAY", overlay: "terminal" });
+    return { handled: true };
+  }
+  if (lower === "/lsp") {
+    showToast("Running compiler/LSP diagnostics…", "info");
+    const report = await runLspDiagnostics(cwd, arg || undefined);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatLspReport(report) });
+    showToast(report.summary, report.ok ? "success" : "warning");
+    return { handled: true };
+  }
+  if (lower === "/memsearch") {
+    if (!arg) {
+      showToast("Usage: /memsearch <semantic query>", "info");
+      return { handled: true };
+    }
+    const hits = searchSemanticMemory(arg, { cwd, limit: 8 });
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text:
+        hits.length === 0
+          ? `No semantic memory matches for "${arg}".`
+          : [
+              `**Semantic Memory Hits (${hits.length}) for "${arg}"**`,
+              ...hits.map((h) => `- [${h.source} · ${h.score}] ${h.snippet}`),
+            ].join("\n"),
+    });
+    return { handled: true };
+  }
+  if (lower === "/pr") {
+    const parts = arg.split(/\s+/).filter(Boolean);
+    const sub = (parts[0] ?? "list").toLowerCase();
+    if (sub === "create" || sub === "new") {
+      return { handled: false, forwardPrompt: buildPrCreatePrompt(parts.slice(1).join(" ")) };
+    }
+    if (sub === "review" && parts[1]) {
+      return {
+        handled: false,
+        forwardPrompt: buildPrReviewPrompt(parts[1], parts.slice(2).join(" ")),
+      };
+    }
+    const res = await listOpenPullRequests(cwd);
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text: res.ok ? formatPrListSummary(res.prs) : `gh pr list error: ${res.error}`,
+    });
+    return { handled: true };
+  }
+  if (lower === "/ci") {
+    const sub = arg.trim().toLowerCase() || "status";
+    const res = await getPrChecksStatus(cwd);
+    if (sub === "fix") {
+      if (res.ok && res.failing.length === 0 && res.checks.length > 0) {
+        showToast("All CI checks are already passing!", "success");
+        return { handled: true };
+      }
+      return { handled: false, forwardPrompt: buildCiFixPrompt(res.failing, res.raw) };
+    }
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text: res.error && !res.raw ? `gh pr checks error: ${res.error}` : formatCiChecksSummary(res.checks, res.raw),
+    });
+    return { handled: true };
+  }
+  if (lower === "/batch") {
+    const parsed = parseBatchArgs(arg);
+    let tasks = parsed.tasks;
+    if (parsed.fromKanban) {
+      const store = new KanbanStore();
+      try {
+        tasks = store
+          .getReadyTasks()
+          .slice(0, parsed.maxConcurrency)
+          .map((t) => `[Kanban ${t.id}] ${t.title}${t.description ? ` — ${t.description}` : ""}`);
+      } finally {
+        store.close();
+      }
+    }
+    if (tasks.length === 0) {
+      showToast("Usage: /batch task 1 | task 2 (or /batch --from-kanban)", "info");
+      return { handled: true };
+    }
+    showToast(`Launching ${tasks.length} isolated worktree worker(s) (max ${parsed.maxConcurrency})…`, "success");
+    dispatch({ type: "SET_OVERLAY", overlay: "agents" });
+    void sharedWorktreeSwarm
+      .runBatch({
+        cwd,
+        tasks,
+        maxConcurrency: parsed.maxConcurrency,
+        onUpdate: (w) => {
+          dispatch({
+            type: "UPSERT_SUBAGENT",
+            subagent: {
+              id: w.id,
+              kind: "worker",
+              label: `[worktree] ${w.task.slice(0, 44)}`,
+              status: w.status === "done" ? "completed" : w.status === "running" || w.status === "queued" ? "running" : "failed",
+              startedAt: w.startedAt,
+              finishedAt: w.finishedAt,
+              summary: w.diffSummary ?? w.outputLines[w.outputLines.length - 1],
+            },
+          });
+        },
+      })
+      .then((done) => {
+        const okCount = done.filter((w) => w.status === "done").length;
+        showToast(`Worktree batch finished: ${okCount}/${done.length} succeeded`, okCount === done.length ? "success" : "warning");
+      });
     return { handled: true };
   }
   if (lower === "/prompt") {

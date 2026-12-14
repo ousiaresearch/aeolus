@@ -49,8 +49,15 @@ import {
 } from "../store/memory.js";
 import { redactSecrets, redactUnknownSecrets } from "../store/redact.js";
 import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
-import { buildUnifiedDiff } from "../utils/format.js";
+import { buildUnifiedDiff, fmtTokens } from "../utils/format.js";
 import { ESTOP_PATH, isEstopActive, setEstopState } from "./remoteConfig.js";
+
+export interface HardPinCompactStatus {
+  overHardPin: boolean;
+  enabled: boolean;
+  usedTokens: number;
+  hardPinTokens: number;
+}
 
 export interface BridgeMessage {
   id: string;
@@ -391,6 +398,7 @@ export class RemoteAcpBridge {
   private state: BridgeSnapshot;
   private cacheClock: PromptCacheClockState;
   private pendingCrossSurfaceHint: string | null = null;
+  private lastHardPinCompactAtUsed: number | null = null;
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -505,6 +513,42 @@ export class RemoteAcpBridge {
       usedTokens,
       softPinTokens,
       idleSec: warmth.idleSec ?? 0,
+    };
+  }
+
+  /**
+   * Checks whether active context usage has crossed `hardContextPinTokens` and
+   * automatic hard-pin compaction should run before the next user turn.
+   */
+  shouldAutoCompactHardPin(hardPinOverride?: number): HardPinCompactStatus {
+    let hardPinTokens = hardPinOverride ?? 240_000;
+    let enabled = true;
+    try {
+      const tgCfg = loadTokenGuardConfig();
+      if (
+        hardPinOverride === undefined &&
+        typeof tgCfg.hardContextPinTokens === "number" &&
+        tgCfg.hardContextPinTokens > 0
+      ) {
+        hardPinTokens = tgCfg.hardContextPinTokens;
+      }
+      if (tgCfg.autoCompactOnHardPin === false) {
+        enabled = false;
+      }
+    } catch {
+      // fallback defaults
+    }
+    const usedTokens = this.state.contextUsage.used;
+    if (usedTokens < hardPinTokens) {
+      this.lastHardPinCompactAtUsed = null;
+    }
+    const alreadyCompactedAtWatermark =
+      this.lastHardPinCompactAtUsed !== null && usedTokens <= this.lastHardPinCompactAtUsed;
+    return {
+      overHardPin: usedTokens >= hardPinTokens && !alreadyCompactedAtWatermark,
+      enabled,
+      usedTokens,
+      hardPinTokens,
     };
   }
 
@@ -1053,6 +1097,10 @@ export class RemoteAcpBridge {
       images?: Array<{ mimeType: string; data: string }>;
       audio?: Array<{ mimeType: string; data: string }>;
     },
+    opts?: {
+      skipHardPinAutoCompact?: boolean;
+      compactTimeoutMs?: number;
+    },
   ): Promise<{ ok: boolean; assistantText: string; error?: string }> {
     const text = rawText.trim();
     const hasMedia = Boolean(media?.images?.length || media?.audio?.length);
@@ -1075,6 +1123,33 @@ export class RemoteAcpBridge {
       return { ok: false, assistantText: "", error: "Agent is already busy — send /stop to cancel" };
     }
 
+    const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text);
+    const preUsed = this.state.contextUsage.used;
+
+    // Auto-compact cleanly when crossing hardContextPinTokens, then immediately continue
+    if (!opts?.skipHardPinAutoCompact && !isCompactCmd) {
+      const hardCheck = this.shouldAutoCompactHardPin();
+      if (hardCheck.overHardPin && hardCheck.enabled) {
+        this.lastHardPinCompactAtUsed = hardCheck.usedTokens;
+        this.emit({
+          type: "notice",
+          level: "info",
+          message: `🗜 Context reached ${fmtTokens(hardCheck.usedTokens)} (≥ ${fmtTokens(hardCheck.hardPinTokens)} hard pin) — auto-compacting and continuing…`,
+        });
+        const compactRes = await this.sendPrompt("/compact", undefined, {
+          skipHardPinAutoCompact: true,
+          compactTimeoutMs: opts?.compactTimeoutMs ?? 60_000,
+        });
+        if (!compactRes.ok) {
+          this.emit({
+            type: "notice",
+            level: "warning",
+            message: `Auto-compact skipped (${compactRes.error ?? "failed"}) — continuing with your turn.`,
+          });
+        }
+      }
+    }
+
     this.state.messages.push({
       id: `usr-${Date.now()}-${this.state.messages.length}`,
       role: "user",
@@ -1083,28 +1158,65 @@ export class RemoteAcpBridge {
       timestamp: Date.now(),
     });
     this.state.activity = "thinking";
-    this.state.statusNote = "Thinking…";
+    this.state.statusNote = isCompactCmd ? "Compacting context…" : "Thinking…";
     this.broadcastSnapshot();
 
     try {
       let promptToSend = text;
-      if (/^\/(?:compact|compress)(?:\s|$)/i.test(text)) {
+      if (isCompactCmd) {
         promptToSend = augmentCompactPromptWithAnchors(text, this.state.messages);
       } else if (this.pendingCrossSurfaceHint && !text.startsWith("/")) {
         promptToSend = `${this.pendingCrossSurfaceHint}\n\n${text}`;
         this.pendingCrossSurfaceHint = null;
       }
-      const res = await this.client.prompt(
+      const promptPromise = this.client.prompt(
         this.state.sessionId,
         promptToSend,
         media?.images,
         media?.audio,
       );
+      let res: AcpPromptResult;
+      const timeoutMs = isCompactCmd ? opts?.compactTimeoutMs : undefined;
+      if (timeoutMs && timeoutMs > 0) {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          res = await Promise.race([
+            promptPromise,
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => {
+                try {
+                  if (this.client && this.state.sessionId) {
+                    this.client.cancel(this.state.sessionId);
+                  }
+                } catch {
+                  // ignore cancel errors
+                }
+                reject(new Error(`Compaction timed out after ${Math.round(timeoutMs / 1000)}s`));
+              }, timeoutMs);
+            }),
+          ]);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      } else {
+        res = await promptPromise;
+      }
       this.cacheClock = recordTurnInCacheClock(
         this.cacheClock,
         res.usage,
         this.state.currentModelId,
       );
+      if (isCompactCmd) {
+        const postUsage =
+          (res.usage?.inputTokens ?? 0) + (res.usage?.cachedReadTokens ?? 0);
+        if (this.state.contextUsage.used >= preUsed) {
+          this.state.contextUsage = {
+            ...this.state.contextUsage,
+            used: postUsage > 0 && postUsage < preUsed ? postUsage : 0,
+          };
+        }
+        this.cacheClock = resetCacheClock(this.cacheClock, this.state.currentModelId);
+      }
       this.state.cacheWarmth = getCacheWarmth(this.cacheClock);
       const last = this.state.messages[this.state.messages.length - 1];
       let assistantText = "";
@@ -1120,6 +1232,9 @@ export class RemoteAcpBridge {
       return { ok: true, assistantText };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      if (isCompactCmd && preUsed > 0) {
+        this.lastHardPinCompactAtUsed = preUsed;
+      }
       const last = this.state.messages[this.state.messages.length - 1];
       if (last && last.role === "assistant") last.streaming = false;
       this.state.activity = "error";
@@ -1302,6 +1417,7 @@ export class RemoteAcpBridge {
     this.state.messages = [];
     this.state.sessionTitle = "Remote Session";
     this.state.contextUsage = { used: 0, size: 0 };
+    this.lastHardPinCompactAtUsed = null;
     this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
     this.applySessionResult(sess);
     await this.refreshSessions();
@@ -1323,6 +1439,7 @@ export class RemoteAcpBridge {
     this.state.messages = [];
     this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;
     this.state.contextUsage = { used: 0, size: 0 };
+    this.lastHardPinCompactAtUsed = null;
     this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
     const hint = opts?.fromChannel
       ? buildCrossSurfaceResumeHint(opts.fromChannel, this.opts.channel)

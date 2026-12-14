@@ -4,6 +4,17 @@ import { dirname, join } from "node:path";
 import { AEOLUS_BUNDLE_HASH, AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import {
+  buildCiFixPrompt,
+  buildPrCreatePrompt,
+  buildPrReviewPrompt,
+  formatCiChecksSummary,
+  formatPrListSummary,
+  getPrChecksStatus,
+  listOpenPullRequests,
+} from "../store/ghWorkflows.js";
+import { formatLspReport, runLspDiagnostics } from "../store/lspClient.js";
+import { searchSemanticMemory } from "../store/semanticMemory.js";
+import {
   addArtifactComment,
   formatArtifactApprovalPrompt,
   formatArtifactCommentsPrompt,
@@ -258,6 +269,9 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "plan", description: "Enter plan mode and draft an implementation plan" },
   { command: "artifact", description: "Review, comment on & approve session artifacts" },
   { command: "diff", description: "Show workspace git diff summary" },
+  { command: "pr", description: "GitHub PR workflows (list/create/review)" },
+  { command: "ci", description: "Check GitHub CI status or auto-fix failures" },
+  { command: "lsp", description: "Run real compiler/LSP diagnostics" },
   { command: "verify", description: "Run zero-token repo verification suite" },
   { command: "review", description: "Run structured code review of current changes" },
   { command: "rollback", description: "List or restore shadow-git checkpoints" },
@@ -1490,8 +1504,34 @@ export class TelegramGateway {
       try {
         await this.ensureSessionForRoute(route);
         const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text.trim());
+        const hardCheck =
+          !isCompactCmd && typeof this.opts.bridge.shouldAutoCompactHardPin === "function"
+            ? this.opts.bridge.shouldAutoCompactHardPin()
+            : null;
+        if (hardCheck?.overHardPin && hardCheck.enabled) {
+          await this.sendTextSafe(
+            route.chatId,
+            `🗜 Context reached ${fmtTokens(hardCheck.usedTokens)} (≥ ${fmtTokens(hardCheck.hardPinTokens)} hard pin) — auto-compacting and continuing…`,
+            { threadId: route.threadId, disableNotification: true, disableHtml: true },
+          );
+          const compactRes = await this.opts.bridge.sendPrompt("/compact", undefined, {
+            skipHardPinAutoCompact: true,
+            compactTimeoutMs: 60_000,
+          });
+          await this.bridgeEventQueue;
+          this.resetStreamState();
+          if (!compactRes.ok) {
+            await this.sendTextSafe(
+              route.chatId,
+              `⚠ Auto-compact skipped (${compactRes.error ?? "failed"}) — continuing with your turn.`,
+              { threadId: route.threadId, disableNotification: true, disableHtml: true },
+            );
+          }
+        }
         const coldCheck =
-          !isCompactCmd && typeof this.opts.bridge.shouldSuggestColdCacheCompact === "function"
+          !isCompactCmd &&
+          !(hardCheck?.overHardPin && hardCheck.enabled) &&
+          typeof this.opts.bridge.shouldSuggestColdCacheCompact === "function"
             ? this.opts.bridge.shouldSuggestColdCacheCompact()
             : null;
         if (coldCheck?.cold && coldCheck.overSoftPin) {
@@ -1532,6 +1572,7 @@ export class TelegramGateway {
         const res = await this.opts.bridge.sendPrompt(
           text,
           audio && audio.length > 0 ? { audio } : undefined,
+          { skipHardPinAutoCompact: true },
         );
         await this.bridgeEventQueue;
         this.stopTyping();
@@ -2288,7 +2329,8 @@ export class TelegramGateway {
           "",
           "**Autonomy, Code & Knowledge**",
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
-          "- `/plan [task]` · `/artifact [name]` · `/diff` · `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
+          "- `/plan [task]` · `/artifact [name]` · `/diff` · `/pr [list|create|review]` · `/ci [status|fix]` · `/lsp`",
+          "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
           "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
           "",
@@ -2667,6 +2709,74 @@ export class TelegramGateway {
           ...threadOpt,
           reply_markup: { inline_keyboard: keyboard },
         },
+      );
+      return;
+    }
+
+    if (cmd === "/pr") {
+      const snap = this.opts.bridge.getSnapshot();
+      const parts = arg.split(/\s+/).filter(Boolean);
+      const sub = (parts[0] ?? "list").toLowerCase();
+      if (sub === "create" || sub === "new") {
+        this.enqueuePrompt(route, buildPrCreatePrompt(parts.slice(1).join(" ")));
+        return;
+      }
+      if (sub === "review" && parts[1]) {
+        this.enqueuePrompt(route, buildPrReviewPrompt(parts[1], parts.slice(2).join(" ")));
+        return;
+      }
+      const res = await listOpenPullRequests(snap.cwd);
+      await this.sendTextSafe(
+        chatId,
+        res.ok ? formatPrListSummary(res.prs) : `⚠ \`gh pr list\` failed: ${res.error}`,
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/ci") {
+      const snap = this.opts.bridge.getSnapshot();
+      const sub = arg.trim().toLowerCase() || "status";
+      const res = await getPrChecksStatus(snap.cwd);
+      if (sub === "fix") {
+        if (res.ok && res.failing.length === 0 && res.checks.length > 0) {
+          await this.sendTextSafe(chatId, "✅ All CI checks are already passing.", threadOpt);
+          return;
+        }
+        this.enqueuePrompt(route, buildCiFixPrompt(res.failing, res.raw));
+        return;
+      }
+      await this.sendTextSafe(
+        chatId,
+        res.error && !res.raw ? `⚠ \`gh pr checks\` failed: ${res.error}` : formatCiChecksSummary(res.checks, res.raw),
+        threadOpt,
+      );
+      return;
+    }
+
+    if (cmd === "/lsp") {
+      const snap = this.opts.bridge.getSnapshot();
+      const report = await runLspDiagnostics(snap.cwd, arg || undefined);
+      await this.sendTextSafe(chatId, formatLspReport(report), threadOpt);
+      return;
+    }
+
+    if (cmd === "/memsearch") {
+      if (!arg) {
+        await this.sendTextSafe(chatId, "Usage: `/memsearch <query>`", threadOpt);
+        return;
+      }
+      const snap = this.opts.bridge.getSnapshot();
+      const hits = searchSemanticMemory(arg, { cwd: snap.cwd, limit: 6 });
+      await this.sendTextSafe(
+        chatId,
+        hits.length === 0
+          ? `No semantic memory matches for \`${arg}\`.`
+          : [
+              `**Semantic Memory (${hits.length})**`,
+              ...hits.map((h) => `- \`${h.source}\` (${h.score}): ${h.snippet}`),
+            ].join("\n"),
+        threadOpt,
       );
       return;
     }

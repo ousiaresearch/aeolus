@@ -6,6 +6,7 @@ import type {
   WorkspaceTabSnapshot,
 } from "../store/orchestration.js";
 import type { BackgroundJob } from "../store/workflows.js";
+import { sharedWorktreeSwarm, type WorktreeWorkerRecord } from "../store/worktreeSwarm.js";
 import type { AgyTheme } from "../themes/types.js";
 import { ModalFrame } from "../ui/ModalFrame.js";
 
@@ -17,6 +18,7 @@ export interface AgentsDockModalProps {
   subagents: SubagentActivity[];
   backgroundJobs: BackgroundJob[];
   schedules: ScheduledAutomation[];
+  swarmWorkers?: WorktreeWorkerRecord[];
   onSwitchWorkspaceTab: (tabId: string) => void;
   onKillBgJob: (jobId: string) => void;
   onRunScheduleNow: (job: ScheduledAutomation) => void;
@@ -33,6 +35,7 @@ export function AgentsDockModal({
   subagents,
   backgroundJobs,
   schedules,
+  swarmWorkers,
   onSwitchWorkspaceTab,
   onKillBgJob,
   onRunScheduleNow,
@@ -44,15 +47,18 @@ export function AgentsDockModal({
   const [section, setSection] = useState<"agents" | "tabs" | "schedules">("agents");
   const [selectedIdx, setSelectedIdx] = useState(0);
 
+  const workers = swarmWorkers ?? sharedWorktreeSwarm.listWorkers();
   const runningJobs = backgroundJobs.filter((j) => j.status === "running");
-  const runningSubagents = subagents.filter((s) => s.status === "running");
+  const runningSubagents =
+    subagents.filter((s) => s.status === "running").length +
+    workers.filter((w) => w.status === "running").length;
 
   const activeListLen =
     section === "tabs"
       ? workspaceTabs.length
       : section === "schedules"
         ? schedules.length
-        : backgroundJobs.length + subagents.length;
+        : backgroundJobs.length + subagents.length + workers.length;
 
   useKeyboard((key) => {
     if (key.name === "escape" || key.name === "q") {
@@ -73,6 +79,7 @@ export function AgentsDockModal({
       return;
     }
     if (key.name === "x" || (key.shift && key.name === "x")) {
+      sharedWorktreeSwarm.stopAll();
       onStopAllFanOut();
       return;
     }
@@ -110,7 +117,7 @@ export function AgentsDockModal({
             const active = section === sec;
             const label =
               sec === "agents"
-                ? ` AGENTS & BG (${runningSubagents.length + runningJobs.length}) `
+                ? ` AGENTS & BG (${runningSubagents + runningJobs.length}) `
                 : sec === "tabs"
                   ? ` WORKSPACE TABS (${workspaceTabs.length}) `
                   : ` SCHEDULES (${schedules.length}) `;
@@ -195,6 +202,43 @@ export function AgentsDockModal({
                       {`${active ? "▸ " : "  "}[${sub.kind}:${sub.status}] ${sub.label.slice(0, 48)}`}
                     </text>
                     <text fg={p.textMuted}>{sub.summary?.slice(0, 26) ?? ""}</text>
+                  </box>
+                );
+              })
+            )}
+            <text fg={p.secondary}>
+              <strong>{`Worktree Swarm Workers (/batch · ${workers.length})`}</strong>
+            </text>
+            {workers.length === 0 ? (
+              <text fg={p.textMuted}>No parallel worktree workers yet. Run /batch task1 | task2 or /batch --from-kanban.</text>
+            ) : (
+              workers.slice(0, 10).map((w, idx) => {
+                const active = idx + backgroundJobs.length + subagents.length === selectedIdx;
+                const col =
+                  w.status === "running"
+                    ? p.accent
+                    : w.status === "done"
+                      ? p.success
+                      : w.status === "queued"
+                        ? p.info
+                        : p.error;
+                const prefix = w.parentId ? "  └─ " : "├─ ";
+                const lastLine = w.outputLines[w.outputLines.length - 1] ?? w.diffSummary ?? "";
+                return (
+                  <box
+                    key={w.id}
+                    flexDirection="column"
+                    paddingLeft={1}
+                    backgroundColor={active ? p.bgElement : undefined}
+                  >
+                    <text fg={col} wrapMode="none">
+                      {`${active ? "▸ " : "  "}${prefix}[${w.status}] ${w.branch} — ${w.task.slice(0, 48)}`}
+                    </text>
+                    {lastLine ? (
+                      <text fg={p.textMuted} wrapMode="none">
+                        {`      ${lastLine.slice(0, modalWidth - 12)}`}
+                      </text>
+                    ) : null}
                   </box>
                 );
               })

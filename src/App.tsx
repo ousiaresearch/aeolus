@@ -61,6 +61,7 @@ import {
   type AgyTuiConfig,
 } from "./store/discovery.js";
 import type { ApprovalGuardianMode } from "./store/guardian.js";
+import { augmentCompactPromptWithAnchors } from "./store/memory.js";
 import { KanbanStore, type KanbanTask } from "./store/orchestration.js";
 import { fetchFirstPartyQuota } from "./store/quota.js";
 import { SessionIndexDb, type SessionInsightsReport } from "./store/sessionIndex.js";
@@ -70,7 +71,7 @@ import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardCo
 import { invalidateThemeCache, resolveTheme } from "./themes/builtins.js";
 import { buildSyntaxStyle } from "./themes/types.js";
 import { ToastHost, type ToastLevel } from "./ui/ToastHost.js";
-import { playChime } from "./utils/format.js";
+import { fmtTokens, playChime } from "./utils/format.js";
 
 export interface AppProps {
   cwd: string;
@@ -158,6 +159,7 @@ export function App({
   }>({ mode: "reconfigure" });
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
   const [artifactInitialQuery, setArtifactInitialQuery] = useState("");
+  const [customSidebarWidth, setCustomSidebarWidth] = useState<number | null>(null);
   const [insightsReport, setInsightsReport] = useState<SessionInsightsReport | null>(null);
   const [curatorInventory, setCuratorInventory] = useState<CuratorInventory | null>(null);
   const [kanbanTasks, setKanbanTasks] = useState<KanbanTask[]>([]);
@@ -647,6 +649,61 @@ export function App({
         composer.setAttachedImages([]);
       }
 
+      const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text);
+      const hardPinTokens = state.tokenGuard.hardContextPinTokens;
+      if (
+        !isOffline &&
+        !isCompactCmd &&
+        !text.startsWith("/") &&
+        state.tokenGuard.autoCompactOnHardPin !== false &&
+        hardPinTokens > 0 &&
+        state.contextUsage.used >= hardPinTokens
+      ) {
+        const preUsed = state.contextUsage.used;
+        showToast(
+          `🗜 Context at ${fmtTokens(preUsed)} (≥ ${fmtTokens(hardPinTokens)} hard pin) — auto-compacting and continuing…`,
+          "info",
+        );
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: `🗜 Context reached ${fmtTokens(preUsed)} (hard pin ${fmtTokens(hardPinTokens)}) — auto-compacting and continuing…`,
+        });
+        dispatch({ type: "SET_ACTIVITY", activity: "thinking", note: "Compacting context…" });
+        let compactTimer: ReturnType<typeof setTimeout> | null = null;
+        try {
+          const compactRes = await Promise.race([
+            client.prompt(
+              state.sessionId,
+              augmentCompactPromptWithAnchors("/compact", messagesRef.current),
+            ),
+            new Promise<never>((_resolve, reject) => {
+              compactTimer = setTimeout(() => {
+                try {
+                  client.cancel(state.sessionId!);
+                } catch {
+                  // ignore
+                }
+                reject(new Error("Compaction timed out after 60s"));
+              }, 60_000);
+            }),
+          ]);
+          const postUsed =
+            (compactRes?.usage?.inputTokens ?? 0) + (compactRes?.usage?.cachedReadTokens ?? 0);
+          dispatch({
+            type: "CONTEXT_COMPACTED",
+            used: postUsed > 0 && postUsed < preUsed ? postUsed : 0,
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          dispatch({
+            type: "PUSH_SYSTEM_NOTICE",
+            text: `⚠ Hard-pin auto-compact skipped (${msg}) — continuing with your turn.`,
+          });
+        } finally {
+          if (compactTimer) clearTimeout(compactTimer);
+        }
+      }
+
       const displayText =
         imagesToSend.length > 0
           ? `${text}${text ? "\n" : ""}[attached ${imagesToSend.length} clipboard image${imagesToSend.length > 1 ? "s" : ""}]`
@@ -658,7 +715,12 @@ export function App({
           text || "Inspect the attached image.",
           imagesToSend.length > 0 ? imagesToSend : undefined,
         );
-        dispatch({ type: "TURN_FINISHED", stopReason: res?.stopReason, usage: res?.usage });
+        dispatch({
+          type: "TURN_FINISHED",
+          stopReason: res?.stopReason,
+          usage: res?.usage,
+          wasCompact: isCompactCmd,
+        });
         playChime("done", soundRef.current);
         void refreshQuota(false);
 
@@ -868,8 +930,11 @@ export function App({
   // Hide right Eikon rail inside Eikon Studio or Focus Mode
   const showRightSidebar =
     state.showSidebar && !state.focusMode && width >= 108 && state.activeTab !== "eikons";
-  const sidebarWidth = showRightSidebar ? (width >= 134 ? 52 : 38) : 0;
-  const mainPaneWidth = Math.max(40, width - sidebarWidth);
+  const defaultSidebarWidth = width >= 134 ? 52 : 38;
+  const sidebarWidth = showRightSidebar
+    ? Math.max(32, Math.min(64, customSidebarWidth ?? defaultSidebarWidth))
+    : 0;
+  const mainPaneWidth = Math.max(40, width - sidebarWidth - (showRightSidebar ? 1 : 0));
   const p = theme.palette;
 
   return (
@@ -1083,6 +1148,25 @@ export function App({
             />
           )}
         </box>
+
+        {showRightSidebar ? (
+          <box
+            width={1}
+            height="100%"
+            flexShrink={0}
+            backgroundColor={p.bg}
+            onMouseDrag={(ev: { x?: number }) => {
+              if (typeof ev?.x === "number") {
+                const nextW = Math.max(32, Math.min(64, width - ev.x));
+                setCustomSidebarWidth(nextW);
+              }
+            }}
+          >
+            <text>
+              <span fg={p.borderMuted}>│</span>
+            </text>
+          </box>
+        ) : null}
 
         {showRightSidebar ? (
           <Sidebar

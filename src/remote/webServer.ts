@@ -1,5 +1,8 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
+import { AEOLUS_DIR } from "../store/discovery.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import {
   buildMobileAppHtml,
@@ -7,12 +10,31 @@ import {
   MOBILE_MANIFEST_JSON,
 } from "./mobileAppHtml.js";
 import { constantTimeTokenEqual, detectNetworkEndpoints } from "./remoteConfig.js";
+import {
+  executeWebhookTrigger,
+  loadWebhookTriggers,
+  verifyWebhookSignature,
+  type WebhookRunResult,
+} from "./webhooks.js";
+
+const MOBILE_SW_JS = `self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: "window" }).then((list) => {
+    if (list.length > 0 && "focus" in list[0]) return list[0].focus();
+    if (self.clients.openWindow) return self.clients.openWindow("/");
+  }));
+});
+`;
 
 export interface MobileWebServerOptions {
   bridge: RemoteAcpBridge;
   token: string;
   hostname?: string;
   port?: number;
+  webhooksPath?: string;
+  onWebhookResult?: (result: WebhookRunResult) => void;
 }
 
 export interface MobileWebServerHandle {
@@ -319,6 +341,10 @@ export function createMobileWebFetchHandler(opts: {
   html?: string;
   ticketStore?: WebTicketStore;
   authRateLimit?: AuthRateLimitOptions;
+  inboundDir?: string;
+  webhooksPath?: string;
+  onWebhookResult?: (result: WebhookRunResult) => void;
+  webhookRunner?: (prompt: string, cwd: string) => Promise<{ ok: boolean; output: string }>;
 }): (req: Request, srv?: { upgrade: (req: Request, opts: { data: WsData }) => boolean }) => Response | Promise<Response> | undefined {
   const html = opts.html ?? buildMobileAppHtml();
   const ticketStore = opts.ticketStore ?? new WebTicketStore();
@@ -573,6 +599,104 @@ export function createMobileWebFetchHandler(opts: {
       );
     }
 
+    if (url.pathname === "/sw.js") {
+      return wrap(
+        new Response(MOBILE_SW_JS, {
+          headers: {
+            "Content-Type": "application/javascript; charset=utf-8",
+            "Cache-Control": "no-cache",
+          },
+        }),
+      );
+    }
+
+    // Inbound HMAC-SHA256 verified webhook triggers (`POST /api/webhook/:id`)
+    if (url.pathname.startsWith("/api/webhook/") && req.method === "POST") {
+      const triggerId = decodeURIComponent(url.pathname.slice("/api/webhook/".length)).trim();
+      const trigger = loadWebhookTriggers(opts.webhooksPath).find(
+        (w) => w.enabled && w.id === triggerId,
+      );
+      if (!trigger) {
+        return wrap(Response.json({ ok: false, error: "Unknown or disabled webhook" }, { status: 404 }));
+      }
+      return req
+        .text()
+        .then(async (rawBody) => {
+          const sig =
+            req.headers.get("x-hub-signature-256") ??
+            req.headers.get("x-aeolus-signature-256");
+          if (!verifyWebhookSignature(rawBody, sig, trigger.secret)) {
+            return wrap(Response.json({ ok: false, error: "Invalid HMAC signature" }, { status: 401 }));
+          }
+          const eventName =
+            req.headers.get("x-github-event") ??
+            req.headers.get("x-aeolus-event") ??
+            "webhook";
+          const result = await executeWebhookTrigger(trigger, eventName, rawBody, {
+            filePath: opts.webhooksPath,
+            runner: opts.webhookRunner,
+          });
+          opts.onWebhookResult?.(result);
+          return wrap(
+            Response.json(
+              { ok: result.ok, status: result.status, preview: result.outputPreview },
+              { status: result.ok ? 200 : result.status === "paused_estop" ? 423 : 500 },
+            ),
+          );
+        })
+        .catch(() => wrap(Response.json({ ok: false, error: "Failed to read webhook body" }, { status: 400 })));
+    }
+
+    if (url.pathname === "/api/upload" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      return req
+        .json()
+        .then(async (raw) => {
+          const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+          const mimeType = String(body.mimeType ?? "application/octet-stream").trim();
+          const dataBase64 = String(body.dataBase64 ?? "").trim();
+          const fileName = String(body.fileName ?? "upload.bin")
+            .replace(/[^a-zA-Z0-9._-]/g, "_")
+            .slice(0, 64);
+          const promptText = String(body.prompt ?? "").trim();
+          if (!dataBase64) {
+            return wrap(Response.json({ ok: false, error: "Missing dataBase64" }, { status: 400 }));
+          }
+          const bytes = Buffer.from(dataBase64, "base64");
+          if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) {
+            return wrap(Response.json({ ok: false, error: "Upload must be between 1B and 10MB" }, { status: 413 }));
+          }
+          const dir = opts.inboundDir ?? join(AEOLUS_DIR, "inbound");
+          mkdirSync(dir, { recursive: true });
+          const savedPath = join(dir, `${Date.now()}-${randomBytes(3).toString("hex")}-${fileName}`);
+          writeFileSync(savedPath, bytes);
+
+          if (body.sendPrompt !== false) {
+            const isImage = mimeType.startsWith("image/");
+            const isAudio = mimeType.startsWith("audio/");
+            const fallback = isAudio
+              ? "Listen to this voice note from the operator and respond or act on it directly."
+              : isImage
+                ? "Inspect this uploaded image."
+                : `Inspect uploaded file "${fileName}" saved at ${savedPath}.`;
+            const text = `[Uploaded ${isAudio ? "voice note" : isImage ? "image" : "file"} saved at ${savedPath}]\n${promptText || fallback}`;
+            const res = await opts.bridge.sendPrompt(text, {
+              ...(isImage ? { images: [{ mimeType, data: dataBase64 }] } : {}),
+              ...(isAudio ? { audio: [{ mimeType, data: dataBase64 }] } : {}),
+            });
+            return wrap(Response.json({ ok: res.ok, path: savedPath, message: res.error ?? "Uploaded & sent" }));
+          }
+          return wrap(Response.json({ ok: true, path: savedPath }));
+        })
+        .catch(() => wrap(Response.json({ ok: false, error: "Invalid upload payload" }, { status: 400 })));
+    }
+
     if (url.pathname === "/api/action" && req.method === "POST") {
       if (!isAllowedRequestOrigin(req, url)) {
         return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
@@ -629,6 +753,8 @@ export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebSer
     bridge: opts.bridge,
     token: opts.token,
     ticketStore,
+    webhooksPath: opts.webhooksPath,
+    onWebhookResult: opts.onWebhookResult,
   });
   const sockets = new Set<ServerWebSocket<WsData>>();
 

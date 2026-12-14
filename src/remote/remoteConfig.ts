@@ -66,6 +66,10 @@ export interface RemoteConfig {
   telegramApprovalTimeoutMs: number;
   /** Automatically run `/compact` before a Telegram turn when prompt cache is already cold and context >= softPinTokens (default: false). */
   telegramColdCacheAutoCompact?: boolean;
+  /** Optional outgoing Discord webhook URL for proactive schedule/goal/webhook alerts. */
+  discordWebhookUrl?: string;
+  /** Optional outgoing Slack webhook URL for proactive schedule/goal/webhook alerts. */
+  slackWebhookUrl?: string;
   redactRemoteOutputs: boolean;
 }
 

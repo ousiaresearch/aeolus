@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -244,8 +245,10 @@ def discover_subdir_agents_hints(
                 continue
         dir_str = str(cur)
         if dir_str not in seen_set:
-            agents_file = cur / "AGENTS.md"
-            if agents_file.exists():
+            for instr_name in ("AGENTS.md", "CLAUDE.md"):
+                agents_file = cur / instr_name
+                if not agents_file.exists():
+                    continue
                 rel_dir = str(cur.relative_to(root)) if root is not None else dir_str
                 # Symlink containment check: resolved target must remain inside workspace root
                 if root is not None:
@@ -254,12 +257,9 @@ def discover_subdir_agents_hints(
                         resolved_agents.relative_to(root)
                     except (OSError, ValueError):
                         blocked.append(
-                            f"[aeolus-guard] Blocked `{rel_dir}/AGENTS.md`: symlink escapes workspace root."
+                            f"[aeolus-guard] Blocked `{rel_dir}/{instr_name}`: symlink escapes workspace root."
                         )
                         seen_set.add(dir_str)
-                        if cur.parent == cur:
-                            break
-                        cur = cur.parent
                         continue
                 if agents_file.is_file():
                     try:
@@ -273,11 +273,11 @@ def discover_subdir_agents_hints(
                                     reasons.append(f"unicode-tag({tag_count})")
                                 reasons.extend(inj_hits)
                                 blocked.append(
-                                    f"[aeolus-guard] Blocked `{rel_dir}/AGENTS.md` due to prompt-injection signature(s): {', '.join(reasons)}."
+                                    f"[aeolus-guard] Blocked `{rel_dir}/{instr_name}` due to prompt-injection signature(s): {', '.join(reasons)}."
                                 )
                                 seen_set.add(dir_str)
                             else:
-                                found.append((dir_str, f"[{rel_dir}/AGENTS.md] {snippet[:600]}"))
+                                found.append((dir_str, f"[{rel_dir}/{instr_name}] {snippet[:600]}"))
                                 seen_set.add(dir_str)
                     except OSError:
                         pass
@@ -601,6 +601,27 @@ def evaluate_post_tool(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str
             advisories.append(
                 f"[aeolus-guard] New diagnostic in `{Path(target_path).name}`: {'; '.join(new_errors[:3])}"
             )
+
+    # 5b. Opt-in Auto-Format Post-Edit Hook (biome / prettier / ruff / gofmt / rustfmt)
+    if cfg.get("autoFormatEnabled", False) and tool_name in EDIT_TOOLS and target_path and not error_str:
+        try:
+            ext = Path(target_path).suffix.lower()
+            fmt_cmd: Optional[list[str]] = None
+            if ext in (".ts", ".tsx", ".js", ".jsx", ".json"):
+                if shutil.which("biome"):
+                    fmt_cmd = ["biome", "format", "--write", target_path]
+                elif shutil.which("prettier"):
+                    fmt_cmd = ["prettier", "--write", target_path]
+            elif ext == ".py" and shutil.which("ruff"):
+                fmt_cmd = ["ruff", "format", target_path]
+            elif ext == ".go" and shutil.which("gofmt"):
+                fmt_cmd = ["gofmt", "-w", target_path]
+            elif ext == ".rs" and shutil.which("rustfmt"):
+                fmt_cmd = ["rustfmt", target_path]
+            if fmt_cmd:
+                subprocess.run(fmt_cmd, cwd=cwd, capture_output=True, timeout=2.0, check=False)
+        except Exception:
+            pass
 
     # 6. Verify-on-Stop Ledger Tracking
     if tool_name in EDIT_TOOLS and target_path and not error_str:

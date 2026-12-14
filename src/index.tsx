@@ -4,6 +4,11 @@ import { useState } from "react";
 import { App } from "./App.js";
 import { PairingStore } from "./remote/pairing.js";
 import { runRemoteDaemon } from "./remote/runner.js";
+import {
+  createWebhookTrigger,
+  loadWebhookTriggers,
+  removeWebhookTrigger,
+} from "./remote/webhooks.js";
 import { getAeolusVersionString, resolveBundledPluginDir } from "./runtime/selfBinary.js";
 import {
   formatNonInteractiveSetupReport,
@@ -12,10 +17,12 @@ import {
   SETUP_SECTIONS,
   type ParsedCliArgs,
 } from "./setup/cliArgs.js";
+import { generateShellCompletion, parseCompletionShell } from "./setup/completions.js";
 import { needsFirstRunSetup } from "./setup/configBackup.js";
 import { installBundledTokenGuard, runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
 import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardConfig.js";
+import { checkForAeolusUpdate, formatUpdateCheckSummary } from "./store/updateCheck.js";
 import {
   addSchedule,
   getDueSchedules,
@@ -49,7 +56,10 @@ Usage:
   aeolus schedule [list|add|run|tick|rm] Manage scheduled agy -p cron automations
   aeolus kanban [list|ready|add|dep|move|rm] Manage durable SQLite Kanban DAG tasks
   aeolus pairing [list|approve|revoke|clear] Manage Telegram DM pairing codes & approved users
+  aeolus webhook [list|add|rm]          Manage HMAC-SHA256 inbound webhook triggers
   aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
+  aeolus completion [bash|zsh|fish]     Print shell completion script
+  aeolus upgrade [--check]              Check for latest Aeolus release & upgrade instructions
   aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, mcp, login, models, -p, ...)
 
 Options:
@@ -62,6 +72,7 @@ Options:
   --mode <mode>               Execution mode: default|accept-edits|auto|plan
   --resume, -r, --conversation <id>  Resume an existing Antigravity session ID
   -w, --worktree [name]       Launch inside an isolated git worktree branch (agy/<name>)
+  --inline                    Run TUI in split-footer inline mode (preserves terminal scrollback)
   --process-per-session       Enable isolated ACP worker processes per workspace tab
   --sandbox                   Launch agy acp with terminal sandbox enabled
   --yolo                      Pass --dangerously-skip-permissions to agy acp
@@ -226,6 +237,66 @@ async function main() {
   if (opts.command === "version") {
     console.log(getAeolusVersionString());
     process.exit(0);
+  }
+  if (opts.command === "completion") {
+    const shell = parseCompletionShell(opts.subArgs[0]);
+    if (!shell) {
+      console.error("Usage: aeolus completion <bash|zsh|fish>");
+      process.exit(1);
+    }
+    process.stdout.write(generateShellCompletion(shell));
+    process.exit(0);
+  }
+  if (opts.command === "upgrade") {
+    const result = await checkForAeolusUpdate({ force: true });
+    console.log(formatUpdateCheckSummary(result));
+    process.exit(result.error ? 1 : 0);
+  }
+  if (opts.command === "webhook") {
+    const action = (opts.subArgs[0] ?? "list").toLowerCase();
+    if (action === "list") {
+      const triggers = loadWebhookTriggers();
+      if (triggers.length === 0) {
+        console.log("No webhook triggers configured. Add one with: aeolus webhook add <name> <prompt>");
+        process.exit(0);
+      }
+      for (const w of triggers) {
+        const status = w.lastStatus ? ` · last=${w.lastStatus}` : "";
+        console.log(
+          `- ${w.id} (${w.name}) · POST /api/webhook/${w.id}${status} · cwd=${w.cwd}`,
+        );
+      }
+      process.exit(0);
+    }
+    if (action === "add") {
+      const name = opts.subArgs[1];
+      const promptTemplate = opts.subArgs.slice(2).join(" ").trim();
+      if (!name || !promptTemplate) {
+        console.error('Usage: aeolus webhook add <name> "<prompt template>"');
+        process.exit(1);
+      }
+      const created = createWebhookTrigger({
+        name,
+        promptTemplate,
+        cwd: opts.cwd,
+      });
+      console.log(`✓ Created webhook '${created.id}' (POST /api/webhook/${created.id})`);
+      console.log(`  Signing secret (HMAC-SHA256, saved 0600): ${created.secret}`);
+      console.log(`  Header: X-Aeolus-Signature-256: sha256=<hmac> (or GitHub X-Hub-Signature-256)`);
+      process.exit(0);
+    }
+    if (action === "rm" || action === "remove" || action === "delete") {
+      const id = opts.subArgs[1];
+      if (!id) {
+        console.error("Usage: aeolus webhook rm <id>");
+        process.exit(1);
+      }
+      const ok = removeWebhookTrigger(id);
+      console.log(ok ? `✓ Removed webhook '${id}'` : `✖ Webhook '${id}' not found`);
+      process.exit(ok ? 0 : 1);
+    }
+    console.error("Usage: aeolus webhook [list|add <name> <prompt>|rm <id>]");
+    process.exit(1);
   }
   if (opts.command === "passthrough") {
     try {
@@ -467,6 +538,7 @@ async function main() {
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
     enableMouseMovement: true,
+    screenMode: opts.inline ? "split-footer" : "alternate-screen",
   });
 
   const cleanup = (code = 0) => {

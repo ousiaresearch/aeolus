@@ -70,6 +70,7 @@ export type ActiveOverlay =
   | "diff_drawer"
   | "artifacts"
   | "history_search"
+  | "terminal"
   | "pending_writes"
   | "search"
   | "insights"
@@ -189,7 +190,8 @@ export type AppAction =
   | { type: "PUSH_USER_MESSAGE"; text: string }
   | { type: "PUSH_SYSTEM_NOTICE"; text: string }
   | { type: "ACP_SESSION_UPDATE"; update: Record<string, unknown> }
-  | { type: "TURN_FINISHED"; stopReason?: string; usage?: Partial<AcpTurnUsage> }
+  | { type: "TURN_FINISHED"; stopReason?: string; usage?: Partial<AcpTurnUsage>; wasCompact?: boolean }
+  | { type: "CONTEXT_COMPACTED"; used?: number }
   | { type: "SET_PERMISSION"; req: AcpPermissionRequest | null }
   | { type: "APPEND_STDERR"; line: string }
   | { type: "CLEAR_CHAT" }
@@ -561,9 +563,16 @@ export function appReducer(state: AppState, action: AppAction): AppState {
               Number(action.usage.inputTokens ?? 0) + Number(action.usage.outputTokens ?? 0),
           ),
         };
+        const promptWindowTokens = u.inputTokens + u.cachedReadTokens;
+        const measuredUsed = promptWindowTokens > 0 ? promptWindowTokens : u.totalTokens;
         nextContext = {
           ...state.contextUsage,
-          used: Math.max(state.contextUsage.used, u.totalTokens),
+          used:
+            action.wasCompact
+              ? measuredUsed
+              : measuredUsed > 0 && state.contextUsage.used > measuredUsed * 1.4
+                ? measuredUsed
+                : Math.max(state.contextUsage.used, measuredUsed),
           turnUsage: u,
         };
         nextTurnHistory = [
@@ -586,6 +595,20 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         contextUsage: nextContext,
         turnHistory: nextTurnHistory,
         cacheClock: nextCacheClock,
+      };
+    }
+    case "CONTEXT_COMPACTED": {
+      const nextUsed =
+        typeof action.used === "number" && Number.isFinite(action.used) && action.used >= 0
+          ? action.used
+          : 0;
+      return {
+        ...state,
+        contextUsage: {
+          ...state.contextUsage,
+          used: nextUsed,
+        },
+        cacheClock: resetCacheClock(state.cacheClock, state.currentModelId),
       };
     }
     case "ACP_SESSION_UPDATE": {

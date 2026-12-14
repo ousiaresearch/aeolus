@@ -120,6 +120,7 @@ const AEOLUS_ONLY_VALUE_FLAGS = new Set<string>([
 
 const AEOLUS_ONLY_BOOL_FLAGS = new Set<string>([
   "--process-per-session",
+  "--inline",
 ]);
 
 const AEOLUS_NATIVE_PLUGIN_TARGETS = new Set<string>(["aeolus-guard", "bundled"]);
@@ -140,7 +141,10 @@ export interface ParsedCliArgs {
     | "schedule"
     | "kanban"
     | "pairing"
+    | "webhook"
     | "plugin"
+    | "completion"
+    | "upgrade"
     | "passthrough"
     | "version"
     | "help";
@@ -152,6 +156,7 @@ export interface ParsedCliArgs {
   effort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
   mode?: "default" | "accept-edits" | "auto" | "plan";
   remoteControl?: boolean;
+  inline?: boolean;
   resumeSessionId?: string;
   worktree?: string | true;
   extraAcpArgs: string[];
@@ -376,6 +381,7 @@ export function parseCliArgs(
   let effort: ParsedCliArgs["effort"];
   let mode: ParsedCliArgs["mode"];
   let remoteControl: boolean | undefined;
+  let inline: boolean | undefined;
   let resumeSessionId: string | undefined;
   let worktree: string | true | undefined;
   const extraAcpArgs: string[] = [];
@@ -405,6 +411,7 @@ export function parseCliArgs(
     effort,
     mode,
     remoteControl,
+    inline,
     resumeSessionId,
     worktree,
     extraAcpArgs,
@@ -524,7 +531,10 @@ export function parseCliArgs(
     first === "schedule" ||
     first === "kanban" ||
     first === "pairing" ||
-    first === "plugin"
+    first === "webhook" ||
+    first === "plugin" ||
+    first === "completion" ||
+    first === "upgrade"
   ) {
     command = first;
     startIdx = 1;
@@ -591,6 +601,8 @@ export function parseCliArgs(
       }
     } else if (a === "--remote-control") {
       remoteControl = true;
+    } else if (a === "--inline") {
+      inline = true;
     } else if (
       (name === "--resume" || name === "-r" || name === "--conversation") &&
       (inlineVal !== undefined || effectiveArgv[i + 1])
@@ -623,7 +635,10 @@ export function parseCliArgs(
       command === "schedule" ||
       command === "kanban" ||
       command === "pairing" ||
-      command === "plugin"
+      command === "webhook" ||
+      command === "plugin" ||
+      command === "completion" ||
+      command === "upgrade"
     ) {
       subArgs.push(a);
     } else if (command === "setup") {

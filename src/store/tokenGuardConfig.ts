@@ -14,6 +14,8 @@ export interface TokenGuardConfig {
   hardContextPinTokens: number;
   coldCacheIdleSeconds: number;
   coldCacheCompactMinTokens: number;
+  /** Automatically run `/compact` and immediately continue the user's turn when context crosses `hardContextPinTokens` (default: true). */
+  autoCompactOnHardPin: boolean;
   injectModelNudgeOnHardPin: boolean;
   // Phase 2+ Unified Guardrails
   securityGuardEnabled: boolean;
@@ -32,8 +34,14 @@ export interface TokenGuardConfig {
   lspCheckEnabled: boolean;
   lspCheckTimeoutMs: number;
   verifyOnStopEnabled: boolean;
+  /** Opt-in post-edit auto-formatter hook (biome/prettier/ruff/gofmt/rustfmt). */
+  autoFormatEnabled: boolean;
+  /** Opt-in OS-level sandbox wrapper (sandbox-exec / bwrap) for Aeolus subprocesses. */
+  sandboxSubprocesses: boolean;
   /** User-defined fnmatch glob patterns unconditionally blocking matching shell commands. */
   denyRules: string[];
+  /** Declarative allow globs (e.g. `Bash(git status*)`, `bun test*`) evaluated strictly AFTER hard-deny & denyRules. */
+  allowRules: string[];
 }
 
 export const TOKEN_GUARD_CONFIG_PATH = join(AEOLUS_DIR, "token-guard.json");
@@ -48,6 +56,7 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   hardContextPinTokens: 240000,
   coldCacheIdleSeconds: 270,
   coldCacheCompactMinTokens: 100000,
+  autoCompactOnHardPin: true,
   injectModelNudgeOnHardPin: false,
   securityGuardEnabled: true,
   securityGuardAction: "ask",
@@ -65,7 +74,10 @@ export const DEFAULT_TOKEN_GUARD_CONFIG: TokenGuardConfig = {
   lspCheckEnabled: false,
   lspCheckTimeoutMs: 80,
   verifyOnStopEnabled: false,
+  autoFormatEnabled: false,
+  sandboxSubprocesses: false,
   denyRules: [],
+  allowRules: [],
 };
 
 export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): TokenGuardConfig {
@@ -77,6 +89,9 @@ export function loadTokenGuardConfig(configPath = TOKEN_GUARD_CONFIG_PATH): Toke
       ...parsed,
       denyRules: Array.isArray(parsed.denyRules)
         ? parsed.denyRules.map((r) => String(r).trim()).filter(Boolean)
+        : [],
+      allowRules: Array.isArray(parsed.allowRules)
+        ? parsed.allowRules.map((r) => String(r).trim()).filter(Boolean)
         : [],
     };
   } catch {

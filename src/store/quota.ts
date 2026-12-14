@@ -321,3 +321,88 @@ export function resolveAuxiliaryModel(opts?: {
   }
   return DEFAULT_AUXILIARY_MODEL;
 }
+
+export interface QuotaSample {
+  timestamp: number;
+  geminiFiveHourPct?: number;
+  thirdPartyFiveHourPct?: number;
+}
+
+export interface QuotaBurnForecast {
+  pool: "gemini" | "third_party";
+  remainingPct: number;
+  burnPctPerHour: number | null;
+  etaMinutes: number | null;
+  summary: string;
+}
+
+const quotaHistory: QuotaSample[] = [];
+
+export function recordQuotaSample(snapshot: FirstPartyQuotaSnapshot | null | undefined): void {
+  if (!snapshot || snapshot.error) return;
+  const sample: QuotaSample = {
+    timestamp: snapshot.fetchedAt || Date.now(),
+    geminiFiveHourPct: snapshot.gemini?.fiveHour?.remainingPct,
+    thirdPartyFiveHourPct: snapshot.thirdParty?.fiveHour?.remainingPct,
+  };
+  const last = quotaHistory[quotaHistory.length - 1];
+  if (last && sample.timestamp - last.timestamp < 5_000) return;
+  quotaHistory.push(sample);
+  if (quotaHistory.length > 60) quotaHistory.splice(0, quotaHistory.length - 60);
+}
+
+export function computeQuotaBurnForecast(
+  pool: "gemini" | "third_party",
+  samples: readonly QuotaSample[] = quotaHistory,
+): QuotaBurnForecast | null {
+  const pts = samples
+    .map((s) => ({
+      t: s.timestamp,
+      pct: pool === "gemini" ? s.geminiFiveHourPct : s.thirdPartyFiveHourPct,
+    }))
+    .filter((p): p is { t: number; pct: number } => typeof p.pct === "number");
+
+  if (pts.length === 0) return null;
+  const latest = pts[pts.length - 1]!;
+  if (pts.length < 2) {
+    return {
+      pool,
+      remainingPct: latest.pct,
+      burnPctPerHour: null,
+      etaMinutes: null,
+      summary: `${latest.pct}% left (calibrating burn rate…)`,
+    };
+  }
+
+  // Find earliest point in the same monotonically decreasing window (ignore quota reset jumps)
+  let anchor = pts[0]!;
+  for (let i = pts.length - 1; i >= 1; i--) {
+    if (pts[i]!.pct > pts[i - 1]!.pct + 5) {
+      anchor = pts[i]!;
+      break;
+    }
+  }
+  const dtHours = (latest.t - anchor.t) / 3_600_000;
+  const burned = anchor.pct - latest.pct;
+  if (dtHours <= 0 || burned <= 0) {
+    return {
+      pool,
+      remainingPct: latest.pct,
+      burnPctPerHour: 0,
+      etaMinutes: null,
+      summary: `${latest.pct}% left · steady (0%/hr)`,
+    };
+  }
+  const burnPctPerHour = Number((burned / dtHours).toFixed(1));
+  const etaMinutes = Math.max(1, Math.round((latest.pct / burnPctPerHour) * 60));
+  const hrs = Math.floor(etaMinutes / 60);
+  const mins = etaMinutes % 60;
+  const etaStr = hrs > 0 ? `~${hrs}h ${mins}m` : `~${mins}m`;
+  return {
+    pool,
+    remainingPct: latest.pct,
+    burnPctPerHour,
+    etaMinutes,
+    summary: `${latest.pct}% left · ${burnPctPerHour}%/hr (ETA ${etaStr})`,
+  };
+}

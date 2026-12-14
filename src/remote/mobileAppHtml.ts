@@ -255,6 +255,9 @@ export function buildMobileAppHtml(): string {
   </div>
 
   <div class="composer">
+    <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
+    <button class="pill" id="uploadBtn" type="button" title="Attach image, audio or file">📎</button>
+    <button class="pill" id="voiceBtn" type="button" title="Record voice note (native agy audio)">🎤</button>
     <textarea id="prompt" rows="1" placeholder="Message Antigravity…"></textarea>
     <button id="sendBtn" type="button">Send</button>
   </div>
@@ -1001,6 +1004,84 @@ export function buildMobileAppHtml(): string {
       submitPrompt();
     }
   });
+
+  // Register Service Worker & optional desktop/mobile notifications
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+  function notifyBrowser(title, body) {
+    if (document.visibilityState === "visible") return;
+    if ("Notification" in window && Notification.permission === "granted") {
+      try { new Notification(title, { body: String(body || "").slice(0, 140), icon: "/icon.svg" }); } catch {}
+    }
+  }
+
+  // Multimodal upload (image / audio / file -> /api/upload -> native ACP content blocks)
+  async function uploadBlob(blob, fileName, mimeType) {
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 8192) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+    }
+    const dataBase64 = btoa(bin);
+    const caption = promptEl.value.trim();
+    if (caption) { promptEl.value = ""; promptEl.style.height = "auto"; }
+    showToast("Uploading " + fileName + "…");
+    const res = await fetch("/api/upload", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName, mimeType, dataBase64, prompt: caption, sendPrompt: true }),
+    });
+    const out = await res.json().catch(() => ({ ok: false }));
+    showToast(out.ok ? "Sent " + fileName : (out.error || "Upload failed"));
+  }
+
+  $("uploadBtn").onclick = () => $("fileInput").click();
+  $("fileInput").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    await uploadBlob(file, file.name || "upload.bin", file.type || "application/octet-stream");
+  };
+
+  let activeRecorder = null;
+  let audioChunks = [];
+  $("voiceBtn").onclick = async () => {
+    if ("Notification" in window && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+    if (activeRecorder && activeRecorder.state === "recording") {
+      activeRecorder.stop();
+      $("voiceBtn").textContent = "🎤";
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      showToast("Voice recording unsupported in this browser");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm"
+        : (MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "audio/ogg");
+      audioChunks = [];
+      activeRecorder = new MediaRecorder(stream, { mimeType });
+      activeRecorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) audioChunks.push(ev.data); };
+      activeRecorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunks, { type: mimeType });
+        const ext = mimeType.includes("mp4") ? "m4a" : (mimeType.includes("webm") ? "webm" : "ogg");
+        await uploadBlob(blob, "voice." + ext, mimeType);
+      };
+      activeRecorder.start();
+      $("voiceBtn").textContent = "⏹";
+      showToast("Recording voice note… tap ⏹ to send");
+    } catch {
+      showToast("Microphone permission denied");
+    }
+  };
 
   connect();
 })();

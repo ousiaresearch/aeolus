@@ -36,6 +36,7 @@ import { CuratorModal } from "./CuratorModal.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { DiffDrawer } from "./DiffDrawer.js";
 import { DoctorModal } from "./DoctorModal.js";
+import { EmbeddedTerminalDrawer } from "./EmbeddedTerminalDrawer.js";
 import { HistorySearchModal } from "./HistorySearchModal.js";
 import { InsightsModal } from "./InsightsModal.js";
 import { KanbanModal } from "./KanbanModal.js";
@@ -258,6 +259,17 @@ export function OverlayHost({
             onInsertPromptDraft?.(promptText);
             showToast("Inserted prompt from history", "info");
           }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "terminal":
+      return (
+        <EmbeddedTerminalDrawer
+          cwd={cwd}
+          theme={theme}
+          terminalWidth={width}
+          terminalHeight={height}
+          disableSpawn={isOffline}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
       );

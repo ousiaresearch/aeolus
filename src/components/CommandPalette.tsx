@@ -54,6 +54,7 @@ export function CommandPalette({
       { id: "overlay:sessions", category: "Quick", label: "☰ Quick Session Switcher", description: "Jump, fork, or start a new session (Ctrl+X)" },
       { id: "overlay:artifacts", category: "Quick", label: "◈ Artifact Review Studio (/artifact)", description: "Inspect plans & reports, pin inline comments & approve" },
       { id: "overlay:diff", category: "Quick", label: "± Session Diff Drawer (/diff)", description: "Review working-tree or last-turn diffs with inline comments" },
+      { id: "overlay:terminal", category: "Quick", label: "▸ Embedded PTY Terminal (/term)", description: "Interactive shell drawer inside OpenTUI (Esc / Ctrl+] close)" },
       { id: "overlay:history", category: "Quick", label: "⌕ Prompt History Search (Ctrl+R)", description: "Fuzzy-search past prompts and insert into composer" },
       { id: "overlay:setup", category: "Quick", label: "✦ Interactive Setup Wizard (/setup)", description: "Calibrate auth, aeolus-guard, theme, effort, identity & MCP" },
       { id: "overlay:remote", category: "Quick", label: "⇄ Mobile & Remote Control Hub (/remote)", description: "Manage Telegram Gateway, iPhone Web PWA, native agy remote-control & ESTOP" },

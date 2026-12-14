@@ -128,6 +128,8 @@ export function useAppKeyboard({
         dispatch({ type: "SET_OVERLAY", overlay: "artifacts" });
       } else if (actionId === "overlay:diff") {
         dispatch({ type: "SET_OVERLAY", overlay: "diff_drawer" });
+      } else if (actionId === "overlay:terminal") {
+        dispatch({ type: "SET_OVERLAY", overlay: "terminal" });
       } else if (actionId === "overlay:history") {
         dispatch({ type: "SET_OVERLAY", overlay: "history_search" });
       } else if (actionId === "overlay:setup") {

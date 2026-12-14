@@ -35,6 +35,7 @@ import {
 } from "./remoteConfig.js";
 import { TelegramGateway } from "./telegram.js";
 import { startCellularTunnel, type TunnelHandle, type TunnelMode } from "./tunnel.js";
+import { relayProactiveNotification } from "./channelRelay.js";
 import { startMobileWebServer, type MobileWebServerHandle } from "./webServer.js";
 
 const DEFAULT_REPO_ROOT = resolve(dirname(import.meta.path), "../..");
@@ -358,6 +359,12 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       token: webToken,
       hostname: bindHost,
       port: opts.remote.port ?? cfg.webPort,
+      onWebhookResult: (res) => {
+        const icon = res.ok ? "✅" : "⚠";
+        const msg = `🪝 **Webhook** \`${res.trigger.id}\` (${icon} \`${res.status}\`)\n${res.outputPreview}`;
+        if (res.trigger.notifyTelegram && tgGateway) void tgGateway.notifyOwners(msg);
+        void relayProactiveNotification(msg);
+      },
     });
 
     const tokenSuffix = `/?token=${encodeURIComponent(webToken)}`;
@@ -478,19 +485,19 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         console.log(
           `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
         );
+        const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
+        const preview = (res.job.lastOutputPreview ?? "").trim().slice(0, 600);
+        const alertText = [
+          `⏰ **Scheduled job** \`${res.job.id}\` (${icon} \`${res.job.lastStatus}\`)`,
+          `> Workspace: \`${res.job.cwd}\``,
+          preview ? `\n${preview}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
         if (tgGateway) {
-          const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
-          const preview = (res.job.lastOutputPreview ?? "").trim().slice(0, 600);
-          void tgGateway.notifyOwners(
-            [
-              `⏰ **Scheduled job** \`${res.job.id}\` (${icon} \`${res.job.lastStatus}\`)`,
-              `> Workspace: \`${res.job.cwd}\``,
-              preview ? `\n${preview}` : "",
-            ]
-              .filter(Boolean)
-              .join("\n"),
-          );
+          void tgGateway.notifyOwners(alertText);
         }
+        void relayProactiveNotification(alertText);
       },
     })
       .catch((err) => {
