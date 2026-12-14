@@ -65,7 +65,7 @@ Aeolus is deeply inspired by and gratefully credits:
 curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 ```
 
-*(While the repository is private, export `GITHUB_TOKEN` first. To pin a specific release tag, export `AEOLUS_VERSION=v0.1.0-rc1`. The installer downloads the native standalone binary, verifies SHA-256, installs to `~/.local/bin/aeolus`, and automatically installs the bundled `aeolus-guard` plugin into `agy`.)*
+*(To pin a specific release tag, export `AEOLUS_VERSION=v0.1.0-rc2`. The installer automatically resolves the latest release or pre-release, downloads the native standalone binary, verifies SHA-256, installs to `~/.local/bin/aeolus`, and automatically installs the bundled `aeolus-guard` plugin into `agy`.)*
 
 ### Build Standalone Binary Locally (or Develop From Source)
 

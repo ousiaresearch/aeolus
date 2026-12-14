@@ -61,7 +61,14 @@ fi
 
 RELEASE_JSON="$TMP_DIR/release.json"
 if ! auth_curl -H "Accept: application/vnd.github+json" "$API_URL" -o "$RELEASE_JSON" 2>/dev/null; then
-  err "Could not fetch GitHub release metadata from ${API_URL}. (If ${REPO} is private, export GITHUB_TOKEN first, or publish a v* release tag.)"
+  if [ "$VERSION" = "latest" ]; then
+    FALLBACK_URL="https://api.github.com/repos/${REPO}/releases?per_page=1"
+    if ! auth_curl -H "Accept: application/vnd.github+json" "$FALLBACK_URL" -o "$RELEASE_JSON" 2>/dev/null; then
+      err "Could not fetch GitHub release metadata from ${API_URL} or ${FALLBACK_URL}."
+    fi
+  else
+    err "Could not fetch GitHub release metadata from ${API_URL}."
+  fi
 fi
 
 TAG_NAME="$(grep -m1 '"tag_name"' "$RELEASE_JSON" | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
