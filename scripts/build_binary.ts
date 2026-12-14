@@ -11,7 +11,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const repoRoot = resolve(dirname(import.meta.path), "..");
@@ -86,6 +86,17 @@ export const EMBEDDED_EIKON_FILES: Record<string, string> = ${JSON.stringify(eik
   writeFileSync(bundleModulePath, generated, "utf8");
   mkdirSync(dirname(outfile), { recursive: true });
 
+  const OPTIONAL_OPENTUI_PLATFORM_PKGS = [
+    "@opentui/core-darwin-arm64",
+    "@opentui/core-darwin-x64",
+    "@opentui/core-linux-arm64",
+    "@opentui/core-linux-arm64-musl",
+    "@opentui/core-linux-x64",
+    "@opentui/core-linux-x64-musl",
+    "@opentui/core-win32-arm64",
+    "@opentui/core-win32-x64",
+  ];
+
   const buildCmd = [
     process.execPath,
     "build",
@@ -95,6 +106,11 @@ export const EMBEDDED_EIKON_FILES: Record<string, string> = ${JSON.stringify(eik
     "--outfile",
     outfile,
   ];
+  for (const pkg of OPTIONAL_OPENTUI_PLATFORM_PKGS) {
+    if (!existsSync(join(repoRoot, "node_modules", pkg))) {
+      buildCmd.push("--external", pkg);
+    }
+  }
   if (target) buildCmd.push("--target", target);
 
   console.log(

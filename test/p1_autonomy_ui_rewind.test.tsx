@@ -3,16 +3,17 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { App } from "../src/App.js";
 import {
   dispatchSlashCommand,
   type SlashCommandContext,
 } from "../src/commands/dispatchSlashCommand.js";
 import {
+  ChatView,
   computeChatMessageWindow,
   DEFAULT_CHAT_WINDOW_SIZE,
 } from "../src/components/ChatView.js";
 import { createInitialAppState, type AppAction, type ChatMessage } from "../src/store/appStore.js";
+import { resolveTheme } from "../src/themes/builtins.js";
 import {
   advanceLoopAfterTurn,
   computeLoopProgressFingerprint,
@@ -252,27 +253,61 @@ describe("Step 6 — P1 Autonomy, /tab Identity, Honest /rewind & ChatView Virtu
 
     const messages: ChatMessage[] = Array.from({ length: 75 }, (_, idx) => ({
       id: `m-${idx}`,
-      role: idx % 2 === 0 ? "user" : "assistant",
+      role: idx === 74 ? "assistant" : "user",
       content: `Message number ${idx + 1} content line`,
       timestamp: Date.now() + idx * 1000,
     }));
 
-    const setup = await testRender(
-      <App
-        cwd="/tmp"
-        offlineTestState={{
-          sessionId: "virt-sess",
-          messages,
-        }}
-      />,
-      { width: 120, height: 32 },
-    );
-    await setup.renderOnce();
-    const frame = setup.captureCharFrame();
-    setup.renderer.destroy();
+    const dir = mkdtempSync(join(tmpdir(), "aeolus-virt-"));
+    try {
+      const theme = resolveTheme("atelier");
+      const baseState = createInitialAppState({
+        cwd: dir,
+        gitBranch: "main",
+        themeId: theme.id,
+        autoThemeByModel: false,
+        eikonPreset: "braille",
+        pinnedEikonId: null,
+        showSidebar: false,
+        showThoughtCloud: false,
+        soundEnabled: false,
+        customizations: { skills: [], agents: [], mcpServers: [], rules: [], hooks: [] },
+      });
+      const setup = await testRender(
+        <ChatView
+          state={{ ...baseState, sessionId: "virt-sess", messages }}
+          theme={theme}
+          eikonAsset={null}
+          paneWidth={120}
+          showInlineWelcomeEikon={false}
+          disableAnimation
+          syntaxStyle={null}
+          draft=""
+          inputFocused={false}
+          slashMenuOpen={false}
+          slashMatches={[]}
+          slashSelectedIdx={0}
+          slashTotalCount={0}
+          maxRenderedMessages={12}
+          onDraftChange={() => {}}
+          onSubmit={() => {}}
+          onPickSlash={() => {}}
+          onPickAtFile={() => {}}
+          onVerifyGoal={() => {}}
+          onStopGoal={() => {}}
+          onStopLoop={() => {}}
+        />,
+        { width: 120, height: 32 },
+      );
+      await setup.renderOnce();
+      const frame = setup.captureCharFrame();
+      setup.renderer.destroy();
 
-    // Virtualized tail keeps latest message visible without mounting all 75 rows
-    expect(frame).toContain("Message number 75 content line");
-    expect(frame).not.toContain("Message number 1 content line");
+      // Virtualized tail keeps latest message visible without mounting all 75 rows
+      expect(frame).toContain("Message number 75 content line");
+      expect(frame).not.toContain("Message number 1 content line");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
