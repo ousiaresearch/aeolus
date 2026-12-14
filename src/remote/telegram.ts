@@ -4025,11 +4025,9 @@ export class TelegramGateway {
       const card = this.approvalMessages.get(event.approvalId);
       if (card) {
         this.approvalMessages.delete(event.approvalId);
-        const statusLine = event.optionId
-          ? `— ✓ ${event.reason ?? `Approved (${event.optionId})`}`
-          : `— ✖ ${event.reason ?? "Denied"}`;
-        // Preserve full audited command text in chat (Hermes `edit_keeping_prompt` invariant!)
-        const updatedText = `${card.cardText}\n\n${statusLine}`;
+        const updatedText = event.optionId
+          ? `✓ ${event.reason ?? `Approved (${event.optionId})`} — \`${card.title}\``
+          : `✖ ${event.reason ?? "Denied"} — \`${card.title}\``;
         await this.editMessageSafe(card.chatId, card.messageId, updatedText, {
           inline_keyboard: [],
         });
@@ -4057,19 +4055,25 @@ export class TelegramGateway {
     } else {
       rawPayload = JSON.stringify(approval.rawInput ?? {}, null, 2);
     }
-    const scrubbedPayload = this.scrub(rawPayload);
+    const scrubbedPayload = this.scrub(rawPayload).trim();
 
-    let cardText: string;
-    if (scrubbedPayload.length > 1800) {
-      await this.sendTextSafe(
-        chatId,
-        `**Full payload — \`${approval.title}\`**\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\``,
-        threadOpt,
-      );
-      cardText = `**Permission Required** · \`${approval.title}\`\n> Full payload shown above — tap a button or reply \`y\` / \`always\` / \`n\`.`;
-    } else {
-      cardText = `**Permission Required** · \`${approval.title}\`\n\`\`\`${fenceLang}\n${scrubbedPayload}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
+    const MAX_PREVIEW_CHARS = 320;
+    const MAX_PREVIEW_LINES = 6;
+    const rawLines = scrubbedPayload.split("\n");
+    let preview = rawLines.slice(0, MAX_PREVIEW_LINES).join("\n");
+    let truncated = rawLines.length > MAX_PREVIEW_LINES;
+    if (preview.length > MAX_PREVIEW_CHARS) {
+      preview = preview.slice(0, MAX_PREVIEW_CHARS).trimEnd();
+      truncated = true;
     }
+    if (truncated) {
+      const omitted = Math.max(1, scrubbedPayload.length - preview.length);
+      preview = `${preview}\n… (+${omitted} chars)`;
+    }
+
+    const cardText = preview
+      ? `**Permission Required** · \`${approval.title}\`\n\`\`\`${fenceLang}\n${preview}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`
+      : `**Permission Required** · \`${approval.title}\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
 
     const row: Array<{ text: string; callback_data: string }> = approval.options.map((opt, idx) => ({
       text: opt.name.slice(0, 24),

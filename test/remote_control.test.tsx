@@ -477,7 +477,7 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
     });
     expect(mock.switchedModel).toBe("claude-sonnet-5-5");
 
-    // 4. Anti-truncation approval card (>1800 chars sends full payload first + <64B callback_data)
+    // 4. Compact truncated approval card (keeps TG chat clean + <64B callback_data)
     const bigCmd = "echo " + "x".repeat(2000);
     mock.opts.onPermissionRequest?.({
       rpcId: 77,
@@ -489,10 +489,18 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
       ],
     });
     await new Promise((r) => setTimeout(r, 20));
-    const approvalSends = apiCalls.filter(
-      (c) => c.method === "sendMessage" && String(c.body?.text ?? "").includes("Full payload"),
+    const approvalCardSends = apiCalls.filter(
+      (c) => c.method === "sendMessage" && String(c.body?.text ?? "").includes("Permission Required"),
     );
-    expect(approvalSends.length).toBeGreaterThanOrEqual(1);
+    expect(approvalCardSends.length).toBeGreaterThanOrEqual(1);
+    const approvalText = String(approvalCardSends.at(-1)?.body?.text ?? "");
+    expect(approvalText).toContain("… (+");
+    expect(approvalText.length).toBeLessThan(700);
+    expect(
+      apiCalls.some(
+        (c) => c.method === "sendMessage" && String(c.body?.text ?? "").includes("Full payload"),
+      ),
+    ).toBe(false);
 
     const apId = bridge.getSnapshot().pendingApproval!.approvalId;
     await gateway.handleUpdate({
@@ -505,14 +513,15 @@ describe("RemoteAcpBridge & Telegram Bot Gateway", () => {
       },
     });
     expect(mock.lastPermissionResponse).toEqual({ rpcId: 77, optionId: "allow_once" });
-    // Card edited to remove inline keyboard after resolution
-    expect(
-      apiCalls.some(
-        (c) =>
-          c.method === "editMessageText" &&
-          String(c.body?.text ?? "").includes("Approved"),
-      ),
-    ).toBe(true);
+    // Card replaced cleanly with a concise approved note (no lingering command text)
+    const resolvedEdit = apiCalls
+      .filter((c) => c.method === "editMessageText")
+      .map((c) => String(c.body?.text ?? ""))
+      .at(-1) ?? "";
+    expect(resolvedEdit).toContain("Approved");
+    expect(resolvedEdit).toContain("Long command");
+    expect(resolvedEdit).not.toContain("Permission Required");
+    expect(resolvedEdit).not.toContain("xxxxxxxxxx");
 
     gateway.stop();
     bridge.close();
