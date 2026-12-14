@@ -297,11 +297,17 @@ export class AgyAcpClient {
     sessionId: string,
     text: string,
     images?: Array<{ mimeType: string; data: string }>,
+    audio?: Array<{ mimeType: string; data: string }>,
   ): Promise<AcpPromptResult> {
     const blocks: Array<Record<string, unknown>> = [];
     if (images && images.length > 0) {
       for (const img of images) {
         blocks.push({ type: "image", mimeType: img.mimeType, data: img.data });
+      }
+    }
+    if (audio && audio.length > 0) {
+      for (const clip of audio) {
+        blocks.push({ type: "audio", mimeType: clip.mimeType, data: clip.data });
       }
     }
     if (text) {

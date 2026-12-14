@@ -18,10 +18,12 @@ import {
   buildLoopTickPrompt,
   createGoalContract,
   createLoopState,
+  evaluateGoalGates,
   loadGoalContract,
   parseGoalArgs,
   parseLoopArgs,
   saveGoalContract,
+  type GoalContract,
   type LoopState,
 } from "../store/autonomy.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
@@ -105,6 +107,21 @@ export interface TelegramDocument {
   file_size?: number;
 }
 
+export interface TelegramVoice {
+  file_id: string;
+  duration?: number;
+  mime_type?: string;
+  file_size?: number;
+}
+
+export interface TelegramAudio {
+  file_id: string;
+  duration?: number;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   message_thread_id?: number;
@@ -116,6 +133,8 @@ export interface TelegramMessage {
   caption?: string;
   photo?: TelegramPhotoSize[];
   document?: TelegramDocument;
+  voice?: TelegramVoice;
+  audio?: TelegramAudio;
 }
 
 export interface TelegramCallbackQuery {
@@ -605,7 +624,12 @@ export class TelegramGateway {
 
   // Detached turn execution + follow-up queue (prevents polling deadlocks!)
   private activeTurnPromise: Promise<void> | null = null;
-  private promptQueue: Array<{ route: TelegramRoute; text: string }> = [];
+  private promptQueue: Array<{
+    route: TelegramRoute;
+    text: string;
+    audio?: Array<{ mimeType: string; data: string }>;
+  }> = [];
+  private activeGoalRouteKey: string | null = null;
 
   // Live streaming preview state for active turn
   private streamMessageId: number | null = null;
@@ -1336,10 +1360,43 @@ export class TelegramGateway {
    * Dispatches a prompt on a detached async worker so `pollLoop()` NEVER blocks waiting for
    * agent tool calls or permissions! Queues up to 5 follow-up prompts cleanly if busy.
    */
+  /**
+   * Proactively pushes an operational notification (e.g. `/schedule` cron result or daemon alert)
+   * to the active private route or all numeric allowlisted/paired Telegram DM operators.
+   */
+  async notifyOwners(text: string): Promise<number> {
+    const targets = new Set<number>();
+    if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
+      targets.add(this.activeRoute.chatId);
+    }
+    for (const uid of this.opts.allowedUsers) {
+      const n = Number.parseInt(String(uid).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+    for (const rec of this.pairingStore.listApproved("telegram")) {
+      const n = Number.parseInt(String(rec.userId).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+    let delivered = 0;
+    for (const chatId of targets) {
+      try {
+        const msgId = await this.sendTextSafe(chatId, text, { disableNotification: false });
+        if (msgId !== null) delivered++;
+      } catch {
+        // non-fatal proactive push error
+      }
+    }
+    return delivered;
+  }
+
   private enqueuePrompt(
     route: TelegramRoute,
     text: string,
-    meta?: { isLoopTick?: boolean; recordForRetry?: boolean },
+    meta?: {
+      isLoopTick?: boolean;
+      recordForRetry?: boolean;
+      audio?: Array<{ mimeType: string; data: string }>;
+    },
   ): void {
     if (meta?.recordForRetry !== false && !meta?.isLoopTick && !text.startsWith("/")) {
       this.lastPromptByRoute.set(route.key, text);
@@ -1353,7 +1410,7 @@ export class TelegramGateway {
         );
         return;
       }
-      this.promptQueue.push({ route, text });
+      this.promptQueue.push({ route, text, audio: meta?.audio });
       void this.sendTextSafe(
         route.chatId,
         `⏳ Queued (#${this.promptQueue.length}) — will run right after the current turn. (Send /stop to interrupt.)`,
@@ -1362,7 +1419,7 @@ export class TelegramGateway {
       return;
     }
 
-    this.activeTurnPromise = this.runTurnLoop(route, text).finally(() => {
+    this.activeTurnPromise = this.runTurnLoop(route, text, meta?.audio).finally(() => {
       this.activeTurnPromise = null;
     });
   }
@@ -1412,14 +1469,21 @@ export class TelegramGateway {
     if (assignedSid) this.setRouteSession(route.key, assignedSid);
   }
 
-  private async runTurnLoop(initialRoute: TelegramRoute, initialText: string): Promise<void> {
-    let next: { route: TelegramRoute; text: string } | undefined = {
+  private async runTurnLoop(
+    initialRoute: TelegramRoute,
+    initialText: string,
+    initialAudio?: Array<{ mimeType: string; data: string }>,
+  ): Promise<void> {
+    let next:
+      | { route: TelegramRoute; text: string; audio?: Array<{ mimeType: string; data: string }> }
+      | undefined = {
       route: initialRoute,
       text: initialText,
+      audio: initialAudio,
     };
 
     while (next && this.running) {
-      const { route, text } = next;
+      const { route, text, audio } = next;
       this.activeRoute = route;
       this.resetStreamState();
       this.startTyping(route.chatId, route.threadId);
@@ -1465,7 +1529,10 @@ export class TelegramGateway {
             }
           }
         }
-        const res = await this.opts.bridge.sendPrompt(text);
+        const res = await this.opts.bridge.sendPrompt(
+          text,
+          audio && audio.length > 0 ? { audio } : undefined,
+        );
         await this.bridgeEventQueue;
         this.stopTyping();
         if (!res.ok && res.error) {
@@ -1477,24 +1544,76 @@ export class TelegramGateway {
             threadId: route.threadId,
             disableHtml: true,
           });
-        } else if (this.activeLoop && this.activeLoop.route.key === route.key) {
-          const advanced = advanceLoopAfterTurn(this.activeLoop.state, res.assistantText);
-          this.activeLoop.state = advanced.nextState;
+        } else {
+          // Autonomous standing `/goal` gate evaluation & iteration loop (when explicit gates are configured)
+          const activeGoal = loadGoalContract(this.opts.goalsPath);
+          const hasAutomatedGate = Boolean(
+            activeGoal &&
+              (activeGoal.verifyCmd ||
+                activeGoal.frozenFiles.length > 0 ||
+                activeGoal.waitPid !== undefined),
+          );
           if (
-            advanced.nextState.status === "completed" ||
-            advanced.nextState.status === "stopped" ||
-            advanced.nextState.status === "paused_estop" ||
-            advanced.delayMs === null
+            activeGoal &&
+            hasAutomatedGate &&
+            activeGoal.status === "active" &&
+            (this.activeGoalRouteKey === null || this.activeGoalRouteKey === route.key) &&
+            text.includes("[STANDING GOAL CONTRACT:")
           ) {
-            const reason = advanced.reason || `Loop finished (${advanced.nextState.status})`;
-            this.cancelActiveLoop();
-            await this.sendTextSafe(
-              route.chatId,
-              `🔁 **Loop ended** (${advanced.nextState.tick}/${advanced.nextState.maxTicks}): ${reason}`,
-              { threadId: route.threadId },
-            );
-          } else {
-            this.scheduleNextLoopTick(advanced.delayMs);
+            const { goal: evaluated, gate } = await evaluateGoalGates(activeGoal);
+            saveGoalContract(evaluated, this.opts.goalsPath);
+            if (gate.ok) {
+              this.activeGoalRouteKey = null;
+              await this.sendTextSafe(
+                route.chatId,
+                `🎯 **Goal achieved** (\`${evaluated.iterations}/${evaluated.maxIterations}\`): ${evaluated.objective}\n> ${gate.summary}`,
+                { threadId: route.threadId },
+              );
+            } else if (
+              evaluated.status === "active" &&
+              evaluated.iterations < evaluated.maxIterations &&
+              !gate.estopActive &&
+              !gate.waitPidAlive
+            ) {
+              const nextGoal: GoalContract = {
+                ...evaluated,
+                iterations: evaluated.iterations + 1,
+                updatedAt: new Date().toISOString(),
+              };
+              saveGoalContract(nextGoal, this.opts.goalsPath);
+              this.promptQueue.unshift({
+                route,
+                text: buildGoalPrompt(evaluated, gate.summary),
+              });
+            } else {
+              this.activeGoalRouteKey = null;
+              await this.sendTextSafe(
+                route.chatId,
+                `🎯 **Goal ${evaluated.status}** (\`${evaluated.iterations}/${evaluated.maxIterations}\`): ${gate.summary}`,
+                { threadId: route.threadId },
+              );
+            }
+          }
+
+          if (this.activeLoop && this.activeLoop.route.key === route.key) {
+            const advanced = advanceLoopAfterTurn(this.activeLoop.state, res.assistantText);
+            this.activeLoop.state = advanced.nextState;
+            if (
+              advanced.nextState.status === "completed" ||
+              advanced.nextState.status === "stopped" ||
+              advanced.nextState.status === "paused_estop" ||
+              advanced.delayMs === null
+            ) {
+              const reason = advanced.reason || `Loop finished (${advanced.nextState.status})`;
+              this.cancelActiveLoop();
+              await this.sendTextSafe(
+                route.chatId,
+                `🔁 **Loop ended** (${advanced.nextState.tick}/${advanced.nextState.maxTicks}): ${reason}`,
+                { threadId: route.threadId },
+              );
+            } else {
+              this.scheduleNextLoopTick(advanced.delayMs);
+            }
           }
         }
       } catch (err) {
@@ -1633,8 +1752,9 @@ export class TelegramGateway {
     const senderUserId = msg.from ? String(msg.from.id) : undefined;
     const captionOrText = (access.strippedText ?? msg.text ?? msg.caption ?? "").trim();
     let attachmentLine: string | null = null;
+    let inboundAudio: Array<{ mimeType: string; data: string }> | undefined;
 
-    // Handle iPhone photos & documents by saving locally and annotating the prompt
+    // Handle iPhone photos, documents & native zero-dependency voice/audio notes
     if (msg.photo && msg.photo.length > 0) {
       const largest = msg.photo[msg.photo.length - 1]!;
       const saved = await this.downloadInboundMedia(largest.file_id, "photo.jpg", largest.file_size);
@@ -1649,6 +1769,31 @@ export class TelegramGateway {
       );
       if (saved) {
         attachmentLine = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]`;
+      }
+    } else if (msg.voice || msg.audio) {
+      const media = msg.voice ?? msg.audio!;
+      const mimeType = media.mime_type || (msg.voice ? "audio/ogg" : "audio/mpeg");
+      const ext = mimeType.includes("ogg")
+        ? "ogg"
+        : mimeType.includes("mp4") || mimeType.includes("m4a")
+          ? "m4a"
+          : mimeType.includes("wav")
+            ? "wav"
+            : "mp3";
+      const fileName = msg.audio?.file_name || `voice.${ext}`;
+      const saved = await this.downloadInboundMedia(media.file_id, fileName, media.file_size);
+      if (saved) {
+        const durLabel = typeof media.duration === "number" ? ` (${media.duration}s)` : "";
+        attachmentLine = `[Voice note${durLabel} saved at ${saved}]`;
+        try {
+          const rawBytes = readFileSync(saved);
+          // Inline native ACP audio block when <= 10 MB (verified supported by agy acp promptCapabilities.audio)
+          if (rawBytes.byteLength > 0 && rawBytes.byteLength <= 10 * 1024 * 1024) {
+            inboundAudio = [{ mimeType, data: rawBytes.toString("base64") }];
+          }
+        } catch {
+          // fallback to saved file path annotation
+        }
       }
     }
 
@@ -1675,7 +1820,11 @@ export class TelegramGateway {
 
     let text = captionOrText;
     if (attachmentLine) {
-      const fallback = msg.photo ? "Inspect this image." : "Inspect this file.";
+      const fallback = msg.photo
+        ? "Inspect this image."
+        : msg.voice || msg.audio
+          ? "Listen to this voice note from the operator and respond or act on it directly."
+          : "Inspect this file.";
       text = `${attachmentLine}\n${text || fallback}`;
     }
 
@@ -1769,7 +1918,7 @@ export class TelegramGateway {
     }
 
     // Detached prompt dispatch — returns IMMEDIATELY so polling stays live for permissions!
-    this.enqueuePrompt(route, text);
+    this.enqueuePrompt(route, text, inboundAudio ? { audio: inboundAudio } : undefined);
   }
 
   private buildModelPoolMenu(
@@ -2709,6 +2858,7 @@ export class TelegramGateway {
     if (cmd === "/stop" || cmd === "/cancel") {
       const dropped = this.promptQueue.length;
       const stoppedLoop = this.cancelActiveLoop();
+      this.activeGoalRouteKey = null;
       this.promptQueue = [];
       this.opts.bridge.cancelTurn();
       this.stopTyping();
@@ -2829,6 +2979,7 @@ export class TelegramGateway {
         return;
       }
       if (parsed.subcommand === "stop" || parsed.subcommand === "clear") {
+        this.activeGoalRouteKey = null;
         saveGoalContract(null, this.opts.goalsPath);
         await this.sendTextSafe(chatId, "🎯 Cleared active `/goal` contract.", threadOpt);
         return;
@@ -2836,6 +2987,7 @@ export class TelegramGateway {
       const snap = this.opts.bridge.getSnapshot();
       const contract = createGoalContract(snap.cwd, parsed);
       saveGoalContract(contract, this.opts.goalsPath);
+      this.activeGoalRouteKey = route.key;
       await this.sendTextSafe(
         chatId,
         `🎯 **Goal started** (max \`${contract.maxIterations}\` iters${contract.verifyCmd ? ` · verify \`${contract.verifyCmd}\`` : ""}):\n${contract.objective}`,

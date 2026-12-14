@@ -478,6 +478,19 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         console.log(
           `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
         );
+        if (tgGateway) {
+          const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
+          const preview = (res.job.lastOutputPreview ?? "").trim().slice(0, 600);
+          void tgGateway.notifyOwners(
+            [
+              `⏰ **Scheduled job** \`${res.job.id}\` (${icon} \`${res.job.lastStatus}\`)`,
+              `> Workspace: \`${res.job.cwd}\``,
+              preview ? `\n${preview}` : "",
+            ]
+              .filter(Boolean)
+              .join("\n"),
+          );
+        }
       },
     })
       .catch((err) => {

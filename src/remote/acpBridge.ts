@@ -136,7 +136,12 @@ export interface AcpClientLike {
   setMode(sessionId: string, modeId: string): Promise<void>;
   setModel(sessionId: string, modelId: string): Promise<void>;
   setEffort?(sessionId: string, effort: string): Promise<string>;
-  prompt(sessionId: string, text: string): Promise<AcpPromptResult>;
+  prompt(
+    sessionId: string,
+    text: string,
+    images?: Array<{ mimeType: string; data: string }>,
+    audio?: Array<{ mimeType: string; data: string }>,
+  ): Promise<AcpPromptResult>;
   cancel(sessionId: string): void;
   respondPermission(rpcId: number | string, optionId: string | null): void;
   close(): void;
@@ -1042,9 +1047,16 @@ export class RemoteAcpBridge {
     this.alwaysAllowedKeys.clear();
   }
 
-  async sendPrompt(rawText: string): Promise<{ ok: boolean; assistantText: string; error?: string }> {
+  async sendPrompt(
+    rawText: string,
+    media?: {
+      images?: Array<{ mimeType: string; data: string }>;
+      audio?: Array<{ mimeType: string; data: string }>;
+    },
+  ): Promise<{ ok: boolean; assistantText: string; error?: string }> {
     const text = rawText.trim();
-    if (!text) return { ok: false, assistantText: "", error: "Empty prompt" };
+    const hasMedia = Boolean(media?.images?.length || media?.audio?.length);
+    if (!text && !hasMedia) return { ok: false, assistantText: "", error: "Empty prompt" };
     if (isEstopActive(this.opts.estopPath)) {
       return {
         ok: false,
@@ -1082,7 +1094,12 @@ export class RemoteAcpBridge {
         promptToSend = `${this.pendingCrossSurfaceHint}\n\n${text}`;
         this.pendingCrossSurfaceHint = null;
       }
-      const res = await this.client.prompt(this.state.sessionId, promptToSend);
+      const res = await this.client.prompt(
+        this.state.sessionId,
+        promptToSend,
+        media?.images,
+        media?.audio,
+      );
       this.cacheClock = recordTurnInCacheClock(
         this.cacheClock,
         res.usage,

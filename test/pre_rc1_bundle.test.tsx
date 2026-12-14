@@ -555,4 +555,119 @@ describe("Pre-RC1 Bundle — Artifact Store, OpenTUI Review Studio, Diff/Approva
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("Telegram native zero-dep voice notes, autonomous remote /goal gate loop & proactive notifyOwners work end-to-end", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "aeolus-p0-remote-"));
+    try {
+      const markerPath = join(tmp, "goal-done.flag");
+      const goalsPath = join(tmp, "goals.json");
+      const inboundDir = join(tmp, "inbound");
+      const receivedCalls: Array<{
+        text: string;
+        audio?: Array<{ mimeType: string; data: string }>;
+      }> = [];
+      let turnCount = 0;
+
+      const fakeBridge = {
+        getSnapshot: () => ({
+          connected: true,
+          sessionId: "sess-p0-1",
+          sessionTitle: "P0 Remote Test",
+          cwd: tmp,
+          currentModelId: "gemini-4-neon-high",
+          models: [],
+          currentModeId: "default",
+          modes: [],
+          currentEffort: "high",
+          activity: "idle",
+          statusNote: "Ready",
+          paused: false,
+          yolo: false,
+          pendingApproval: null,
+          messages: [],
+          contextUsage: { used: 1000, size: 1000000 },
+          cacheWarmth: { label: "hot", hitRatePct: 90, idleSec: 5 },
+          quota: null,
+        }),
+        subscribe: () => () => {},
+        sendPrompt: async (
+          text: string,
+          media?: { audio?: Array<{ mimeType: string; data: string }> },
+        ) => {
+          turnCount++;
+          receivedCalls.push({ text, audio: media?.audio });
+          if (text.includes("[STANDING GOAL CONTRACT:") && turnCount >= 3) {
+            // Second goal iteration satisfies the verify gate
+            writeFileSync(markerPath, "ok", "utf8");
+          }
+          return { ok: true, assistantText: `done #${turnCount}` };
+        },
+      } as unknown as RemoteAcpBridge;
+
+      const fakeOggBytes = Uint8Array.from([0x4f, 0x67, 0x67, 0x53, 0x00, 0x02]);
+      const tgCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+      const tg = new TelegramGateway({
+        token: "000:VOICE_TEST",
+        allowedUsers: ["99"],
+        inboundDir,
+        goalsPath,
+        bridge: fakeBridge,
+        downloadFile: async () => fakeOggBytes,
+        apiCall: async (method: string, params: Record<string, unknown> = {}) => {
+          tgCalls.push({ method, params });
+          if (method === "getFile") return { ok: true, result: { file_path: "voice/note.ogg" } };
+          if (method === "sendMessage") return { ok: true, result: { message_id: 500 + tgCalls.length } };
+          return { ok: true, result: true };
+        },
+      } as any);
+
+      (tg as any).running = true;
+
+      // 1. Inbound Telegram voice note -> native ACP audio block (zero Whisper/ffmpeg)
+      await tg.handleUpdate({
+        update_id: 101,
+        message: {
+          message_id: 1,
+          chat: { id: 99, type: "private" },
+          from: { id: 99, is_bot: false, first_name: "Op" },
+          voice: { file_id: "voice-1", duration: 4, mime_type: "audio/ogg", file_size: 6 },
+        },
+      } as any);
+      await (tg as any).activeTurnPromise;
+      expect(receivedCalls.length).toBe(1);
+      expect(receivedCalls[0]?.audio?.[0]?.mimeType).toBe("audio/ogg");
+      expect(receivedCalls[0]?.audio?.[0]?.data).toBe(Buffer.from(fakeOggBytes).toString("base64"));
+
+      // 2. Autonomous remote /goal gate loop (iter 1 fails verify -> auto-iterates -> iter 2 passes)
+      await tg.handleUpdate({
+        update_id: 102,
+        message: {
+          message_id: 2,
+          chat: { id: 99, type: "private" },
+          from: { id: 99, is_bot: false, first_name: "Op" },
+          text: `/goal create marker --verify "test -f ${markerPath}" --max 3`,
+        },
+      } as any);
+      await (tg as any).activeTurnPromise;
+      expect(receivedCalls.length).toBe(3); // 1 voice + 2 goal iterations
+      expect(
+        tgCalls.some(
+          (c) => c.method === "sendMessage" && String(c.params.text ?? "").includes("Goal achieved"),
+        ),
+      ).toBe(true);
+
+      // 3. Proactive /schedule push via notifyOwners
+      const pushed = await tg.notifyOwners("⏰ **Scheduled job** `daily-check` (✅ `ok`)");
+      expect(pushed).toBe(1);
+      expect(
+        tgCalls.some(
+          (c) => c.method === "sendMessage" && String(c.params.text ?? "").includes("daily-check"),
+        ),
+      ).toBe(true);
+
+      (tg as any).running = false;
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
