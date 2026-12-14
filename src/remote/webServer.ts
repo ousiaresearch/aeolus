@@ -277,6 +277,34 @@ async function dispatchRemoteAction(
       const next = bridge.setPaused(Boolean(payload.paused), "Toggled from Mobile Web PWA");
       return { ok: true, message: next ? "ESTOP PAUSED" : "Resumed" };
     }
+    case "artifact_comment": {
+      if (typeof bridge.addArtifactComment !== "function") {
+        return { ok: false, message: "Artifacts not supported by bridge" };
+      }
+      return bridge.addArtifactComment(String(payload.name ?? ""), {
+        startLine: typeof payload.startLine === "number" ? payload.startLine : Number(payload.startLine ?? 0) || 0,
+        endLine: typeof payload.endLine === "number" ? payload.endLine : Number(payload.endLine ?? 0) || 0,
+        text: String(payload.text ?? ""),
+      });
+    }
+    case "artifact_approve": {
+      if (typeof bridge.approveArtifact !== "function") {
+        return { ok: false, message: "Artifacts not supported by bridge" };
+      }
+      return bridge.approveArtifact(
+        String(payload.name ?? ""),
+        typeof payload.note === "string" ? payload.note : undefined,
+      );
+    }
+    case "artifact_submit_comments": {
+      if (typeof bridge.submitArtifactComments !== "function") {
+        return { ok: false, message: "Artifacts not supported by bridge" };
+      }
+      return bridge.submitArtifactComments(
+        String(payload.name ?? ""),
+        typeof payload.note === "string" ? payload.note : undefined,
+      );
+    }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
   }
@@ -504,6 +532,42 @@ export function createMobileWebFetchHandler(opts: {
       return wrap(
         Response.json(
           { ok: true, snapshot: opts.bridge.getSnapshot() },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/artifacts" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const artifacts =
+        typeof opts.bridge.listArtifacts === "function" ? opts.bridge.listArtifacts() : [];
+      return wrap(
+        Response.json(
+          { ok: true, artifacts },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/artifact" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const name = url.searchParams.get("name")?.trim() ?? "";
+      const artifact =
+        name && typeof opts.bridge.readArtifact === "function"
+          ? opts.bridge.readArtifact(name)
+          : null;
+      if (!artifact) {
+        return wrap(Response.json({ ok: false, error: "Artifact not found" }, { status: 404 }));
+      }
+      return wrap(
+        Response.json(
+          { ok: true, artifact },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );

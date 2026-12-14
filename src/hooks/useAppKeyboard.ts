@@ -56,6 +56,7 @@ export interface UseAppKeyboardOptions {
   handleSmartPivot: (hint?: string) => Promise<void>;
   selectThemeManual: (themeId: string) => void;
   selectModel: (modelId: string) => Promise<void>;
+  onCycleMode?: () => Promise<void> | void;
   toggleEikonPreset: () => void;
   toggleAutoMorph: () => void;
   startNewSession: () => Promise<void>;
@@ -106,6 +107,7 @@ export function useAppKeyboard({
   handleSmartPivot,
   selectThemeManual,
   selectModel,
+  onCycleMode,
   toggleEikonPreset,
   toggleAutoMorph,
   startNewSession,
@@ -122,6 +124,12 @@ export function useAppKeyboard({
       } else if (actionId === "overlay:sessions") {
         void refreshSessions();
         dispatch({ type: "SET_OVERLAY", overlay: "session_switcher" });
+      } else if (actionId === "overlay:artifacts") {
+        dispatch({ type: "SET_OVERLAY", overlay: "artifacts" });
+      } else if (actionId === "overlay:diff") {
+        dispatch({ type: "SET_OVERLAY", overlay: "diff_drawer" });
+      } else if (actionId === "overlay:history") {
+        dispatch({ type: "SET_OVERLAY", overlay: "history_search" });
       } else if (actionId === "overlay:setup") {
         setSetupLaunchOpts({ mode: "reconfigure" });
         dispatch({ type: "SET_OVERLAY", overlay: "setup" });
@@ -323,6 +331,14 @@ export function useAppKeyboard({
     if (key.ctrl && key.name === "b") {
       dispatch({ type: "TOGGLE_SIDEBAR" });
       saveTuiConfig({ showSidebar: !state.showSidebar });
+      return;
+    }
+    if (state.activeTab === "chat" && key.ctrl && key.name === "r") {
+      dispatch({ type: "SET_OVERLAY", overlay: "history_search" });
+      return;
+    }
+    if (state.activeTab === "chat" && key.shift && key.name === "tab") {
+      void onCycleMode?.();
       return;
     }
     if (state.activeTab === "chat" && key.ctrl && key.name === "s") {

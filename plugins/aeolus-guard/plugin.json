@@ -1,7 +1,7 @@
 {
   "name": "aeolus-guard",
   "version": "0.2.0",
-  "description": "Unified first-party token, context & security guardrail plugin for Aeolus on Antigravity CLI: caps large reads, enforces 25 static security rules & credential-path blocks, detects tool loops/cycles, stubs duplicate outputs, scans TAG smuggling/prompt injection, surfaces subdir AGENTS.md hints, and supports verify-on-stop.",
+  "description": "Unified first-party token, context & security guardrail plugin for Aeolus on Antigravity CLI: caps large reads, archives & clips oversized tool outputs, enforces 25 static security rules, user denyRules, supervised-daemon self-kill guards & credential-path blocks, detects tool loops/cycles, stubs duplicate outputs, scans TAG smuggling/prompt injection, surfaces subdir AGENTS.md hints, and supports verify-on-stop.",
   "logo": "assets/logo.svg",
   "author": {
     "name": "Ousia Research"

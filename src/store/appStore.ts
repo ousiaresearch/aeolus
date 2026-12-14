@@ -68,6 +68,8 @@ export type ActiveOverlay =
   | "remote"
   | "doctor"
   | "diff_drawer"
+  | "artifacts"
+  | "history_search"
   | "pending_writes"
   | "search"
   | "insights"

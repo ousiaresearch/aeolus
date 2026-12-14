@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -15,14 +16,16 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageEnhance, ImageFilter
 
-RISO_REPO = Path("/Users/johannross/Projects/Risomorphism-1911")
+ROOT = Path(__file__).resolve().parent.parent
+RISO_REPO = Path(
+    os.environ.get("RISOMORPHISM_REPO", str(ROOT.parent / "Risomorphism-1911"))
+)
 if str(RISO_REPO) not in sys.path:
     sys.path.insert(0, str(RISO_REPO))
 
 from ascii_pipeline import diagnostics, eikon, image_modes
 from ascii_pipeline.presets import PRESETS
 
-ROOT = Path(__file__).resolve().parent.parent
 SPRITES_DIR = ROOT / "assets" / "sprites"
 OUT_DIR = ROOT / "assets" / "eikons"
 

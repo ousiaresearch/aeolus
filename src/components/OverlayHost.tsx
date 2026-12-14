@@ -30,11 +30,13 @@ import type { AgyTheme } from "../themes/types.js";
 import type { ToastLevel } from "../ui/ToastHost.js";
 import { fmtTokens } from "../utils/format.js";
 import { AgentsDockModal } from "./AgentsDockModal.js";
+import { ArtifactReviewModal } from "./ArtifactReviewModal.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { CuratorModal } from "./CuratorModal.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { DiffDrawer } from "./DiffDrawer.js";
 import { DoctorModal } from "./DoctorModal.js";
+import { HistorySearchModal } from "./HistorySearchModal.js";
 import { InsightsModal } from "./InsightsModal.js";
 import { KanbanModal } from "./KanbanModal.js";
 import { ModelPickerModal } from "./ModelPickerModal.js";
@@ -56,6 +58,7 @@ export interface OverlayHostProps {
   renderer: CliRenderer;
   guardianVerdict: GuardianVerdict | null;
   searchInitialQuery: string;
+  artifactInitialQuery?: string;
   insightsReport: SessionInsightsReport | null;
   curatorInventory: CuratorInventory | null;
   kanbanTasks: KanbanTask[];
@@ -85,6 +88,7 @@ export interface OverlayHostProps {
   onRefreshSchedules: () => ScheduledAutomation[];
   onStopAllFanOut: () => Promise<void>;
   onSubmitPrompt: (raw: string) => Promise<void>;
+  onInsertPromptDraft?: (text: string) => void;
 }
 
 export function OverlayHost({
@@ -99,6 +103,7 @@ export function OverlayHost({
   renderer,
   guardianVerdict,
   searchInitialQuery,
+  artifactInitialQuery = "",
   insightsReport,
   curatorInventory,
   kanbanTasks,
@@ -124,6 +129,7 @@ export function OverlayHost({
   onRefreshSchedules,
   onStopAllFanOut,
   onSubmitPrompt,
+  onInsertPromptDraft,
 }: OverlayHostProps) {
   if (state.pendingPermission) {
     return (
@@ -210,6 +216,48 @@ export function OverlayHost({
           syntaxStyle={syntaxStyle}
           terminalWidth={width}
           terminalHeight={height}
+          onSubmitComments={(promptText) => {
+            dispatch({ type: "SET_TAB", tab: "chat" });
+            showToast("Submitted diff review comments to AGY", "success");
+            void onSubmitPrompt(promptText);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "artifacts":
+      return (
+        <ArtifactReviewModal
+          sessionId={state.sessionId}
+          theme={theme}
+          syntaxStyle={syntaxStyle}
+          terminalWidth={width}
+          terminalHeight={height}
+          initialQuery={artifactInitialQuery}
+          onApprove={(art, promptText) => {
+            dispatch({ type: "SET_TAB", tab: "chat" });
+            showToast(`Approved ${art.name} — proceeding`, "success");
+            void onSubmitPrompt(promptText);
+          }}
+          onSubmitComments={(art, promptText) => {
+            dispatch({ type: "SET_TAB", tab: "chat" });
+            showToast(`Sent ${art.comments.length} comment(s) on ${art.name}`, "info");
+            void onSubmitPrompt(promptText);
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "history_search":
+      return (
+        <HistorySearchModal
+          history={state.inputHistory}
+          theme={theme}
+          terminalWidth={width}
+          terminalHeight={height}
+          onSelect={(promptText) => {
+            dispatch({ type: "SET_TAB", tab: "chat" });
+            onInsertPromptDraft?.(promptText);
+            showToast("Inserted prompt from history", "info");
+          }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
       );
@@ -217,6 +265,7 @@ export function OverlayHost({
       return (
         <PendingWritesModal
           theme={theme}
+          syntaxStyle={syntaxStyle}
           terminalWidth={width}
           onResolved={(action, rec) => {
             showToast(

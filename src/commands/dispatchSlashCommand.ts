@@ -111,6 +111,7 @@ export interface SlashCommandContext {
   loopStateRef: MutableRefObject<LoopState | null>;
   messagesRef: MutableRefObject<ChatMessage[]>;
   setSearchInitialQuery: (q: string) => void;
+  setArtifactInitialQuery?: (q: string) => void;
   setStashCount: (n: number) => void;
   setSetupLaunchOpts: (opts: { mode?: SetupMode; section?: SetupSectionId; reset?: boolean }) => void;
   showToast: (message: string, level?: ToastLevel) => void;
@@ -1223,6 +1224,11 @@ export async function dispatchSlashCommand(
   }
   if (lower === "/diff") {
     dispatch({ type: "SET_OVERLAY", overlay: "diff_drawer" });
+    return { handled: true };
+  }
+  if (lower === "/artifact" || lower === "/artifacts") {
+    ctx.setArtifactInitialQuery?.(arg);
+    dispatch({ type: "SET_OVERLAY", overlay: "artifacts" });
     return { handled: true };
   }
   if (lower === "/prompt") {

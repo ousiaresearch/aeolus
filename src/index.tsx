@@ -77,7 +77,7 @@ Options:
 
 Setup Subcommand:
   aeolus setup [${sections}]
-  --express             Fast ~10s setup (auth, token-guard, elemental theme)
+  --express             Fast ~10s setup (auth, aeolus-guard, elemental theme)
   --full                Full 6-section guided onboarding
   --quick               Configure missing/uncalibrated fields only
   --minimal             Write clean defaults (blank slate)
@@ -97,6 +97,8 @@ Mobile & Remote Control (Cellular 5G/LTE + Background Daemon):
   -d, --detach                Detach and run in the background immediately
   --port, -p <port>           Local port for Mobile Web PWA (default: 8787)
   --host <ip>                 Bind address (default: 127.0.0.1 when tunneled, 0.0.0.0 with --no-tunnel)
+  --no-tunnel                 Disable cellular HTTPS tunnel (bind locally / LAN only)
+  --no-qr                     Suppress terminal QR code output
   --set-token <token>         Save @BotFather Telegram bot token locally (0600)
   --allow-user <ids>          Add numeric Telegram user ID(s) to allowlist (comma-separated)
 `);

@@ -4,6 +4,15 @@ import { dirname, join } from "node:path";
 import { AEOLUS_BUNDLE_HASH, AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import {
+  addArtifactComment,
+  formatArtifactApprovalPrompt,
+  formatArtifactCommentsPrompt,
+  formatArtifactLineRef,
+  listSessionArtifacts,
+  markArtifactReviewStatus,
+  readSessionArtifact,
+} from "../store/artifacts.js";
+import {
   advanceLoopAfterTurn,
   buildGoalPrompt,
   buildLoopTickPrompt,
@@ -228,6 +237,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "goal", description: "Standing goal contract (set/status/clear)" },
   { command: "loop", description: "Self-paced recurring prompt loop (start/status/stop)" },
   { command: "plan", description: "Enter plan mode and draft an implementation plan" },
+  { command: "artifact", description: "Review, comment on & approve session artifacts" },
   { command: "diff", description: "Show workspace git diff summary" },
   { command: "verify", description: "Run zero-token repo verification suite" },
   { command: "review", description: "Run structured code review of current changes" },
@@ -557,7 +567,14 @@ export class TelegramGateway {
   private activeOwnerUserId: string | undefined;
   private pendingFreeTextReply = new Map<
     string,
-    { userId: string; kind: "other_choice" | "deny_steer"; label: string; createdAt: number }
+    {
+      userId: string;
+      kind: "other_choice" | "deny_steer" | "artifact_comment";
+      label: string;
+      artifactName?: string;
+      sessionId?: string;
+      createdAt: number;
+    }
   >();
   private multiChoices = new Map<string, ActiveMultiChoiceState>();
   // Joint Bot API rate-budget tracker (20 calls / 5s, 40 calls / 30s across sendMessageDraft + sendChatAction)
@@ -1680,6 +1697,29 @@ export class TelegramGateway {
       const awaiting = this.pendingFreeTextReply.get(freeKey);
       if (awaiting && Date.now() - awaiting.createdAt < 10 * 60_000) {
         this.pendingFreeTextReply.delete(freeKey);
+        if (awaiting.kind === "artifact_comment" && awaiting.artifactName) {
+          const sid = awaiting.sessionId ?? this.opts.bridge.getSnapshot().sessionId;
+          if (sid) {
+            const lineMatch = text.match(/^L(\d+)(?:-L?(\d+))?\s*[:\-]\s*(.+)$/is);
+            const startLine = lineMatch ? Number.parseInt(lineMatch[1]!, 10) : 0;
+            const endLine = lineMatch
+              ? Number.parseInt(lineMatch[2] ?? lineMatch[1]!, 10)
+              : 0;
+            const cleanComment = lineMatch ? lineMatch[3]!.trim() : text;
+            addArtifactComment(sid, awaiting.artifactName, {
+              startLine,
+              endLine,
+              text: cleanComment,
+            });
+            const doc = readSessionArtifact(sid, awaiting.artifactName);
+            if (doc) {
+              markArtifactReviewStatus(sid, doc.name, "changes_requested");
+              const prompt = formatArtifactCommentsPrompt(doc, doc.comments);
+              this.enqueuePrompt(route, prompt);
+              return;
+            }
+          }
+        }
         const forwarded =
           awaiting.kind === "deny_steer"
             ? `Previous tool call "${awaiting.label}" was denied by the operator. Follow this instruction instead:\n${text}`
@@ -2099,7 +2139,7 @@ export class TelegramGateway {
           "",
           "**Autonomy, Code & Knowledge**",
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
-          "- `/plan [task]` · `/diff` · `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
+          "- `/plan [task]` · `/artifact [name]` · `/diff` · `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
           "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
           "",
@@ -2366,6 +2406,119 @@ export class TelegramGateway {
         ...threadOpt,
         reply_markup: { inline_keyboard: keyboard },
       });
+      return;
+    }
+
+    if (cmd === "/artifact" || cmd === "/artifacts") {
+      const snap = this.opts.bridge.getSnapshot();
+      const sid = this.routeSessions.get(route.key) ?? snap.sessionId;
+      const list = listSessionArtifacts(sid);
+      if (list.length === 0) {
+        await this.sendTextSafe(
+          chatId,
+          sid
+            ? `No markdown artifacts found yet for session \`${sid.slice(0, 10)}\`.`
+            : "No active session yet — start a conversation first.",
+          threadOpt,
+        );
+        return;
+      }
+      if (!arg && list.length > 1) {
+        const groupId = `art-list-${Date.now()}-${randomBytes(2).toString("hex")}`;
+        const rows = list.slice(0, 8).map((art) => [
+          {
+            text: `${art.status === "approved" ? "✔ " : art.commentCount > 0 ? `💬${art.commentCount} ` : "📄 "}${art.name} (${art.lineCount}L)`,
+            callback_data: this.callbackStore.register({
+              action: "artifact_open",
+              payload: { name: art.name, sessionId: sid },
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId,
+            }),
+          },
+        ]);
+        const summaryLines = list
+          .slice(0, 8)
+          .map(
+            (a) =>
+              `- \`${a.name}\` — ${a.title} (**${a.status}**, ${a.lineCount}L${a.commentCount > 0 ? `, 💬${a.commentCount}` : ""})`,
+          );
+        await this.sendTextSafe(
+          chatId,
+          `**Session Artifacts (${list.length})**\n${summaryLines.join("\n")}\n\nTap an artifact to inspect, comment, or approve:`,
+          {
+            ...threadOpt,
+            reply_markup: { inline_keyboard: rows },
+          },
+        );
+        return;
+      }
+      const targetName = arg || list[0]!.name;
+      const doc = readSessionArtifact(sid, targetName);
+      if (!doc) {
+        await this.sendTextSafe(chatId, `Artifact \`${targetName}\` not found in this session.`, threadOpt);
+        return;
+      }
+      const preview = doc.content.slice(0, 2200) + (doc.content.length > 2200 ? "\n…(truncated — open PWA for full view)" : "");
+      const commentLines =
+        doc.comments.length > 0
+          ? "\n\n**Pinned Comments:**\n" +
+            doc.comments
+              .map((c) => `- \`${formatArtifactLineRef(c.startLine, c.endLine)}\`: ${c.text}`)
+              .join("\n")
+          : "";
+      const groupId = `art-${Date.now()}-${randomBytes(2).toString("hex")}`;
+      const actionRow: Array<{ text: string; callback_data?: string; url?: string }> = [
+        {
+          text: "✓ Approve",
+          callback_data: this.callbackStore.register({
+            action: "artifact_approve",
+            payload: { name: doc.name, sessionId: sid },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        },
+        {
+          text: "💬 Comment",
+          callback_data: this.callbackStore.register({
+            action: "artifact_comment",
+            payload: { name: doc.name, sessionId: sid },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        },
+      ];
+      if (doc.comments.length > 0) {
+        actionRow.push({
+          text: `📨 Send (${doc.comments.length})`,
+          callback_data: this.callbackStore.register({
+            action: "artifact_send_comments",
+            payload: { name: doc.name, sessionId: sid },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        });
+      }
+      const keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [actionRow];
+      const webUrl = this.opts.getPublicWebUrl?.();
+      if (webUrl) {
+        keyboard.push([{ text: "🌐 Review in Mobile PWA", url: webUrl }]);
+      }
+      await this.sendTextSafe(
+        chatId,
+        `**Artifact:** \`${doc.name}\` · **${doc.status.toUpperCase()}** (${doc.lineCount}L)\n\n${preview}${commentLines}`,
+        {
+          ...threadOpt,
+          reply_markup: { inline_keyboard: keyboard },
+        },
+      );
       return;
     }
 
@@ -3101,6 +3254,111 @@ export class TelegramGateway {
               { inline_keyboard: [] },
             );
           }
+          return;
+        }
+        case "artifact_open": {
+          const name = String(rec.payload.name ?? "");
+          const sid = String(rec.payload.sessionId ?? this.opts.bridge.getSnapshot().sessionId ?? "");
+          const doc = readSessionArtifact(sid, name);
+          if (!doc) {
+            await this.answerCallbackSafe(cb.id, "Artifact not found");
+            return;
+          }
+          await this.answerCallbackSafe(cb.id, `Opened ${doc.name}`);
+          const preview =
+            doc.content.slice(0, 2200) +
+            (doc.content.length > 2200 ? "\n…(truncated)" : "");
+          const groupId = `art-${Date.now()}-${randomBytes(2).toString("hex")}`;
+          const row = [
+            {
+              text: "✓ Approve",
+              callback_data: this.callbackStore.register({
+                action: "artifact_approve",
+                payload: { name: doc.name, sessionId: sid },
+                ownerUserId: actorUserId,
+                chatId: rec.chatId,
+                threadId: rec.threadId,
+                groupId,
+              }),
+            },
+            {
+              text: "💬 Comment",
+              callback_data: this.callbackStore.register({
+                action: "artifact_comment",
+                payload: { name: doc.name, sessionId: sid },
+                ownerUserId: actorUserId,
+                chatId: rec.chatId,
+                threadId: rec.threadId,
+                groupId,
+              }),
+            },
+          ];
+          await this.sendTextSafe(
+            rec.chatId,
+            `**Artifact:** \`${doc.name}\` · **${doc.status.toUpperCase()}** (${doc.lineCount}L)\n\n${preview}`,
+            {
+              threadId: rec.threadId,
+              reply_markup: { inline_keyboard: [row] },
+            },
+          );
+          return;
+        }
+        case "artifact_approve": {
+          const name = String(rec.payload.name ?? "");
+          const sid = String(rec.payload.sessionId ?? this.opts.bridge.getSnapshot().sessionId ?? "");
+          const doc = readSessionArtifact(sid, name);
+          if (!doc) {
+            await this.answerCallbackSafe(cb.id, "Artifact not found");
+            return;
+          }
+          markArtifactReviewStatus(sid, doc.name, "approved");
+          await this.answerCallbackSafe(cb.id, `Approved ${doc.name}`);
+          if (msgId) {
+            await this.editMessageSafe(rec.chatId, msgId, `✓ Approved \`${doc.name}\` — proceeding…`, {
+              inline_keyboard: [],
+            });
+          }
+          this.enqueuePrompt(route, formatArtifactApprovalPrompt(doc));
+          return;
+        }
+        case "artifact_comment": {
+          const name = String(rec.payload.name ?? "");
+          const sid = String(rec.payload.sessionId ?? this.opts.bridge.getSnapshot().sessionId ?? "");
+          this.pendingFreeTextReply.set(`${route.key}:${actorUserId}`, {
+            userId: actorUserId,
+            kind: "artifact_comment",
+            label: name,
+            artifactName: name,
+            sessionId: sid,
+            createdAt: Date.now(),
+          });
+          await this.answerCallbackSafe(cb.id, `Reply with feedback for ${name}`);
+          await this.sendTextSafe(
+            rec.chatId,
+            `💬 Reply with your review comment for \`${name}\` (optional line prefix like \`L12-L18: clarify error handling\`):`,
+            { threadId: rec.threadId },
+          );
+          return;
+        }
+        case "artifact_send_comments": {
+          const name = String(rec.payload.name ?? "");
+          const sid = String(rec.payload.sessionId ?? this.opts.bridge.getSnapshot().sessionId ?? "");
+          const doc = readSessionArtifact(sid, name);
+          if (!doc || doc.comments.length === 0) {
+            await this.answerCallbackSafe(cb.id, "No pinned comments to send");
+            return;
+          }
+          markArtifactReviewStatus(sid, doc.name, "changes_requested");
+          await this.answerCallbackSafe(cb.id, `Sending ${doc.comments.length} comment(s)…`);
+          if (msgId) {
+            await this.editMessageSafe(
+              rec.chatId,
+              msgId,
+              `📨 Sent ${doc.comments.length} comment(s) on \`${doc.name}\``,
+              { inline_keyboard: [] },
+            );
+          }
+          this.enqueuePrompt(route, formatArtifactCommentsPrompt(doc, doc.comments));
           return;
         }
         case "verbose_select": {

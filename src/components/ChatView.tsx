@@ -2,6 +2,7 @@ import {
   defaultTextareaKeyBindings,
   pathToFiletype,
   type KeyBinding,
+  type MarkdownInlineHook,
   type ScrollBoxRenderable,
   type SyntaxStyle,
   type TextareaRenderable,
@@ -21,6 +22,7 @@ import {
 import type { AgyTheme } from "../themes/types.js";
 import { Accordion } from "../ui/Accordion.js";
 import { fmtClockTime, fmtDuration, tintHex, truncate } from "../utils/format.js";
+import { createMarkdownFileLinkHook } from "../utils/markdownLinks.js";
 import { EikonStage } from "./EikonStage.js";
 import { GoalBar, LoopBar } from "./AutonomyBars.js";
 
@@ -180,13 +182,18 @@ export function splitSettledMarkdownBlocks(content: string): { settled: string[]
   return { settled: blocks, tail };
 }
 
+const MARKDOWN_EXTENSIONS = ["math"] as const;
+const MARKDOWN_LINK_FILTER = ["/"] as const;
+
 const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
   content,
   syntaxStyle,
+  inlineHook,
   tableOptions,
 }: {
   content: string;
   syntaxStyle: SyntaxStyle;
+  inlineHook?: MarkdownInlineHook;
   tableOptions: {
     style: "grid" | "columns";
     borderStyle: AgyTheme["borderStyle"];
@@ -202,6 +209,9 @@ const SettledMarkdownBlock = memo(function SettledMarkdownBlock({
       syntaxStyle={syntaxStyle}
       streaming={false}
       conceal
+      extensions={MARKDOWN_EXTENSIONS}
+      inlineHook={inlineHook}
+      inlineHookFilter={MARKDOWN_LINK_FILTER}
       tableOptions={tableOptions}
     />
   );
@@ -213,14 +223,20 @@ function StreamingMarkdownView({
   syntaxStyle,
   theme,
   paneWidth,
+  cwd,
 }: {
   content: string;
   streaming: boolean;
   syntaxStyle: SyntaxStyle;
   theme: AgyTheme;
   paneWidth: number;
+  cwd: string;
 }) {
   const p = theme.palette;
+  const linkHook = useMemo(
+    () => createMarkdownFileLinkHook(cwd, p.info),
+    [cwd, p.info],
+  );
   const tableOptions = useMemo(
     () => ({
       style: (paneWidth < 96 ? "columns" : "grid") as "grid" | "columns",
@@ -240,6 +256,9 @@ function StreamingMarkdownView({
         syntaxStyle={syntaxStyle}
         streaming={false}
         conceal
+        extensions={MARKDOWN_EXTENSIONS}
+        inlineHook={linkHook}
+        inlineHookFilter={MARKDOWN_LINK_FILTER}
         tableOptions={tableOptions}
       />
     );
@@ -253,6 +272,9 @@ function StreamingMarkdownView({
         syntaxStyle={syntaxStyle}
         streaming
         conceal
+        extensions={MARKDOWN_EXTENSIONS}
+        inlineHook={linkHook}
+        inlineHookFilter={MARKDOWN_LINK_FILTER}
         tableOptions={tableOptions}
       />
     );
@@ -265,6 +287,7 @@ function StreamingMarkdownView({
           key={`${idx}:${block.length}`}
           content={block}
           syntaxStyle={syntaxStyle}
+          inlineHook={linkHook}
           tableOptions={tableOptions}
         />
       ))}
@@ -274,6 +297,9 @@ function StreamingMarkdownView({
           syntaxStyle={syntaxStyle}
           streaming
           conceal
+          extensions={MARKDOWN_EXTENSIONS}
+          inlineHook={linkHook}
+          inlineHookFilter={MARKDOWN_LINK_FILTER}
           tableOptions={tableOptions}
         />
       ) : null}
@@ -440,6 +466,7 @@ const MessageRow = memo(function MessageRow({
   syntaxStyle,
   showThoughtCloud,
   paneWidth,
+  cwd,
   density = "comfortable",
   showDetails = false,
 }: {
@@ -450,6 +477,7 @@ const MessageRow = memo(function MessageRow({
   syntaxStyle: SyntaxStyle | null;
   showThoughtCloud: boolean;
   paneWidth: number;
+  cwd: string;
   density?: ChatDensity;
   showDetails?: boolean;
 }) {
@@ -619,6 +647,7 @@ const MessageRow = memo(function MessageRow({
             syntaxStyle={syntaxStyle}
             theme={theme}
             paneWidth={paneWidth}
+            cwd={cwd}
           />
         ) : (
           <text>
@@ -980,6 +1009,7 @@ export function ChatView({
                   syntaxStyle={syntaxStyle}
                   showThoughtCloud={state.showThoughtCloud && !state.focusMode}
                   paneWidth={paneWidth}
+                  cwd={state.cwd}
                   density={state.density}
                   showDetails={state.showDetails}
                 />
@@ -1175,12 +1205,13 @@ export function ChatView({
         </box>
       ) : null}
 
-      {/* Paste Chips & Attached Images Strip */}
+      {/* Paste Chips & Attached Images Strip (with OpenTUI <image> thumbnails) */}
       {pasteChips.length > 0 || attachedImages.length > 0 ? (
         <box
           flexDirection="column"
           height={
-            (pasteChipsExpanded ? Math.min(4, pasteChips.length) + 1 : 1)
+            (pasteChipsExpanded ? Math.min(4, pasteChips.length) + 1 : 1) +
+            (attachedImages.length > 0 ? 4 : 0)
           }
           flexShrink={0}
           width="100%"
@@ -1205,6 +1236,33 @@ export function ChatView({
               <span fg={p.textMuted}>Ctrl+P toggle chips</span>
             </text>
           </box>
+          {attachedImages.length > 0 ? (
+            <box flexDirection="row" gap={2} height={4} flexShrink={0}>
+              {attachedImages.slice(0, 3).map((img) => {
+                let bytes: Uint8Array | null = null;
+                try {
+                  if (img.base64) bytes = Uint8Array.from(Buffer.from(img.base64, "base64"));
+                } catch {
+                  bytes = null;
+                }
+                return bytes && bytes.byteLength > 0 ? (
+                  <image
+                    key={img.id}
+                    source={bytes}
+                    fit="fit"
+                    width={12}
+                    height={4}
+                  />
+                ) : (
+                  <box key={img.id} height={4} width={12} border borderColor={p.borderMuted}>
+                    <text>
+                      <span fg={p.secondary}>{img.label}</span>
+                    </text>
+                  </box>
+                );
+              })}
+            </box>
+          ) : null}
           {pasteChipsExpanded
             ? pasteChips.slice(0, 4).map((chip) => (
                 <text key={chip.id} wrapMode="none">
@@ -1234,7 +1292,7 @@ export function ChatView({
               </span>
             ) : (
               <span fg={p.textMuted}>
-                / cmds · @file · !sh · Shift+Enter newline · Ctrl+S stash · Ctrl+G editor
+                /artifact · Shift+Tab mode · Ctrl+R history · @file · !sh · Ctrl+G editor
               </span>
             )}
           </text>

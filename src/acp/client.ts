@@ -1,3 +1,4 @@
+import { AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import type {
   AcpInitializeResult,
   AcpNewSessionResult,
@@ -91,7 +92,7 @@ export class AgyAcpClient {
           fs: { readTextFile: false, writeTextFile: false },
           terminal: false,
         },
-        clientInfo: { name: "aeolus", version: "0.1.0" },
+        clientInfo: { name: "aeolus", version: AEOLUS_VERSION },
       },
       15_000,
     )) as AcpInitializeResult;

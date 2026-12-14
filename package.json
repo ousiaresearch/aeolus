@@ -1,6 +1,7 @@
 {
   "name": "aeolus",
   "version": "0.1.0-rc1",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "description": "Aeolus — Hermes-inspired first-party Antigravity OpenTUI cockpit, guardrail plugin, and 24/7 remote agent harness powered strictly by agy",

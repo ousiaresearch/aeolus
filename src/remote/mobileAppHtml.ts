@@ -250,6 +250,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="new">/new</button>
     <button class="chip" data-sheet="models">models</button>
     <button class="chip" data-sheet="sessions">sessions</button>
+    <button class="chip" data-sheet="artifacts">artifacts</button>
     <button class="chip" data-action="copy-last">copy last</button>
   </div>
 
@@ -668,8 +669,140 @@ export function buildMobileAppHtml(): string {
         row.onclick = () => { sendAction({ type: "resume", sessionId: sess.sessionId }); closeSheet(); };
         sc.appendChild(row);
       }
+    } else if (kind === "artifacts") {
+      sc.innerHTML = "<h3>Session Artifacts (/artifact)</h3><p style='color:var(--muted);font-size:12px'>Loading artifacts…</p>";
+      loadArtifactsSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
+  }
+
+  async function loadArtifactsSheet(sc, openName) {
+    try {
+      const res = await fetch("/api/artifacts", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>Artifacts</h3><p style='color:var(--err)'>Failed to load artifacts.</p>"; return; }
+      const data = await res.json();
+      const list = data.artifacts || [];
+      if (openName) {
+        await renderArtifactDetail(sc, openName);
+        return;
+      }
+      sc.innerHTML = "<h3>Session Artifacts (" + list.length + ")</h3>";
+      if (!list.length) {
+        const p = document.createElement("p");
+        p.style.cssText = "color:var(--muted);font-size:13px";
+        p.textContent = "No markdown artifacts in this session yet.";
+        sc.appendChild(p);
+        return;
+      }
+      for (const art of list) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        const badge = art.status === "approved" ? "✔ " : (art.commentCount > 0 ? "💬" + art.commentCount + " " : "");
+        row.innerHTML = "<span>" + esc(badge + (art.title || art.name)) + "</span><span style='color:var(--muted);font-size:11px'>" + esc(art.name + " · " + art.lineCount + "L") + "</span>";
+        row.onclick = () => renderArtifactDetail(sc, art.name);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>Artifacts</h3><p style='color:var(--err)'>Network error.</p>";
+    }
+  }
+
+  async function renderArtifactDetail(sc, name) {
+    sc.innerHTML = "<h3>" + esc(name) + "</h3><p style='color:var(--muted);font-size:12px'>Loading…</p>";
+    const res = await fetch("/api/artifact?name=" + encodeURIComponent(name), { credentials: "same-origin" });
+    if (!res.ok) { sc.innerHTML = "<h3>Artifacts</h3><p style='color:var(--err)'>Artifact not found.</p>"; return; }
+    const { artifact } = await res.json();
+    sc.innerHTML = "";
+    const top = document.createElement("div");
+    top.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px";
+    const h = document.createElement("h3");
+    h.style.margin = "0";
+    h.textContent = (artifact.title || artifact.name) + " [" + String(artifact.status || "pending").toUpperCase() + "]";
+    const back = document.createElement("button");
+    back.className = "pill";
+    back.textContent = "← List";
+    back.onclick = () => loadArtifactsSheet(sc);
+    top.appendChild(h);
+    top.appendChild(back);
+    sc.appendChild(top);
+
+    const hint = document.createElement("div");
+    hint.style.cssText = "color:var(--muted);font-size:11px;margin-bottom:6px";
+    hint.textContent = "Tap any line to pin an inline comment. Comments: " + (artifact.comments || []).length;
+    sc.appendChild(hint);
+
+    const pre = document.createElement("div");
+    pre.style.cssText = "max-height:38vh;overflow:auto;background:var(--bg);border:1px solid var(--border);border-radius:10px;padding:6px;font-family:var(--mono);font-size:11.5px;line-height:1.45";
+    const commented = new Set();
+    for (const c of (artifact.comments || [])) {
+      if (c.startLine > 0) for (let ln = c.startLine; ln <= Math.max(c.startLine, c.endLine); ln++) commented.add(ln);
+    }
+    const lines = artifact.lines || String(artifact.content || "").split("\\n");
+    lines.slice(0, 300).forEach((lnText, idx) => {
+      const lnNum = idx + 1;
+      const lineEl = document.createElement("div");
+      lineEl.style.cssText = "display:flex;gap:8px;padding:1px 4px;cursor:pointer;border-radius:4px;" + (commented.has(lnNum) ? "background:rgba(255,184,108,0.14)" : "");
+      lineEl.innerHTML = "<span style='color:var(--muted);min-width:28px;text-align:right;user-select:none'>" + lnNum + (commented.has(lnNum) ? "◆" : "") + "</span><span style='white-space:pre-wrap;word-break:break-word'>" + esc(lnText || " ") + "</span>";
+      lineEl.onclick = async () => {
+        const text = window.prompt("Comment on L" + lnNum + " (" + artifact.name + "):");
+        if (!text || !text.trim()) return;
+        await fetch("/api/action", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "artifact_comment", name: artifact.name, startLine: lnNum, endLine: lnNum, text: text.trim() }),
+        });
+        renderArtifactDetail(sc, artifact.name);
+      };
+      pre.appendChild(lineEl);
+    });
+    sc.appendChild(pre);
+
+    if ((artifact.comments || []).length) {
+      const cBox = document.createElement("div");
+      cBox.style.cssText = "margin-top:8px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:12px";
+      for (const c of artifact.comments) {
+        const row = document.createElement("div");
+        row.style.marginBottom = "3px";
+        const ref = c.startLine > 0 ? ("L" + c.startLine + (c.endLine > c.startLine ? "-L" + c.endLine : "")) : "General";
+        row.innerHTML = "<b style='color:var(--warn)'>[" + esc(ref) + "]</b> " + esc(c.text);
+        cBox.appendChild(row);
+      }
+      sc.appendChild(cBox);
+    }
+
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:8px;margin-top:10px;flex-wrap:wrap";
+    const approveBtn = document.createElement("button");
+    approveBtn.className = "btn primary";
+    approveBtn.textContent = "✓ Approve & Proceed";
+    approveBtn.onclick = () => { sendAction({ type: "artifact_approve", name: artifact.name }); closeSheet(); };
+    actions.appendChild(approveBtn);
+
+    const addGenBtn = document.createElement("button");
+    addGenBtn.className = "btn";
+    addGenBtn.textContent = "💬 Add Comment";
+    addGenBtn.onclick = async () => {
+      const text = window.prompt("General comment on " + artifact.name + ":");
+      if (!text || !text.trim()) return;
+      await fetch("/api/action", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "artifact_comment", name: artifact.name, startLine: 0, endLine: 0, text: text.trim() }),
+      });
+      renderArtifactDetail(sc, artifact.name);
+    };
+    actions.appendChild(addGenBtn);
+
+    if ((artifact.comments || []).length) {
+      const sendBtn = document.createElement("button");
+      sendBtn.className = "btn";
+      sendBtn.textContent = "📨 Send " + artifact.comments.length + " Comment(s)";
+      sendBtn.onclick = () => { sendAction({ type: "artifact_submit_comments", name: artifact.name }); closeSheet(); };
+      actions.appendChild(sendBtn);
+    }
+    sc.appendChild(actions);
   }
 
   function closeSheet() { $("sheetBackdrop").classList.remove("open"); }

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { SelectOption, SyntaxStyle } from "@opentui/core";
+import { pathToFiletype, type SelectOption, type SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import type { AcpPermissionRequest } from "../acp/types.js";
 import type { GuardianVerdict } from "../store/guardian.js";
@@ -35,7 +35,7 @@ function classifyRisk(title?: string, kind?: string): {
 function formatPermissionPayload(rawInput: unknown): {
   headline?: string;
   body: string;
-  filetype: "json" | "bash";
+  filetype: string;
 } {
   if (!rawInput) return { body: "", filetype: "json" };
   if (typeof rawInput === "object" && rawInput !== null) {
@@ -53,6 +53,15 @@ function formatPermissionPayload(rawInput: unknown): {
         headline: "Command Preview (full, scrollable):",
         body: `${cmd}${meta}`,
         filetype: "bash",
+      };
+    }
+    const targetPath = obj.Path ?? obj.path ?? obj.TargetFile ?? obj.filePath;
+    const codeText = obj.Replacement ?? obj.Content ?? obj.content;
+    if (typeof targetPath === "string" && typeof codeText === "string" && codeText.trim()) {
+      return {
+        headline: `File Preview: ${targetPath}`,
+        body: codeText,
+        filetype: pathToFiletype(targetPath) ?? "text",
       };
     }
     return {
@@ -75,7 +84,6 @@ export function PermissionModal({
   const p = theme.palette;
   const [steeringMode, setSteeringMode] = useState(false);
   const [steerText, setSteerText] = useState("");
-  void syntaxStyle;
 
   const opts =
     request.options.length > 0
@@ -225,19 +233,28 @@ export function PermissionModal({
           titleColor={p.textMuted}
         >
           <scrollbox maxHeight={9} backgroundColor={p.bg}>
-            {payload.body.split("\n").map((line, i) => {
-              const isComment = line.trimStart().startsWith("#");
-              const color = isComment
-                ? p.syntaxComment
-                : payload.filetype === "bash"
-                  ? p.textBright
-                  : p.text;
-              return (
-                <text key={i}>
-                  <span fg={color}>{line}</span>
-                </text>
-              );
-            })}
+            {syntaxStyle ? (
+              <code
+                content={payload.body}
+                filetype={payload.filetype}
+                syntaxStyle={syntaxStyle}
+                conceal={false}
+              />
+            ) : (
+              payload.body.split("\n").map((line, i) => {
+                const isComment = line.trimStart().startsWith("#");
+                const color = isComment
+                  ? p.syntaxComment
+                  : payload.filetype === "bash"
+                    ? p.textBright
+                    : p.text;
+                return (
+                  <text key={i}>
+                    <span fg={color}>{line}</span>
+                  </text>
+                );
+              })
+            )}
           </scrollbox>
         </box>
       ) : null}

@@ -157,6 +157,7 @@ export function App({
     reset?: boolean;
   }>({ mode: "reconfigure" });
   const [searchInitialQuery, setSearchInitialQuery] = useState("");
+  const [artifactInitialQuery, setArtifactInitialQuery] = useState("");
   const [insightsReport, setInsightsReport] = useState<SessionInsightsReport | null>(null);
   const [curatorInventory, setCuratorInventory] = useState<CuratorInventory | null>(null);
   const [kanbanTasks, setKanbanTasks] = useState<KanbanTask[]>([]);
@@ -564,6 +565,7 @@ export function App({
         loopStateRef: autonomy.loopStateRef,
         messagesRef,
         setSearchInitialQuery,
+        setArtifactInitialQuery,
         setStashCount: composer.setStashCount,
         setSetupLaunchOpts,
         showToast,
@@ -855,6 +857,7 @@ export function App({
     handleSmartPivot: acp.handleSmartPivot,
     selectThemeManual,
     selectModel: acp.selectModel,
+    onCycleMode: acp.cycleMode,
     toggleEikonPreset,
     toggleAutoMorph,
     startNewSession: acp.startNewSession,
@@ -1139,6 +1142,7 @@ export function App({
         renderer={renderer}
         guardianVerdict={acp.guardianVerdict}
         searchInitialQuery={searchInitialQuery}
+        artifactInitialQuery={artifactInitialQuery}
         insightsReport={insightsReport}
         curatorInventory={curatorInventory}
         kanbanTasks={kanbanTasks}
@@ -1164,6 +1168,7 @@ export function App({
         onRefreshSchedules={autonomy.refreshSchedules}
         onStopAllFanOut={autonomy.handleStopAllFanOut}
         onSubmitPrompt={handleSubmitPrompt}
+        onInsertPromptDraft={(text) => composer.setDraft(text)}
       />
     </box>
   );

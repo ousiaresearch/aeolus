@@ -285,9 +285,25 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/diff",
-    desc: "Open the interactive Session Diff Drawer",
+    desc: "Open the interactive Session Diff Drawer (split/unified + inline comments)",
     source: "cockpit",
     busyPolicy: "dispatch",
+  },
+  {
+    cmd: "/artifact",
+    usage: "[<name>]",
+    desc: "Review session artifacts with line numbers, inline comments & Approve/Revise",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/artifacts",
+    usage: "[<name>]",
+    desc: "Alias for /artifact (inspect, comment on, and approve session artifacts)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
   },
   {
     cmd: "/rollback",

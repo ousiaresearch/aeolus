@@ -12,6 +12,17 @@ import type {
   AgentActivityState,
 } from "../acp/types.js";
 import {
+  addArtifactComment,
+  formatArtifactApprovalPrompt,
+  formatArtifactCommentsPrompt,
+  listSessionArtifacts,
+  markArtifactReviewStatus,
+  readSessionArtifact,
+  type ArtifactDocument,
+  type ArtifactStoreOptions,
+  type ArtifactSummary,
+} from "../store/artifacts.js";
+import {
   createInitialCacheClock,
   getCacheWarmth,
   recordTurnInCacheClock,
@@ -1038,7 +1049,7 @@ export class RemoteAcpBridge {
       return {
         ok: false,
         assistantText: "",
-        error: "ESTOP /pause is active — run /resume-pause (or unpause) before sending prompts",
+        error: "ESTOP /pause is active — run /unpause (or /pause off) before sending prompts",
       };
     }
     if (!this.client || !this.state.sessionId) {
@@ -1194,6 +1205,73 @@ export class RemoteAcpBridge {
     if (!suggestion) return { ok: false, message: "No alternate model available to pivot" };
     const res = await this.setModel(suggestion.targetModel.modelId);
     return { ok: res.ok, message: `${res.message} (${suggestion.reason})` };
+  }
+
+  listArtifacts(opts?: ArtifactStoreOptions): ArtifactSummary[] {
+    return listSessionArtifacts(this.state.sessionId, opts);
+  }
+
+  readArtifact(name: string, opts?: ArtifactStoreOptions): ArtifactDocument | null {
+    return readSessionArtifact(this.state.sessionId, name, opts);
+  }
+
+  addArtifactComment(
+    name: string,
+    input: { startLine?: number; endLine?: number; text: string },
+    opts?: ArtifactStoreOptions,
+  ): { ok: boolean; message: string; commentCount?: number } {
+    const sid = this.state.sessionId;
+    if (!sid) return { ok: false, message: "No active session" };
+    const doc = readSessionArtifact(sid, name, opts);
+    if (!doc) return { ok: false, message: `Artifact "${name}" not found` };
+    const added = addArtifactComment(sid, doc.name, input, opts);
+    if (!added) return { ok: false, message: "Comment text cannot be empty" };
+    return {
+      ok: true,
+      message: `Pinned comment on ${doc.name}${added.startLine > 0 ? ` (L${added.startLine})` : ""}`,
+      commentCount: doc.comments.length + 1,
+    };
+  }
+
+  async approveArtifact(
+    name: string,
+    note?: string,
+    opts?: ArtifactStoreOptions,
+  ): Promise<{ ok: boolean; message: string }> {
+    const sid = this.state.sessionId;
+    if (!sid) return { ok: false, message: "No active session" };
+    const doc = readSessionArtifact(sid, name, opts);
+    if (!doc) return { ok: false, message: `Artifact "${name}" not found` };
+    markArtifactReviewStatus(sid, doc.name, "approved", opts);
+    const promptText = formatArtifactApprovalPrompt(doc, note);
+    const res = await this.sendPrompt(promptText);
+    return {
+      ok: res.ok,
+      message: res.ok ? `Approved ${doc.name}` : res.error ?? `Failed to approve ${doc.name}`,
+    };
+  }
+
+  async submitArtifactComments(
+    name: string,
+    overallNote?: string,
+    opts?: ArtifactStoreOptions,
+  ): Promise<{ ok: boolean; message: string }> {
+    const sid = this.state.sessionId;
+    if (!sid) return { ok: false, message: "No active session" };
+    const doc = readSessionArtifact(sid, name, opts);
+    if (!doc) return { ok: false, message: `Artifact "${name}" not found` };
+    if (doc.comments.length === 0 && !overallNote?.trim()) {
+      return { ok: false, message: `No comments pinned on ${doc.name}` };
+    }
+    markArtifactReviewStatus(sid, doc.name, "changes_requested", opts);
+    const promptText = formatArtifactCommentsPrompt(doc, doc.comments, overallNote);
+    const res = await this.sendPrompt(promptText);
+    return {
+      ok: res.ok,
+      message: res.ok
+        ? `Sent ${doc.comments.length} comment(s) on ${doc.name}`
+        : res.error ?? `Failed to submit comments on ${doc.name}`,
+    };
   }
 
   async newSession(): Promise<{ ok: boolean; message: string }> {

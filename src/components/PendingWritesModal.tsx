@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { pathToFiletype, type SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import {
   approvePendingWrite,
@@ -12,6 +13,7 @@ import { ModalFrame } from "../ui/ModalFrame.js";
 
 interface PendingWritesModalProps {
   theme: AgyTheme;
+  syntaxStyle?: SyntaxStyle | null;
   terminalWidth?: number;
   initialRecords?: PendingWriteRecord[];
   onResolved?: (action: "approved" | "rejected", record: PendingWriteRecord) => void;
@@ -20,6 +22,7 @@ interface PendingWritesModalProps {
 
 export function PendingWritesModal({
   theme,
+  syntaxStyle = null,
   terminalWidth = 100,
   initialRecords,
   onResolved,
@@ -133,20 +136,29 @@ export function PendingWritesModal({
               titleColor={p.accent}
             >
               <scrollbox maxHeight={10} backgroundColor={p.bg}>
-                {computeSimpleDiffPreview(current.beforeContent, current.afterContent)
-                  .split("\n")
-                  .map((line, idx) => {
-                    const color = line.startsWith("+")
-                      ? p.success
-                      : line.startsWith("-")
-                        ? p.error
-                        : p.textMuted;
-                    return (
-                      <text key={idx}>
-                        <span fg={color}>{line}</span>
-                      </text>
-                    );
-                  })}
+                {syntaxStyle ? (
+                  <code
+                    content={computeSimpleDiffPreview(current.beforeContent, current.afterContent)}
+                    filetype={pathToFiletype(current.targetPath) ?? "diff"}
+                    syntaxStyle={syntaxStyle}
+                    conceal={false}
+                  />
+                ) : (
+                  computeSimpleDiffPreview(current.beforeContent, current.afterContent)
+                    .split("\n")
+                    .map((line, idx) => {
+                      const color = line.startsWith("+")
+                        ? p.success
+                        : line.startsWith("-")
+                          ? p.error
+                          : p.textMuted;
+                      return (
+                        <text key={idx}>
+                          <span fg={color}>{line}</span>
+                        </text>
+                      );
+                    })
+                )}
               </scrollbox>
             </box>
           ) : null}

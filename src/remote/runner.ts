@@ -56,9 +56,10 @@ async function printDaemonStatus(showQr: boolean): Promise<void> {
 
   console.log("Antigravity Remote Hub — Background Daemon Status");
   console.log("────────────────────────────────────────────────────────────");
+  const unitLabel = process.platform === "darwin" ? "launchd plist" : "systemd unit";
   console.log(
     `  Background Service: ${st.running ? `● RUNNING (PID ${st.pid})` : "○ stopped"}` +
-      ` · launchd plist: ${st.plistInstalled ? (st.launchdLoaded ? "installed & loaded" : "installed") : "not installed"}`,
+      ` · ${unitLabel}: ${st.plistInstalled ? (st.launchdLoaded ? "installed & loaded" : "installed") : "not installed"}`,
   );
   if (st.state?.alive) {
     console.log(`  Workspace:          ${st.state.cwd}`);
@@ -259,7 +260,7 @@ Telegram bot token not configured.
 
 Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   1. Message @BotFather in Telegram → /newbot → copy your bot token
-  2. Configure & install as a background macOS daemon:
+  2. Configure & install as a background daemon (launchd / systemd --user):
      aeolus gateway --set-token <BOT_TOKEN> --allow-user <YOUR_NUMERIC_TG_USER_ID>
      aeolus daemon install
 `);
