@@ -46,6 +46,11 @@ import { fmtTokens } from "../utils/format.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
 import { CallbackStore } from "./callbackStore.js";
 import { rotateLogFile } from "./daemon.js";
+import {
+  formatFileSize,
+  parseSendFileDirectives,
+  resolveSafeOutboundFile,
+} from "./fileTransfer.js";
 import { PairingStore } from "./pairing.js";
 import { RouteSessionStore } from "./routeSessionStore.js";
 import {
@@ -267,7 +272,8 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "goal", description: "Standing goal contract (set/status/clear)" },
   { command: "loop", description: "Self-paced recurring prompt loop (start/status/stop)" },
   { command: "plan", description: "Enter plan mode and draft an implementation plan" },
-  { command: "artifact", description: "Review, comment on & approve session artifacts" },
+  { command: "artifact", description: "Review, comment on & approve session artifacts (full + .md)" },
+  { command: "sendfile", description: "Send a workspace or artifact file as an attachment" },
   { command: "diff", description: "Show workspace git diff summary" },
   { command: "pr", description: "GitHub PR workflows (list/create/review)" },
   { command: "ci", description: "Check GitHub CI status or auto-fix failures" },
@@ -493,20 +499,35 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     body?: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
-    if (method === "sendDocument" && body && typeof body.content === "string") {
+    if (
+      method === "sendDocument" &&
+      body &&
+      (typeof body.content === "string" || body.content instanceof Uint8Array)
+    ) {
       const form = new FormData();
       form.append("chat_id", String(body.chat_id ?? ""));
       if (body.message_thread_id !== undefined) {
         form.append("message_thread_id", String(body.message_thread_id));
       }
       if (typeof body.caption === "string" && body.caption) {
-        form.append("caption", body.caption);
+        form.append("caption", body.caption.slice(0, 1024));
       }
       if (body.disable_notification) {
         form.append("disable_notification", "true");
       }
+      if (body.reply_markup && typeof body.reply_markup === "object") {
+        form.append("reply_markup", JSON.stringify(body.reply_markup));
+      }
       const filename = typeof body.filename === "string" ? body.filename : "reply.md";
-      form.append("document", new Blob([body.content], { type: "text/markdown; charset=utf-8" }), filename);
+      const mimeType =
+        typeof body.mimeType === "string" && body.mimeType
+          ? body.mimeType
+          : "text/markdown; charset=utf-8";
+      const blobPart: BlobPart =
+        body.content instanceof Uint8Array
+          ? new Uint8Array(body.content)
+          : body.content;
+      form.append("document", new Blob([blobPart], { type: mimeType }), filename);
       const res = await fetch(`${baseUrl}/sendDocument`, {
         method: "POST",
         body: form,
@@ -2348,7 +2369,7 @@ export class TelegramGateway {
           "",
           "**Autonomy, Code & Knowledge**",
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
-          "- `/plan [task]` · `/artifact [name]` · `/diff` · `/pr [list|create|review]` · `/ci [status|fix]` · `/lsp`",
+          "- `/plan [task]` · `/artifact [name]` · `/sendfile <path>` · `/diff` · `/pr` · `/ci` · `/lsp`",
           "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
           "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
@@ -2670,65 +2691,23 @@ export class TelegramGateway {
         await this.sendTextSafe(chatId, `Artifact \`${targetName}\` not found in this session.`, threadOpt);
         return;
       }
-      const preview = doc.content.slice(0, 2200) + (doc.content.length > 2200 ? "\n…(truncated — open PWA for full view)" : "");
-      const commentLines =
-        doc.comments.length > 0
-          ? "\n\n**Pinned Comments:**\n" +
-            doc.comments
-              .map((c) => `- \`${formatArtifactLineRef(c.startLine, c.endLine)}\`: ${c.text}`)
-              .join("\n")
-          : "";
-      const groupId = `art-${Date.now()}-${randomBytes(2).toString("hex")}`;
-      const actionRow: Array<{ text: string; callback_data?: string; url?: string }> = [
-        {
-          text: "✓ Approve",
-          callback_data: this.callbackStore.register({
-            action: "artifact_approve",
-            payload: { name: doc.name, sessionId: sid },
-            ownerUserId: senderUserId,
-            chatId,
-            threadId,
-            groupId,
-          }),
-        },
-        {
-          text: "💬 Comment",
-          callback_data: this.callbackStore.register({
-            action: "artifact_comment",
-            payload: { name: doc.name, sessionId: sid },
-            ownerUserId: senderUserId,
-            chatId,
-            threadId,
-            groupId,
-          }),
-        },
-      ];
-      if (doc.comments.length > 0) {
-        actionRow.push({
-          text: `📨 Send (${doc.comments.length})`,
-          callback_data: this.callbackStore.register({
-            action: "artifact_send_comments",
-            payload: { name: doc.name, sessionId: sid },
-            ownerUserId: senderUserId,
-            chatId,
-            threadId,
-            groupId,
-          }),
-        });
+      await this.deliverFullArtifact(route, doc, sid ?? "", senderUserId);
+      return;
+    }
+
+    if (cmd === "/sendfile" || cmd === "/file" || cmd === "/download") {
+      if (!arg) {
+        await this.sendTextSafe(
+          chatId,
+          "Usage: `/sendfile <path-or-artifact-name>`\nExample: `/sendfile README.md` or `/sendfile hermes_openclaw_vs_aeolus_audit.md`",
+          threadOpt,
+        );
+        return;
       }
-      const keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [actionRow];
-      const webUrl = this.opts.getPublicWebUrl?.();
-      if (webUrl) {
-        keyboard.push([{ text: "🌐 Review in Mobile PWA", url: webUrl }]);
+      const res = await this.sendSafeFileToChat(route, arg);
+      if (!res.ok) {
+        await this.sendTextSafe(chatId, `⚠ ${res.error}`, { ...threadOpt, disableHtml: true });
       }
-      await this.sendTextSafe(
-        chatId,
-        `**Artifact:** \`${doc.name}\` · **${doc.status.toUpperCase()}** (${doc.lineCount}L)\n\n${preview}${commentLines}`,
-        {
-          ...threadOpt,
-          reply_markup: { inline_keyboard: keyboard },
-        },
-      );
       return;
     }
 
@@ -3545,43 +3524,34 @@ export class TelegramGateway {
             await this.answerCallbackSafe(cb.id, "Artifact not found");
             return;
           }
-          await this.answerCallbackSafe(cb.id, `Opened ${doc.name}`);
-          const preview =
-            doc.content.slice(0, 2200) +
-            (doc.content.length > 2200 ? "\n…(truncated)" : "");
-          const groupId = `art-${Date.now()}-${randomBytes(2).toString("hex")}`;
-          const row = [
-            {
-              text: "✓ Approve",
-              callback_data: this.callbackStore.register({
-                action: "artifact_approve",
-                payload: { name: doc.name, sessionId: sid },
-                ownerUserId: actorUserId,
-                chatId: rec.chatId,
-                threadId: rec.threadId,
-                groupId,
-              }),
-            },
-            {
-              text: "💬 Comment",
-              callback_data: this.callbackStore.register({
-                action: "artifact_comment",
-                payload: { name: doc.name, sessionId: sid },
-                ownerUserId: actorUserId,
-                chatId: rec.chatId,
-                threadId: rec.threadId,
-                groupId,
-              }),
-            },
-          ];
-          await this.sendTextSafe(
-            rec.chatId,
-            `**Artifact:** \`${doc.name}\` · **${doc.status.toUpperCase()}** (${doc.lineCount}L)\n\n${preview}`,
-            {
-              threadId: rec.threadId,
-              reply_markup: { inline_keyboard: [row] },
-            },
-          );
+          await this.answerCallbackSafe(cb.id, `Sending full ${doc.name}…`);
+          await this.deliverFullArtifact(route, doc, sid, actorUserId);
+          return;
+        }
+        case "artifact_download": {
+          const name = String(rec.payload.name ?? "");
+          const sid = String(rec.payload.sessionId ?? this.opts.bridge.getSnapshot().sessionId ?? "");
+          const doc = readSessionArtifact(sid, name);
+          if (!doc) {
+            await this.answerCallbackSafe(cb.id, "Artifact not found");
+            return;
+          }
+          await this.answerCallbackSafe(cb.id, `Uploading ${doc.name}…`);
+          const docRes = await this.api<{ message_id: number }>("sendDocument", {
+            chat_id: rec.chatId,
+            ...(rec.threadId !== undefined ? { message_thread_id: rec.threadId } : {}),
+            filename: doc.name,
+            mimeType: "text/markdown; charset=utf-8",
+            content: doc.content,
+            caption: `📄 ${doc.name} · ${doc.status.toUpperCase()} (${doc.lineCount}L · ${formatFileSize(Buffer.byteLength(doc.content, "utf8"))})`,
+          });
+          if (!docRes.ok) {
+            await this.sendTextSafe(
+              rec.chatId,
+              `⚠ Failed to upload \`${doc.name}\`: ${docRes.description ?? "Telegram sendDocument failed"}`,
+              { threadId: rec.threadId },
+            );
+          }
           return;
         }
         case "artifact_approve": {
@@ -3939,6 +3909,129 @@ export class TelegramGateway {
     await this.answerCallbackSafe(cb.id);
   }
 
+  private async sendSafeFileToChat(
+    route: TelegramRoute,
+    rawPath: string,
+    caption?: string,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const snap = this.opts.bridge.getSnapshot();
+    const sid = this.routeSessions.get(route.key) ?? snap.sessionId;
+    const resolved = resolveSafeOutboundFile(rawPath, {
+      cwd: snap.cwd,
+      sessionId: sid,
+    });
+    if (!resolved.ok) {
+      return { ok: false, error: resolved.error };
+    }
+    const defaultCaption = `📄 ${resolved.filename} (${formatFileSize(resolved.sizeBytes)})`;
+    const res = await this.api<{ message_id: number }>("sendDocument", {
+      chat_id: route.chatId,
+      ...(route.threadId !== undefined ? { message_thread_id: route.threadId } : {}),
+      filename: resolved.filename,
+      mimeType: resolved.mimeType,
+      content: resolved.bytes,
+      caption: caption ? `${this.scrub(caption)} — ${resolved.filename}` : defaultCaption,
+    });
+    if (!res.ok) {
+      return { ok: false, error: res.description ?? "Telegram sendDocument failed" };
+    }
+    return { ok: true };
+  }
+
+  private async deliverFullArtifact(
+    route: TelegramRoute,
+    doc: NonNullable<ReturnType<typeof readSessionArtifact>>,
+    sessionId: string,
+    ownerUserId?: string,
+  ): Promise<void> {
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
+    const commentLines =
+      doc.comments.length > 0
+        ? "\n\n**Pinned Comments:**\n" +
+          doc.comments
+            .map((c) => `- \`${formatArtifactLineRef(c.startLine, c.endLine)}\`: ${c.text}`)
+            .join("\n")
+        : "";
+    const groupId = `art-${Date.now()}-${randomBytes(2).toString("hex")}`;
+    const actionRow: Array<{ text: string; callback_data?: string; url?: string }> = [
+      {
+        text: "✓ Approve",
+        callback_data: this.callbackStore.register({
+          action: "artifact_approve",
+          payload: { name: doc.name, sessionId },
+          ownerUserId,
+          chatId,
+          threadId,
+          groupId,
+        }),
+      },
+      {
+        text: "💬 Comment",
+        callback_data: this.callbackStore.register({
+          action: "artifact_comment",
+          payload: { name: doc.name, sessionId },
+          ownerUserId,
+          chatId,
+          threadId,
+          groupId,
+        }),
+      },
+      {
+        text: "📎 Send .md",
+        callback_data: this.callbackStore.register({
+          action: "artifact_download",
+          payload: { name: doc.name, sessionId },
+          ownerUserId,
+          chatId,
+          threadId,
+          groupId,
+        }),
+      },
+    ];
+    const keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [actionRow];
+    if (doc.comments.length > 0) {
+      keyboard.push([
+        {
+          text: `📨 Send ${doc.comments.length} Comment(s)`,
+          callback_data: this.callbackStore.register({
+            action: "artifact_send_comments",
+            payload: { name: doc.name, sessionId },
+            ownerUserId,
+            chatId,
+            threadId,
+            groupId,
+          }),
+        },
+      ]);
+    }
+    const webUrl = this.opts.getPublicWebUrl?.();
+    if (webUrl) {
+      keyboard.push([{ text: "🌐 Review in Mobile PWA", url: webUrl }]);
+    }
+
+    const fullHeader = `**Artifact:** \`${doc.name}\` · **${doc.status.toUpperCase()}** (${doc.lineCount}L)`;
+    const fullMarkdown = `${fullHeader}\n\n${doc.content}${commentLines}`;
+
+    // Always attach the raw .md document for longer artifacts (>3400 chars) so the user can open/read it natively
+    if (doc.content.length > 3400) {
+      await this.api<{ message_id: number }>("sendDocument", {
+        chat_id: chatId,
+        ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        filename: doc.name,
+        mimeType: "text/markdown; charset=utf-8",
+        content: doc.content,
+        caption: `📄 ${doc.name} · ${doc.status.toUpperCase()} (${doc.lineCount}L · ${formatFileSize(Buffer.byteLength(doc.content, "utf8"))})`,
+      });
+    }
+
+    // Deliver the COMPLETE artifact inline (zero truncation — sendTextSafe auto-chunks HTML-aware across messages)
+    await this.sendTextSafe(chatId, fullMarkdown, {
+      ...threadOpt,
+      reply_markup: { inline_keyboard: keyboard },
+    });
+  }
+
   private resetProseSegmentState(): void {
     this.streamMessageId = null;
     this.streamBuried = false;
@@ -4257,11 +4350,15 @@ export class TelegramGateway {
         return;
       }
 
-      // Extract optional `<aeolus-choices>` interactive multiple-choice card
-      const parsedChoices = parseStructuredChoices(rawFinalText);
-      const finalText = parsedChoices.cleanText || parsedChoices.choices?.question || rawFinalText;
+      // Extract optional `<aeolus-send-file path="..." />` directives & `<aeolus-choices>` card
+      const parsedFiles = parseSendFileDirectives(rawFinalText);
+      const parsedChoices = parseStructuredChoices(parsedFiles.cleanText);
+      const finalText =
+        parsedChoices.cleanText ||
+        parsedChoices.choices?.question ||
+        (parsedFiles.files.length > 0 ? "" : rawFinalText);
       const scrubbed = this.scrub(finalText);
-      const chunks = chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN);
+      const chunks = scrubbed ? chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN) : [];
 
       // Build inline keyboard if structured choices were emitted
       let choiceMarkup: Record<string, unknown> | undefined;
@@ -4309,6 +4406,15 @@ export class TelegramGateway {
           if (this.opts.cleanupProgress && this.streamMessageId !== null) {
             await this.deleteMessageSafe(chatId, this.streamMessageId);
           }
+          for (const fileDir of parsedFiles.files.slice(0, 4)) {
+            const sendRes = await this.sendSafeFileToChat(route, fileDir.path, fileDir.caption);
+            if (!sendRes.ok) {
+              await this.sendTextSafe(chatId, `⚠ Could not attach \`${fileDir.path}\`: ${sendRes.error}`, {
+                ...threadOpt,
+                disableHtml: true,
+              });
+            }
+          }
           this.resetStreamState();
           return;
         }
@@ -4335,63 +4441,80 @@ export class TelegramGateway {
       }
 
       let finalMsgId: number | null = null;
-      if (this.streamMessageId !== null) {
-        let deliveryChunks = chunks;
-        let firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
-        let editRes = await this.editMessageDetailed(
-          chatId,
-          this.streamMessageId,
-          deliveryChunks[0]!,
-          firstMarkup,
-        );
-
-        // Reactive `MESSAGE_TOO_LONG` overflow recovery (Hermes `telegram_overflow_edit.py`):
-        // re-chunk with tighter HTML budget and retry editing chunk 0 + chaining continuations.
-        if (editRes.tooLong) {
-          deliveryChunks = chunkTelegramHtmlAware(scrubbed, 3200);
-          firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
-          editRes = await this.editMessageDetailed(
+      if (scrubbed) {
+        if (this.streamMessageId !== null) {
+          let deliveryChunks = chunks;
+          let firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
+          let editRes = await this.editMessageDetailed(
             chatId,
             this.streamMessageId,
             deliveryChunks[0]!,
             firstMarkup,
           );
-        }
 
-        if (editRes.ok) {
-          finalMsgId = this.streamMessageId;
-          let prevId: number | undefined = this.streamMessageId;
-          for (let idx = 1; idx < deliveryChunks.length; idx++) {
-            const isLast = idx === deliveryChunks.length - 1;
-            const sentId = await this.sendTextSafe(chatId, deliveryChunks[idx]!, {
-              ...threadOpt,
-              replyToMessageId: prevId,
-              isStreamBubble: true,
-              ...(isLast && choiceMarkup ? { reply_markup: choiceMarkup } : {}),
-            });
-            if (sentId) {
-              prevId = sentId;
-              finalMsgId = sentId;
-            }
+          // Reactive `MESSAGE_TOO_LONG` overflow recovery (Hermes `telegram_overflow_edit.py`):
+          // re-chunk with tighter HTML budget and retry editing chunk 0 + chaining continuations.
+          if (editRes.tooLong) {
+            deliveryChunks = chunkTelegramHtmlAware(scrubbed, 3200);
+            firstMarkup = deliveryChunks.length === 1 ? choiceMarkup : undefined;
+            editRes = await this.editMessageDetailed(
+              chatId,
+              this.streamMessageId,
+              deliveryChunks[0]!,
+              firstMarkup,
+            );
           }
-        } else if (!editRes.uncertain) {
-          // Edit failed with proven non-delivery: retire stale preview bubble so no half-streamed
-          // message stays stranded above the clean final reply.
-          const stalePreviewId = this.streamMessageId;
-          this.streamMessageId = null;
-          await this.deleteMessageSafe(chatId, stalePreviewId);
+
+          if (editRes.ok) {
+            finalMsgId = this.streamMessageId;
+            let prevId: number | undefined = this.streamMessageId;
+            for (let idx = 1; idx < deliveryChunks.length; idx++) {
+              const isLast = idx === deliveryChunks.length - 1;
+              const sentId = await this.sendTextSafe(chatId, deliveryChunks[idx]!, {
+                ...threadOpt,
+                replyToMessageId: prevId,
+                isStreamBubble: true,
+                ...(isLast && choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+              });
+              if (sentId) {
+                prevId = sentId;
+                finalMsgId = sentId;
+              }
+            }
+          } else if (!editRes.uncertain) {
+            // Edit failed with proven non-delivery: retire stale preview bubble so no half-streamed
+            // message stays stranded above the clean final reply.
+            const stalePreviewId = this.streamMessageId;
+            this.streamMessageId = null;
+            await this.deleteMessageSafe(chatId, stalePreviewId);
+            finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
+              ...threadOpt,
+              isStreamBubble: true,
+              ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
+            });
+          }
+        } else {
           finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
             ...threadOpt,
             isStreamBubble: true,
             ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
           });
         }
-      } else {
-        finalMsgId = await this.sendTextSafe(chatId, scrubbed, {
-          ...threadOpt,
-          isStreamBubble: true,
-          ...(choiceMarkup ? { reply_markup: choiceMarkup } : {}),
-        });
+      } else if (this.streamMessageId !== null) {
+        const staleId = this.streamMessageId;
+        this.streamMessageId = null;
+        await this.deleteMessageSafe(chatId, staleId);
+      }
+
+      // Deliver any agent-requested `<aeolus-send-file path="..." />` attachments cleanly
+      for (const fileDir of parsedFiles.files.slice(0, 4)) {
+        const sendRes = await this.sendSafeFileToChat(route, fileDir.path, fileDir.caption);
+        if (!sendRes.ok) {
+          await this.sendTextSafe(chatId, `⚠ Could not attach \`${fileDir.path}\`: ${sendRes.error}`, {
+            ...threadOpt,
+            disableHtml: true,
+          });
+        }
       }
 
       if (pendingMultiState && finalMsgId !== null) {

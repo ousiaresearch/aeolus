@@ -19,6 +19,7 @@ export type CallbackActionKind =
   | "mode_select"
   | "effort_select"
   | "artifact_open"
+  | "artifact_download"
   | "artifact_approve"
   | "artifact_comment"
   | "artifact_send_comments"

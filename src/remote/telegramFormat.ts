@@ -625,7 +625,10 @@ export function simplifyMarkdownForPlainFallback(raw: string): string {
  * - Auto-closes an odd trailing `**` or single `` ` `` outside code fences so preview HTML renders cleanly.
  */
 export function sanitizeStreamingMarkdown(raw: string): string {
-  let out = raw.replace(/<aeolus-choices[\s\S]*$/i, "").trimEnd();
+  let out = raw
+    .replace(/<aeolus-choices[\s\S]*$/i, "")
+    .replace(/<aeolus-send-file[\s\S]*$/i, "")
+    .trimEnd();
   if (!out) return "";
 
   // Check if we are currently inside an unclosed fenced code block

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
+import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
   buildMobileAppHtml,
   MOBILE_ICON_SVG,
@@ -596,6 +597,62 @@ export function createMobileWebFetchHandler(opts: {
           { ok: true, artifact },
           { headers: { "Cache-Control": "no-store" } },
         ),
+      );
+    }
+
+    if (url.pathname === "/api/artifact/download" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const name = url.searchParams.get("name")?.trim() ?? "";
+      const artifact =
+        name && typeof opts.bridge.readArtifact === "function"
+          ? opts.bridge.readArtifact(name)
+          : null;
+      if (!artifact) {
+        return wrap(Response.json({ ok: false, error: "Artifact not found" }, { status: 404 }));
+      }
+      const safeName = artifact.name.replace(/[^\w.-]/g, "_");
+      return wrap(
+        new Response(artifact.content, {
+          headers: {
+            "Content-Type": "text/markdown; charset=utf-8",
+            "Content-Disposition": `attachment; filename="${safeName}"`,
+            "Cache-Control": "no-store",
+          },
+        }),
+      );
+    }
+
+    if (url.pathname === "/api/file" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const reqPath = url.searchParams.get("path")?.trim() ?? "";
+      const snap = opts.bridge.getSnapshot();
+      const resolved = resolveSafeOutboundFile(reqPath, {
+        cwd: snap.cwd,
+        sessionId: snap.sessionId,
+      });
+      if (!resolved.ok) {
+        return wrap(
+          Response.json(
+            { ok: false, error: resolved.error },
+            { status: resolved.error.startsWith("Blocked") ? 403 : 404 },
+          ),
+        );
+      }
+      const safeName = resolved.filename.replace(/[^\w.-]/g, "_");
+      return wrap(
+        new Response(new Uint8Array(resolved.bytes), {
+          headers: {
+            "Content-Type": resolved.mimeType,
+            "Content-Disposition": `attachment; filename="${safeName}"`,
+            "Cache-Control": "no-store",
+          },
+        }),
       );
     }
 

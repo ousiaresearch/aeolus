@@ -19,7 +19,7 @@ export type PromptChannel = "tui" | "telegram" | "pwa" | "cron";
 
 export const PLATFORM_HINTS: Record<PromptChannel, string> = {
   tui: "Surface: local interactive OpenTUI terminal cockpit. Concise editorial Markdown, code blocks, unified diffs, and clickable file:// links are supported.",
-  telegram: "Surface: Telegram mobile chat. Keep responses compact and scannable; avoid wide pipe tables (prefer short bullet lists) and summarize long diffs cleanly.",
+  telegram: "Surface: Telegram mobile chat. Keep responses compact and scannable; avoid wide pipe tables (prefer short bullet lists), summarize long diffs cleanly, and emit <aeolus-send-file path=\"...\" /> to send a file attachment directly.",
   pwa: "Surface: Aeolus Mobile Web PWA. Keep answers focused and mobile-readable; Markdown, code blocks, and concise diffs render cleanly.",
   cron: "Surface: non-interactive scheduled headless run. Work autonomously without asking clarifying questions and emit a concise structured summary.",
 };

@@ -741,7 +741,7 @@ export function buildMobileAppHtml(): string {
       if (c.startLine > 0) for (let ln = c.startLine; ln <= Math.max(c.startLine, c.endLine); ln++) commented.add(ln);
     }
     const lines = artifact.lines || String(artifact.content || "").split("\\n");
-    lines.slice(0, 300).forEach((lnText, idx) => {
+    lines.forEach((lnText, idx) => {
       const lnNum = idx + 1;
       const lineEl = document.createElement("div");
       lineEl.style.cssText = "display:flex;gap:8px;padding:1px 4px;cursor:pointer;border-radius:4px;" + (commented.has(lnNum) ? "background:rgba(255,184,108,0.14)" : "");
@@ -760,6 +760,14 @@ export function buildMobileAppHtml(): string {
       pre.appendChild(lineEl);
     });
     sc.appendChild(pre);
+
+    const dlBtn = document.createElement("a");
+    dlBtn.className = "btn";
+    dlBtn.textContent = "⬇ Download .md";
+    dlBtn.href = "/api/artifact/download?name=" + encodeURIComponent(artifact.name);
+    dlBtn.download = artifact.name;
+    dlBtn.style.textDecoration = "none";
+    actions.appendChild(dlBtn);
 
     if ((artifact.comments || []).length) {
       const cBox = document.createElement("div");
@@ -797,6 +805,14 @@ export function buildMobileAppHtml(): string {
       renderArtifactDetail(sc, artifact.name);
     };
     actions.appendChild(addGenBtn);
+
+    const dlBtn = document.createElement("a");
+    dlBtn.className = "btn";
+    dlBtn.textContent = "⬇ Download .md";
+    dlBtn.href = "/api/artifact/download?name=" + encodeURIComponent(artifact.name);
+    dlBtn.download = artifact.name;
+    dlBtn.style.textDecoration = "none";
+    actions.appendChild(dlBtn);
 
     if ((artifact.comments || []).length) {
       const sendBtn = document.createElement("button");
