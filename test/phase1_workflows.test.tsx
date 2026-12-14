@@ -332,7 +332,10 @@ describe("Phase 1+ Slash busyPolicy, retired hints, bundles & workflows", () => 
     const job = reg.start("echo bg-hello-world", dir, (j) => {
       doneStatus = j.status;
     });
-    await new Promise((r) => setTimeout(r, 120));
+    const deadline = Date.now() + 2500;
+    while (doneStatus !== "done" && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
     expect(doneStatus).toBe("done");
     expect(reg.list().length).toBe(1);
     expect(job.tailLines.some((l) => l.includes("bg-hello-world"))).toBe(true);

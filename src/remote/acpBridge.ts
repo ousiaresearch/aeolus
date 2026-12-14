@@ -416,6 +416,8 @@ export class RemoteAcpBridge {
   private turnSegmentText = "";
   private turnSegmentIndex = 0;
   private turnHadProgressMessages = false;
+  private replayingHistory = false;
+  private promptInFlight = false;
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -606,10 +608,16 @@ export class RemoteAcpBridge {
 
     let sess: AcpNewSessionResult | null = null;
     if (previousSessionId) {
+      this.replayingHistory = true;
       try {
         sess = await client.resumeSession(previousSessionId, this.opts.cwd);
       } catch {
         sess = null;
+      } finally {
+        this.replayingHistory = false;
+        this.turnSegmentText = "";
+        this.turnSegmentIndex = 0;
+        this.turnHadProgressMessages = false;
       }
     }
     if (!sess) {
@@ -742,6 +750,7 @@ export class RemoteAcpBridge {
   private handleSessionUpdate(update: Record<string, unknown>): void {
     const kind = String(update.sessionUpdate ?? "");
     if (kind === "agent_thought_chunk") {
+      if (this.replayingHistory) return;
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       const msg = this.ensureStreamingAssistant();
@@ -753,6 +762,7 @@ export class RemoteAcpBridge {
     }
 
     if (kind === "agent_message_chunk") {
+      if (this.replayingHistory) return;
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       const msg = this.ensureStreamingAssistant();
@@ -775,8 +785,9 @@ export class RemoteAcpBridge {
     }
 
     if (kind === "tool_call" || kind === "tool_call_update") {
+      if (this.replayingHistory) return;
       const msg = this.ensureStreamingAssistant();
-      if (this.turnSegmentText.trim().length > 0) {
+      if (this.promptInFlight && this.turnSegmentText.trim().length > 0) {
         const sealedText = this.turnSegmentText.trim();
         const sealedIdx = this.turnSegmentIndex;
         this.turnSegmentText = "";
@@ -1194,6 +1205,7 @@ export class RemoteAcpBridge {
     this.turnSegmentText = "";
     this.turnSegmentIndex = 0;
     this.turnHadProgressMessages = false;
+    this.promptInFlight = true;
 
     this.state.messages.push({
       id: `usr-${Date.now()}-${this.state.messages.length}`,
@@ -1276,6 +1288,7 @@ export class RemoteAcpBridge {
       this.turnSegmentText = "";
       this.turnSegmentIndex = 0;
       this.turnHadProgressMessages = false;
+      this.promptInFlight = false;
       this.state.activity = "idle";
       this.state.statusNote = res.stopReason === "cancelled" ? "Cancelled" : "Ready";
       this.emit({
@@ -1290,6 +1303,10 @@ export class RemoteAcpBridge {
       return { ok: true, assistantText };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      this.promptInFlight = false;
+      this.turnSegmentText = "";
+      this.turnSegmentIndex = 0;
+      this.turnHadProgressMessages = false;
       if (isCompactCmd && preUsed > 0) {
         this.lastHardPinCompactAtUsed = preUsed;
       }
@@ -1492,7 +1509,16 @@ export class RemoteAcpBridge {
       this.state.sessions.find((s) => s.sessionId === sessionId) ??
       this.state.sessions.find((s) => s.sessionId.startsWith(sessionId));
     const targetId = match?.sessionId ?? sessionId;
-    const sess = await this.client.resumeSession(targetId, match?.cwd ?? this.opts.cwd);
+    this.replayingHistory = true;
+    let sess: AcpNewSessionResult;
+    try {
+      sess = await this.client.resumeSession(targetId, match?.cwd ?? this.opts.cwd);
+    } finally {
+      this.replayingHistory = false;
+      this.turnSegmentText = "";
+      this.turnSegmentIndex = 0;
+      this.turnHadProgressMessages = false;
+    }
     this.alwaysAllowedKeys.clear();
     this.state.messages = [];
     this.state.sessionTitle = match?.title ?? `Session ${targetId.slice(0, 8)}`;

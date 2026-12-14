@@ -1082,6 +1082,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
     const inst = await installAndStartDaemon({
       cwd: dir,
       plistPath,
+      platform: "darwin",
       runCommand: mockRun,
     });
     expect(inst.ok).toBe(true);
@@ -1092,6 +1093,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       plistPath,
       statePath: join(dir, "state.json"),
       pidPath,
+      platform: "darwin",
       runCommand: mockRun,
     });
     expect(stopped.ok).toBe(true);
@@ -1100,6 +1102,7 @@ describe("Mobile Web PWA server, CLI parsing & RemoteControlModal UI", () => {
       plistPath,
       statePath: join(dir, "state.json"),
       pidPath,
+      platform: "darwin",
       runCommand: mockRun,
     });
     expect(removed.ok).toBe(true);

@@ -209,7 +209,8 @@ export class BackgroundJobRegistry {
 
   start(command: string, cwd: string, onUpdate?: (job: BackgroundJob) => void): BackgroundJob {
     const id = `bg-${++this.seq}`;
-    const proc = Bun.spawn(["zsh", "-lc", command], {
+    const shell = Bun.which("bash") ?? Bun.which("zsh") ?? "/bin/sh";
+    const proc = Bun.spawn([shell, "-c", command], {
       cwd,
       stdout: "pipe",
       stderr: "pipe",

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -231,16 +231,52 @@ describe("aeolus-guard context_governor.py", () => {
 });
 
 describe("aeolus-guard plugin validation", () => {
-  test("passes agy plugin validate --strict", () => {
-    const proc = Bun.spawnSync(["agy", "plugin", "validate", "--strict", PLUGIN_DIR], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const stdout = new TextDecoder().decode(proc.stdout);
-    const stderr = new TextDecoder().decode(proc.stderr);
-    if (proc.exitCode !== 0) {
-      throw new Error(`agy plugin validate failed:\n${stdout}\n${stderr}`);
+  test("passes plugin manifest/hook integrity checks (and agy plugin validate --strict when agy is installed)", () => {
+    const manifest = JSON.parse(readFileSync(join(PLUGIN_DIR, "plugin.json"), "utf8")) as {
+      name?: string;
+      version?: string;
+    };
+    expect(manifest.name).toBe("aeolus-guard");
+    expect(typeof manifest.version).toBe("string");
+
+    const hooksRoot = JSON.parse(
+      readFileSync(join(PLUGIN_DIR, "hooks.json"), "utf8"),
+    ) as Record<string, Record<string, unknown>>;
+    const hooksCfg = hooksRoot["aeolus-guard"] ?? {};
+    expect(hooksCfg.PreToolUse).toBeDefined();
+    expect(hooksCfg.PostToolUse).toBeDefined();
+    expect(hooksCfg.PreInvocation).toBeDefined();
+    expect(hooksCfg.Stop).toBeDefined();
+
+    // Verify all bundled Python hooks compile cleanly with python3
+    const pyCompile = Bun.spawnSync(
+      [
+        "python3",
+        "-m",
+        "py_compile",
+        join(PLUGIN_DIR, "hooks", "read_guard.py"),
+        join(PLUGIN_DIR, "hooks", "security_guard.py"),
+        join(PLUGIN_DIR, "hooks", "post_tool_guard.py"),
+        join(PLUGIN_DIR, "hooks", "context_governor.py"),
+        join(PLUGIN_DIR, "hooks", "verify_stop_guard.py"),
+        join(PLUGIN_DIR, "hooks", "token_guard_config.py"),
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(pyCompile.exitCode).toBe(0);
+
+    // Run first-party `agy plugin validate --strict` whenever `agy` CLI is present
+    if (Bun.which("agy")) {
+      const proc = Bun.spawnSync(["agy", "plugin", "validate", "--strict", PLUGIN_DIR], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const stdout = new TextDecoder().decode(proc.stdout);
+      const stderr = new TextDecoder().decode(proc.stderr);
+      if (proc.exitCode !== 0) {
+        throw new Error(`agy plugin validate failed:\n${stdout}\n${stderr}`);
+      }
+      expect(proc.exitCode).toBe(0);
     }
-    expect(proc.exitCode).toBe(0);
   });
 });

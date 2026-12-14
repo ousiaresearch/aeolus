@@ -465,4 +465,99 @@ describe("Hermes-grade Telegram streaming & anti-truncation delivery", () => {
       bridge.close();
     }
   });
+
+  test("suppresses historical session/load replay chunks during resumeSession so new messages never re-send old trail", async () => {
+    let onUpdate: ((u: Record<string, unknown>) => void) | undefined;
+    const bridge = new RemoteAcpBridge({
+      cwd: process.cwd(),
+      estopPath: join(tmpdir(), `aeolus-tgreplay-estop-${Date.now()}`),
+      fetchQuota: async () => ({ fetchedAt: Date.now(), groups: [] }),
+      createClient: (clientOpts: AcpClientOptions): AcpClientLike => {
+        onUpdate = (u) => clientOpts.onSessionUpdate?.("sess-old-1", u);
+        return {
+          async start() {
+            return { protocolVersion: 1, agentInfo: { name: "mock-acp", version: "1.5.30" } };
+          },
+          async newSession() {
+            return { sessionId: "sess-boot-fresh" };
+          },
+          async listSessions() {
+            return [];
+          },
+          async resumeSession(id) {
+            // Simulate agy acp replaying 2 historical turns during session/load
+            onUpdate?.({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "HISTORICAL_TURN_1_PROSE" },
+            });
+            onUpdate?.({
+              sessionUpdate: "tool_call",
+              toolCallId: "old-tc-1",
+              title: "read_file",
+              status: "completed",
+            });
+            onUpdate?.({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "HISTORICAL_TURN_2_PROSE" },
+            });
+            return { sessionId: id };
+          },
+          async setModel() {},
+          async setMode() {},
+          async prompt() {
+            onUpdate?.({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Brand-new fresh answer only." },
+            });
+            return { stopReason: "end_turn" };
+          },
+          cancel() {},
+          respondPermission() {},
+          close() {},
+        };
+      },
+    });
+    await bridge.start();
+
+    const apiCalls: Array<{ method: string; body: Record<string, unknown> }> = [];
+    let msgSeq = 600;
+    const apiCall: TelegramApiCaller = async (method, body = {}) => {
+      apiCalls.push({ method, body });
+      if (method === "sendMessage") return { ok: true, result: { message_id: ++msgSeq } as never };
+      return { ok: true, result: true as never };
+    };
+
+    const gw = new TelegramGateway({
+      token: "123:test",
+      allowedUsers: ["42"],
+      bridge,
+      receiptsPath: join(tempDir, "receipts-replay.json"),
+      streamingTransport: "auto",
+      streamDebounceMs: 0,
+      apiCall,
+    });
+    // Pre-bind route to the previous session (simulating /restart persistence)
+    (gw as unknown as { routeSessions: Map<string, string> }).routeSessions.set("42", "sess-old-1");
+    gw.start();
+
+    try {
+      await gw.handleUpdate({
+        update_id: 77,
+        message: { message_id: 77, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "hello after restart" },
+      });
+      await gw.waitForIdle();
+
+      const allTexts = apiCalls
+        .filter((c) => c.method === "sendMessage" || c.method === "sendMessageDraft")
+        .map((c) => String(c.body.text ?? ""));
+      expect(allTexts.some((t) => t.includes("HISTORICAL_TURN_1_PROSE"))).toBe(false);
+      expect(allTexts.some((t) => t.includes("HISTORICAL_TURN_2_PROSE"))).toBe(false);
+      const sentMsgs = apiCalls.filter((c) => c.method === "sendMessage").map((c) => String(c.body.text ?? ""));
+      expect(sentMsgs).toHaveLength(1);
+      expect(sentMsgs[0]).toContain("Brand-new fresh answer only.");
+    } finally {
+      gw.stop();
+      bridge.close();
+    }
+  });
 });

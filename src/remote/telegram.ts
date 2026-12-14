@@ -1542,6 +1542,8 @@ export class TelegramGateway {
       this.startTyping(route.chatId, route.threadId);
       try {
         await this.ensureSessionForRoute(route);
+        await this.bridgeEventQueue;
+        this.resetStreamState();
         const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text.trim());
         const hardCheck =
           !isCompactCmd && typeof this.opts.bridge.shouldAutoCompactHardPin === "function"
