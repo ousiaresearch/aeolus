@@ -1506,10 +1506,11 @@ export class RemoteAcpBridge {
    */
   async runProactiveCheckIn(
     pulsePrompt: string,
-    opts?: { timeoutMs?: number },
+    opts?: { timeoutMs?: number; requireUrgent?: boolean },
   ): Promise<{
     ok: boolean;
     silent: boolean;
+    urgent?: boolean;
     text: string;
     message?: BridgeMessage;
     error?: string;
@@ -1577,10 +1578,19 @@ export class RemoteAcpBridge {
         return { ok: true, silent: true, text: "" };
       }
 
+      if (opts?.requireUrgent && !parsed.urgent) {
+        return { ok: true, silent: true, urgent: false, text: "" };
+      }
+
+      const finalText =
+        parsed.urgent && !parsed.text.startsWith("🚨")
+          ? `🚨 ${parsed.text}`
+          : parsed.text;
+
       const msg: BridgeMessage = {
         id: `proactive-${Date.now()}-${this.state.messages.length}`,
         role: "assistant",
-        content: parsed.text,
+        content: finalText,
         toolCalls: capturedTools,
         modelBadge: this.state.currentModelId || undefined,
         timestamp: Date.now(),
@@ -1590,7 +1600,13 @@ export class RemoteAcpBridge {
       this.state.messages.push(msg);
       this.emit({ type: "proactive_message", message: msg });
       this.broadcastSnapshot();
-      return { ok: true, silent: false, text: parsed.text, message: msg };
+      return {
+        ok: true,
+        silent: false,
+        ...(parsed.urgent ? { urgent: true } : {}),
+        text: finalText,
+        message: msg,
+      };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       this.proactiveTurnActive = false;

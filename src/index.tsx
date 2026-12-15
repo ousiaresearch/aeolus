@@ -59,6 +59,7 @@ import {
 } from "./store/onboarding.js";
 import { applyPresenceCommand } from "./store/proactive.js";
 import { applyProfileEnv, parseProfileName, resolveProfilePaths } from "./store/profile.js";
+import { applyWatchCommand, evaluateDueWatchProbes } from "./store/watchProbes.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
 import { getAllThemes } from "./themes/builtins.js";
@@ -77,6 +78,7 @@ Usage:
   aeolus presence [status|on|off|quiet|tz|interval|idle|cap|mode] Manage proactive companion/ops presence
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus fleet [status|start|stop|pause|unpause|logs] View & control all Aeolus agent profiles
+  aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
@@ -691,6 +693,29 @@ async function main() {
     }
 
     console.log("Usage: aeolus fleet [status | start <name> | stop <name> | pause <name> | unpause <name> | logs <name>]");
+    return;
+  }
+
+  if (opts.command === "watch") {
+    const outcome = applyWatchCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    if (outcome.runTarget) {
+      const report = await evaluateDueWatchProbes({
+        forceAll: outcome.runTarget === "all",
+        targetNameOrId: outcome.runTarget === "all" ? undefined : outcome.runTarget,
+      });
+      if (report.checkedCount === 0) {
+        console.log("No matching watch probes to run.");
+        return;
+      }
+      for (const r of report.results) {
+        const icon = r.outcome.ok ? "🟢" : "🔴";
+        const evTag = r.event ? ` [${r.event.eventType.toUpperCase()}]` : "";
+        console.log(`${icon} ${r.probe.name} (${r.probe.kind}): ${r.outcome.summary}${evTag}`);
+      }
+      return;
+    }
+    console.log(outcome.message);
+    if (!outcome.ok) process.exit(1);
     return;
   }
 

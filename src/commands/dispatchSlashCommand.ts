@@ -53,6 +53,7 @@ import {
   spawnFleetAgent,
 } from "../store/fleet.js";
 import { applyPresenceCommand } from "../store/proactive.js";
+import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
   appendMemoryFact,
   augmentCompactPromptWithAnchors,
@@ -362,6 +363,30 @@ export async function dispatchSlashCommand(
         ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
         : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/onboard` (chat hatch) or `/setup identity` to create one.",
     });
+    return { handled: true };
+  }
+  if (lower === "/watch") {
+    const outcome = applyWatchCommand(arg, { cwd });
+    if (outcome.runTarget) {
+      showToast("🛰 Running zero-token watch probe(s)…", "info");
+      const report = await evaluateDueWatchProbes({
+        forceAll: outcome.runTarget === "all",
+        targetNameOrId: outcome.runTarget === "all" ? undefined : outcome.runTarget,
+      });
+      const text =
+        report.checkedCount === 0
+          ? "No matching watch probes to run."
+          : [
+              `🛰 Watch Probe Results (${report.checkedCount} checked · ${report.events.length} event(s)):`,
+              ...report.results.map(
+                (r) =>
+                  `- ${r.outcome.ok ? "🟢" : "🔴"} ${r.probe.name}: ${r.outcome.summary}${r.event ? ` [${r.event.eventType.toUpperCase()}]` : ""}`,
+              ),
+            ].join("\n");
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text });
+      return { handled: true };
+    }
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
     return { handled: true };
   }
   if (lower === "/fleet" || lower === "/spawn") {

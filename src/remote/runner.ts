@@ -3,8 +3,19 @@ import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
-import { runProactiveDreamTick, runProactivePresenceTick } from "../store/proactive.js";
+import {
+  canDeliverUrgentInQuietHours,
+  isWithinQuietHours,
+  loadProactivePresence,
+  recordUrgentBreakGlassDelivery,
+  runProactiveDreamTick,
+  runProactivePresenceTick,
+} from "../store/proactive.js";
 import { getActiveProfile } from "../store/profile.js";
+import {
+  buildWatchAlertPulsePrompt,
+  evaluateDueWatchProbes,
+} from "../store/watchProbes.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
   acquireDaemonPidLock,
@@ -512,45 +523,88 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       });
   }, 60_000);
 
-  // Proactive presence ticker (60s deterministic gate; invokes live ACP session only when due)
+  // Proactive presence, watch probes & dream consolidation ticker (60s deterministic gate)
   let proactiveTicking = false;
   proactiveTimer = setInterval(() => {
     if (proactiveTicking) return;
     proactiveTicking = true;
-    void runProactivePresenceTick({
-      dir: bridge.getOnboardingDir(),
-      estopActive: isEstopActive(),
-      bridgeBusy: bridge.isBusy(),
-      invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
-      onDeliver: async (text, file) => {
-        console.log(
-          `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
-        );
-        if (tgGateway) {
-          await tgGateway.notifyOwners(text);
+    const dir = bridge.getOnboardingDir();
+    void (async () => {
+      // 1. Zero-token watch probes (only wakes the LLM on confirmed failure/recovery/change)
+      if (!isEstopActive()) {
+        const watchReport = await evaluateDueWatchProbes({ dir });
+        if (watchReport.events.length > 0 && !bridge.isBusy()) {
+          const now = new Date();
+          const pFile = loadProactivePresence(dir);
+          const inQuiet = Boolean(
+            pFile && isWithinQuietHours(now, pFile.config.quietHours, pFile.config.timezone),
+          );
+          if (!inQuiet) {
+            const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
+            const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
+            if (wRes.ok && !wRes.silent && wRes.text) {
+              console.log(`[watch] delivered triage alert for ${watchReport.events.length} event(s)`);
+              if (tgGateway) await tgGateway.notifyOwners(wRes.text);
+              void relayProactiveNotification(wRes.text);
+            }
+          } else {
+            const urgentEvents = watchReport.events.filter((e) => e.urgent);
+            const urgentGate = canDeliverUrgentInQuietHours(pFile, now);
+            if (urgentEvents.length > 0 && urgentGate.allowed) {
+              const prompt = buildWatchAlertPulsePrompt(urgentEvents, {
+                inQuietHours: true,
+                allowUrgentBreakGlass: true,
+              });
+              const wRes = await bridge.runProactiveCheckIn(prompt, {
+                timeoutMs: 90_000,
+                requireUrgent: true,
+              });
+              if (wRes.ok && !wRes.silent && wRes.text) {
+                recordUrgentBreakGlassDelivery(urgentGate.localDate, wRes.text, dir, now);
+                console.log(`[watch] 🚨 delivered urgent quiet-hours alert`);
+                if (tgGateway) await tgGateway.notifyOwners(wRes.text);
+                void relayProactiveNotification(wRes.text);
+              }
+            }
+          }
         }
-        void relayProactiveNotification(text);
-      },
-    })
-      .then(async (res) => {
-        if (res.ran && res.silent) {
-          console.log(`[presence] silent tick (${res.reason})`);
-        } else if (res.ran && res.status === "error") {
-          console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
-        }
-        // Quiet background dream consolidation (runs safely even during quiet hours, 0 user pings)
-        const snap = bridge.getSnapshot();
-        const dreamRes = await runProactiveDreamTick({
-          messages: snap.messages,
-          dir: bridge.getOnboardingDir(),
-          estopActive: isEstopActive(),
-          bridgeBusy: bridge.isBusy(),
-        });
-        if (dreamRes.ran && dreamRes.result?.changed) {
-          console.log(`[dream] ${dreamRes.result.message}`);
-          bridge.broadcastSnapshot();
-        }
-      })
+      }
+
+      // 2. Scheduled cadence proactive presence check-in
+      const res = await runProactivePresenceTick({
+        dir,
+        estopActive: isEstopActive(),
+        bridgeBusy: bridge.isBusy(),
+        invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+        onDeliver: async (text, file) => {
+          console.log(
+            `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
+          );
+          if (tgGateway) {
+            await tgGateway.notifyOwners(text);
+          }
+          void relayProactiveNotification(text);
+        },
+      });
+      if (res.ran && res.silent) {
+        console.log(`[presence] silent tick (${res.reason})`);
+      } else if (res.ran && res.status === "error") {
+        console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+      }
+
+      // 3. Quiet background dream consolidation (safe even during quiet hours, 0 user pings)
+      const snap = bridge.getSnapshot();
+      const dreamRes = await runProactiveDreamTick({
+        messages: snap.messages,
+        dir,
+        estopActive: isEstopActive(),
+        bridgeBusy: bridge.isBusy(),
+      });
+      if (dreamRes.ran && dreamRes.result?.changed) {
+        console.log(`[dream] ${dreamRes.result.message}`);
+        bridge.broadcastSnapshot();
+      }
+    })()
       .catch((err) => {
         console.error(
           `[presence] tick error: ${err instanceof Error ? err.message : String(err)}`,

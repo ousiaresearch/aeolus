@@ -254,6 +254,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/watch",
+    usage: "[list|add <name> <url|cmd> [--urgent] [--every <m>]|run [name]|urgent <name> on|off|toggle <name>|rm <name>]",
+    desc: "Manage zero-token HTTP/command watch probes (wakes agent only on failure/change)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/handoff",
     usage: "[note]",
     desc: "Write a secret-redacted .agy/handoffs/ checkpoint for seamless continuation",

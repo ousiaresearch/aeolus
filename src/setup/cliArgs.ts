@@ -137,6 +137,7 @@ export interface ParsedCliArgs {
     | "presence"
     | "spawn"
     | "fleet"
+    | "watch"
     | "remote"
     | "gateway"
     | "daemon"
@@ -534,6 +535,7 @@ export function parseCliArgs(
     first === "presence" ||
     first === "spawn" ||
     first === "fleet" ||
+    first === "watch" ||
     first === "search" ||
     first === "insights" ||
     first === "schedule" ||
@@ -642,6 +644,7 @@ export function parseCliArgs(
       command === "presence" ||
       command === "spawn" ||
       command === "fleet" ||
+      command === "watch" ||
       command === "search" ||
       command === "insights" ||
       command === "schedule" ||

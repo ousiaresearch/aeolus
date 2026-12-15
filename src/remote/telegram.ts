@@ -80,6 +80,7 @@ import {
 import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
+import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import { buildPlanWorkflowPrompt, runColdBtwQuestion } from "../store/workflows.js";
 import { fmtTokens } from "../utils/format.js";
 import type { BridgeEvent, PendingApproval, RemoteAcpBridge } from "./acpBridge.js";
@@ -325,6 +326,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
+  { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -3306,6 +3308,47 @@ export class TelegramGateway {
         return;
       }
       await this.sendTextSafe(chatId, this.scrub(handleMemorySubcommand(arg, cmd === "/remember")), threadOpt);
+      return;
+    }
+
+    if (cmd === "/watch") {
+      const dir = this.opts.bridge.getOnboardingDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "list").toLowerCase();
+      const isMutating = sub === "add" || sub === "rm" || sub === "remove" || sub === "del" || sub === "toggle" || sub === "on" || sub === "off" || sub === "urgent";
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Modifying `/watch` probes is restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyWatchCommand(arg, { dir, cwd: snap.cwd });
+      if (outcome.runTarget) {
+        await this.sendTextSafe(chatId, "🛰 Running zero-token watch probe(s)…", threadOpt);
+        void evaluateDueWatchProbes({
+          dir,
+          forceAll: outcome.runTarget === "all",
+          targetNameOrId: outcome.runTarget === "all" ? undefined : outcome.runTarget,
+        }).then(async (report) => {
+          if (report.checkedCount === 0) {
+            await this.sendTextSafe(chatId, "No matching watch probes to run.", threadOpt);
+            return;
+          }
+          const lines = [
+            `🛰 **Watch Probe Results** (${report.checkedCount} checked · ${report.events.length} event(s))`,
+            ...report.results.map((r) => {
+              const icon = r.outcome.ok ? "🟢" : "🔴";
+              const evTag = r.event ? ` · **${r.event.eventType.toUpperCase()}**` : "";
+              return `- ${icon} **${r.probe.name}**: ${r.outcome.summary}${evTag}`;
+            }),
+          ];
+          await this.sendTextSafe(chatId, this.scrub(lines.join("\n")), threadOpt);
+        });
+        return;
+      }
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
       return;
     }
 

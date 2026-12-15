@@ -61,6 +61,10 @@ export interface ProactivePresenceConfig {
   dreamMinIdleMinutes?: number;
   /** Minimum minutes between automatic dream consolidations (default: 360 = 6h) */
   dreamIntervalMinutes?: number;
+  /** Allow `<aeolus-urgent />` P0 break-glass during quiet hours (default: true for ops, false for companion) */
+  allowUrgentInQuietHours?: boolean;
+  /** Maximum urgent quiet-hours break-glass pages per local day (default: 2) */
+  maxUrgentPerDay?: number;
 }
 
 export interface ProactivePresenceRuntime {
@@ -80,6 +84,8 @@ export interface ProactivePresenceRuntime {
   lastDreamAt?: string;
   lastDreamFingerprint?: string;
   totalDreams?: number;
+  urgentDeliveredDay?: string;
+  urgentDeliveredToday?: number;
 }
 
 export interface ProactivePresenceFile {
@@ -121,6 +127,7 @@ export interface ProactiveGateDecision {
 export interface ParsedProactiveReply {
   silent: boolean;
   text: string;
+  urgent?: boolean;
 }
 
 export interface LocalClockParts {
@@ -383,6 +390,8 @@ export function getDefaultProactiveConfig(
       dreamEnabled: true,
       dreamMinIdleMinutes: 45,
       dreamIntervalMinutes: 360,
+      allowUrgentInQuietHours: true,
+      maxUrgentPerDay: 2,
     };
   }
 
@@ -400,6 +409,8 @@ export function getDefaultProactiveConfig(
       dreamEnabled: true,
       dreamMinIdleMinutes: 45,
       dreamIntervalMinutes: 360,
+      allowUrgentInQuietHours: false,
+      maxUrgentPerDay: 2,
     };
   }
 
@@ -416,6 +427,8 @@ export function getDefaultProactiveConfig(
     dreamEnabled: true,
     dreamMinIdleMinutes: 45,
     dreamIntervalMinutes: 360,
+    allowUrgentInQuietHours: false,
+    maxUrgentPerDay: 2,
   };
 }
 
@@ -468,6 +481,11 @@ function sanitizeConfig(raw: unknown, fallbackMode = "companion", dir = AEOLUS_D
     dreamEnabled: typeof r.dreamEnabled === "boolean" ? r.dreamEnabled : (modeBase.dreamEnabled ?? true),
     dreamMinIdleMinutes: num(r.dreamMinIdleMinutes, modeBase.dreamMinIdleMinutes ?? 45, 5, 24 * 60),
     dreamIntervalMinutes: num(r.dreamIntervalMinutes, modeBase.dreamIntervalMinutes ?? 360, 15, 7 * 24 * 60),
+    allowUrgentInQuietHours:
+      typeof r.allowUrgentInQuietHours === "boolean"
+        ? r.allowUrgentInQuietHours
+        : (modeBase.allowUrgentInQuietHours ?? false),
+    maxUrgentPerDay: num(r.maxUrgentPerDay, modeBase.maxUrgentPerDay ?? 2, 0, 10),
     ...(typeof r.customGuidance === "string" && r.customGuidance.trim()
       ? { customGuidance: r.customGuidance.trim().slice(0, 500) }
       : {}),
@@ -498,6 +516,9 @@ function sanitizeRuntime(raw: unknown): ProactivePresenceRuntime {
     lastDreamFingerprint:
       typeof r.lastDreamFingerprint === "string" ? r.lastDreamFingerprint : undefined,
     totalDreams: nonNegInt(r.totalDreams),
+    urgentDeliveredDay:
+      typeof r.urgentDeliveredDay === "string" ? r.urgentDeliveredDay : undefined,
+    urgentDeliveredToday: nonNegInt(r.urgentDeliveredToday),
   };
 }
 
@@ -742,7 +763,8 @@ export function evaluateProactiveGate(
 }
 
 /**
- * Parses an agent's proactive pulse reply and detects the silent escape hatch.
+ * Parses an agent's proactive pulse reply and detects both `<aeolus-silent />` and
+ * `<aeolus-urgent />` break-glass tags cleanly.
  */
 export function parseProactiveReply(rawText: string): ParsedProactiveReply {
   const trimmed = rawText.trim();
@@ -750,9 +772,12 @@ export function parseProactiveReply(rawText: string): ParsedProactiveReply {
 
   // Strip explicit <aeolus-silent /> or <aeolus-silent>...</aeolus-silent> tags
   const hadSilentTag = /<aeolus-silent\b[^>]*\/?>(?:[\s\S]*?<\/aeolus-silent>)?/i.test(trimmed);
+  const hadUrgentTag = /<aeolus-urgent\b[^>]*\/?>(?:[\s\S]*?<\/aeolus-urgent>)?/i.test(trimmed);
   const cleaned = trimmed
     .replace(/<aeolus-silent\b[^>]*>[\s\S]*?<\/aeolus-silent>/gi, "")
     .replace(/<aeolus-silent\b[^>]*\/?>/gi, "")
+    .replace(/<aeolus-urgent\b[^>]*>([\s\S]*?)<\/aeolus-urgent>/gi, "$1")
+    .replace(/<aeolus-urgent\b[^>]*\/?>/gi, "")
     .trim();
 
   if (!cleaned) {
@@ -764,7 +789,54 @@ export function parseProactiveReply(rawText: string): ParsedProactiveReply {
   if (/^(?:NO_CHECKIN|HEARTBEAT_OK|\[SILENT\]|<silent\s*\/?>)$/i.test(cleaned)) {
     return { silent: true, text: "" };
   }
-  return { silent: false, text: cleaned };
+  return hadUrgentTag ? { silent: false, text: cleaned, urgent: true } : { silent: false, text: cleaned };
+}
+
+/**
+ * Checks whether an urgent P0 watch alert is allowed to wake the user during quiet hours.
+ */
+export function canDeliverUrgentInQuietHours(
+  file: ProactivePresenceFile | null,
+  now = new Date(),
+): { allowed: boolean; localDate: string; reason: string } {
+  if (!file) {
+    const clock = getLocalClockParts(now, resolveTimeZone());
+    return { allowed: false, localDate: clock.date, reason: "Proactive presence not configured" };
+  }
+  const clock = getLocalClockParts(now, file.config.timezone);
+  if (!file.config.allowUrgentInQuietHours) {
+    return { allowed: false, localDate: clock.date, reason: "Quiet-hours urgent break-glass is disabled" };
+  }
+  const maxUrgent = file.config.maxUrgentPerDay ?? 2;
+  const used =
+    file.runtime.urgentDeliveredDay === clock.date ? (file.runtime.urgentDeliveredToday ?? 0) : 0;
+  if (maxUrgent <= 0 || used >= maxUrgent) {
+    return {
+      allowed: false,
+      localDate: clock.date,
+      reason: `Urgent break-glass cap reached (${used}/${maxUrgent} on ${clock.date})`,
+    };
+  }
+  return { allowed: true, localDate: clock.date, reason: "Urgent break-glass permitted" };
+}
+
+export function recordUrgentBreakGlassDelivery(
+  localDate: string,
+  preview: string,
+  dir = AEOLUS_DIR,
+  now = new Date(),
+): void {
+  const existing = loadProactivePresence(dir);
+  if (!existing) return;
+  const rt = existing.runtime;
+  if (rt.urgentDeliveredDay !== localDate) {
+    rt.urgentDeliveredDay = localDate;
+    rt.urgentDeliveredToday = 0;
+  }
+  rt.urgentDeliveredToday = (rt.urgentDeliveredToday ?? 0) + 1;
+  rt.lastDeliveredAt = now.toISOString();
+  rt.lastPreview = redactSecrets(preview.trim()).slice(0, 140);
+  saveProactivePresence(existing, dir);
 }
 
 function formatIdleDuration(minutes: number | null): string {
@@ -1264,6 +1336,7 @@ export function formatProactiveStatusCard(
     `- Cadence: every \`${config.intervalMinutes}m\` when idle \`≥${config.minIdleMinutes}m\` · Daily cap: \`${deliveredToday}/${config.maxPerDay}\``,
     `- Anti-spam: unanswered streak \`${runtime.consecutiveUnanswered}/${config.maxConsecutiveUnanswered || "∞"}\` · Totals: \`${runtime.totalDelivered}\` sent / \`${runtime.totalSilent}\` silent`,
     `- Dream memory: \`${config.dreamEnabled !== false ? "ON" : "OFF"}\` (safe auto-write + audit · \`${openThreads.length}\` open thread(s) · \`${runtime.totalDreams ?? 0}\` runs)`,
+    `- Urgent break-glass (quiet hours): \`${config.allowUrgentInQuietHours ? `ON (max ${config.maxUrgentPerDay ?? 2}/day)` : "OFF"}\``,
     `- Next gate: ${gate.shouldRun ? "`due on next tick`" : `\`${gate.status}\` (${gate.reason})`}`,
   ];
   if (config.customGuidance) {
@@ -1319,6 +1392,35 @@ export function applyPresenceCommand(
       triggerPing: true,
       file: loadProactivePresence(dir),
     };
+  }
+
+  if (sub === "urgent") {
+    const v = rest.toLowerCase();
+    if (v === "on" || v === "enable") {
+      const updated = updateProactiveConfig((cur) => ({ ...cur, allowUrgentInQuietHours: true }), {
+        dir,
+        defaultMode,
+        now,
+      });
+      return {
+        ok: true,
+        message: `🚨 Quiet-hours \`<aeolus-urgent />\` break-glass **enabled** (max \`${updated.config.maxUrgentPerDay ?? 2}/day\`).`,
+        file: updated,
+      };
+    }
+    if (v === "off" || v === "disable") {
+      const updated = updateProactiveConfig((cur) => ({ ...cur, allowUrgentInQuietHours: false }), {
+        dir,
+        defaultMode,
+        now,
+      });
+      return {
+        ok: true,
+        message: "🌙 Quiet-hours `<aeolus-urgent />` break-glass **disabled** (strict quiet hours).",
+        file: updated,
+      };
+    }
+    return { ok: false, message: "Usage: `/presence urgent on` or `/presence urgent off`." };
   }
 
   if (sub === "dream") {
