@@ -1,6 +1,6 @@
 # Aeolus — Product & Architecture Roadmap
 
-> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.1.0-rc3`) and active Phase 5 explorations.
+> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc1`) and upcoming explorations.
 
 ---
 
@@ -68,15 +68,29 @@
 
 ---
 
-## Phase 5 (Active) — First-Party Brain, First-Class Tooling & Voice
+## Phase 5 (Shipped in `v0.2.0-rc1`) — First-Party Brain, 28-Tool MCP Hub, Deep Recall, Autonomous Missions & Multi-Channel Reach
 
-All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** — while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
+All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** with **zero extra runtime npm dependencies**, while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
 
-- **Tool Secrets Vault & Connector Registry (`aeolus tools` / `/tools`):** Profile-scoped `0o600` credential vault (shielded from model reads/exfiltration by `aeolus-guard`) with 1-command setup for optional BYO tooling keys (voice, search, calendar, ops, dev) alongside zero-key defaults.
-- **Voice Presence (`/voice`):** Natural voice-note replies on Telegram (`sendVoice` OGG/Opus waveforms) and Mobile Web PWA — supporting `off | mirror | always | checkins` modes with BYO **ElevenLabs / OpenAI TTS** plus zero-key local/free fallback (`edge-tts` / `piper` / `say`).
-- **Specialist Toolkits:** Curated tool connectors giving each of the 7 archetypes dedicated hands (`researcher` search/ingest, `companion` voice + calendar/briefs, `ops` alert relays, `gamedev`/`engineer` playtesting & issue trackers).
-- **Inter-Agent Fleet Coordination:** Structured task delegation and status handoffs between spawned profiles (`ops` → `engineer`, `companion` → `researcher`) with hop limits and attribution.
-- **OpenTUI Visual Parity & Release Automation:** Interactive `/onboard` & `/fleet` TUI modals, CI-built standalone binaries, and Homebrew formula SHA-256 sync.
+### Tooling, Connectors, Voice & First-60s Ergonomics
+- **Tool Secrets Vault & 28-Tool Built-In `aeolus-tools` MCP (`aeolus tools` / `/tools`):** Profile-scoped `0o600` credential vault shielded by `aeolus-guard`, powering 28 native MCP tools across web search, SSRF-guarded scraping, calendar, Resend email, Linear, GitHub, RSS/weather, headless Chrome CDP, visual cards, recall, missions, journal, people, flows, council, and fleet relay.
+- **Native Composio v3 OAuth Hub (`/connect`):** Zero-dependency OAuth broker connecting 500+ external apps (Gmail, Slack, Notion, Linear, Calendar, GitHub) directly through `aeolus-tools`.
+- **Voice Presence & Natural-Language Reminders (`/voice`, `/remind`):** Native OGG/Opus voice-note replies (`off|mirror|always|checkins|flow`) via ElevenLabs/OpenAI or zero-key `edge-tts`/local TTS, plus natural-language reminders with inline snooze/done buttons.
+- **45-Second Guided `aeolus init`, 7 Starter Packs, `/project`, Daily Briefing & Multi-Specialist Council:** One-command guided setup (`aeolus init`), shareable Specialist Packs (`/packs`), multi-project workspace switcher (`/project`), daily digests (`/briefing`), `/doctor --fix`, `/memory timeline|digest`, and multi-specialist `/council`.
+
+### The `v0.2.0-rc1` 12-Pillar Expansion
+- **Wave 1 — Companion Depth & Knowledge Vault:** Companion Journal + Voice-to-Vault (`/journal`, streaks, mood/energy), People & Commitments Graph (`/people`, `owed_by_me`/`owed_to_me`), and Rich Document & Folder Recall (pure-TS `.pdf`/`.docx`/`.gitignore`-aware recursive folder ingestion into FTS5 `recall.db`).
+- **Wave 2 — Visual Intelligence & Raw Chrome CDP:** Zero-dependency headless Chrome/Chromium CDP tool (`aeolus_browser` with strict SSRF-safe defaults + opt-in localhost), Elemental Visual Cards (`aeolus_render`, `/briefing --card` 2x retina PNG dashboards & SVG flowcharts), and inline image previews across Telegram (`sendPhoto`) and Mobile Web PWA (`/api/file?inline=1`).
+- **Wave 3 — Multi-Channel Reach & Composable Autonomy:** Native Discord Bridge (`aeolus discord` via pure-Bun Gateway v10 + REST v10, Buttons, `4014` intent fallback, pure DM YOLO), Event-Driven Flows (`/flow` chaining watch/webhook/mission/schedule triggers), Smart Quota & Pool Autopilot (`/quota` reserve floors + pool pivots), and Isolated Worktree Missions (`--worktree` + 1-tap Merge/Diff/Discard).
+- **Wave 4 — Trust, Portability & Spaceship Cockpit:** Audited Skill Installer (`aeolus skill`, 5 Grade-A built-in recipes + fail-closed `SG-01`..`SG-12` sandbox), Encrypted Portable Backup (`aeolus backup`, `AES-256`-GCM + `scrypt` + atomic SQLite `VACUUM INTO`, secrets excluded by default), and Live TUI Mission Control Overlay (`/hub` / `Alt+H` 5-tab cockpit).
+
+---
+
+## Phase 6 (Next) — Community Ecosystem & Production Hardening
+
+- **Community Specialist & Skill Registry:** Signed community-submitted `.aeolus-pack.json` and Grade-A skill bundles with transparent security audit reports.
+- **Cross-Machine Fleet Sync:** Encrypted profile sync and federated fleet coordination across laptops and VPS instances.
+- **Expanded Visual & Audio Workflows:** Interactive diagram iteration, rich artifact annotations across Discord/Telegram/PWA, and deeper voice session ergonomics.
 
 ---
 

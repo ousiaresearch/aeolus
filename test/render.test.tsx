@@ -102,7 +102,9 @@ describe("OpenTUI Antigravity Elemental Cockpit rendering", () => {
       expect(frame).toContain(expected);
       setup.renderer.destroy();
     }
+  }, 45000);
 
+  test("renders Permission modal", async () => {
     const permSetup = await testRender(
       <App
         cwd="/Users/johannross/Projects/aeolus"
