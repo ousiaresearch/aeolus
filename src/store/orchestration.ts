@@ -322,12 +322,17 @@ async function runCommandInCwd(
   }
 }
 
+export type ScheduleCustomExecutor = (
+  job: ScheduledAutomation,
+) => Promise<{ exitCode: number; stdout: string; stderr: string } | null>;
+
 export async function runScheduledAutomation(
   job: ScheduledAutomation,
   options: {
     filePath?: string;
     estopPath?: string;
     runner?: ScheduleCommandRunner;
+    customExecutor?: ScheduleCustomExecutor;
   } = {},
 ): Promise<AutomationRunResult> {
   const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
@@ -347,19 +352,22 @@ export async function runScheduledAutomation(
     return { job: updated, ok: false, skippedEstop: true, output: updated.lastOutputPreview };
   }
 
-  const res = await runner(
-    [
-      "agy",
-      "-p",
-      job.prompt,
-      "--model",
-      job.model,
-      "--effort",
-      job.effort,
-      "--disable-slash-commands",
-    ],
-    job.cwd,
-  );
+  const customRes = options.customExecutor ? await options.customExecutor(job) : null;
+  const res =
+    customRes ??
+    (await runner(
+      [
+        "agy",
+        "-p",
+        job.prompt,
+        "--model",
+        job.model,
+        "--effort",
+        job.effort,
+        "--disable-slash-commands",
+      ],
+      job.cwd,
+    ));
 
   const safeOut = redactSecrets((res.stdout || res.stderr || "").trim());
   const ok = res.exitCode === 0;
@@ -383,6 +391,7 @@ export async function tickDueSchedules(
     filePath?: string;
     estopPath?: string;
     runner?: ScheduleCommandRunner;
+    customExecutor?: ScheduleCustomExecutor;
     now?: Date;
     onRun?: (result: AutomationRunResult) => void;
   } = {},
@@ -395,6 +404,7 @@ export async function tickDueSchedules(
       filePath,
       estopPath: options.estopPath,
       runner: options.runner,
+      customExecutor: options.customExecutor,
     });
     results.push(res);
     options.onRun?.(res);

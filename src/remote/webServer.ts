@@ -17,6 +17,13 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
+import {
+  applyBriefingCommand,
+  buildDailyBriefing,
+  formatDailyBriefing,
+} from "../store/briefing.js";
+import { formatMemoryDigest, formatMemoryTimeline } from "../store/dream.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
   listFleetProfiles,
@@ -28,6 +35,7 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
+import { runFleetCouncil } from "../store/fleetCouncil.js";
 import {
   applyPackCommand,
   listInstalledPacks,
@@ -483,6 +491,26 @@ async function dispatchRemoteAction(
       if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: outcome.ok, message: outcome.message };
     }
+    case "fleet_council": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const question = typeof payload.question === "string" ? payload.question.trim() : "";
+      const seats = Array.isArray(payload.seats)
+        ? payload.seats.filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+        : undefined;
+      if (!question) {
+        return { ok: false, message: "Usage: fleet_council requires `question`." };
+      }
+      const res = await runFleetCouncil({
+        question,
+        seats: seats && seats.length > 0 ? seats : undefined,
+        skipSynthesis: Boolean(payload.skipSynthesis),
+        cwd: snap.cwd,
+        dir,
+      });
+      return { ok: res.ok, message: res.message };
+    }
     case "fleet_ask": {
       const snap = bridge.getSnapshot();
       const profile = typeof payload.profile === "string" ? payload.profile.trim() : "";
@@ -525,6 +553,53 @@ async function dispatchRemoteAction(
         packSource: packSource || undefined,
         cwd: snap.cwd,
       });
+      return { ok: res.ok, message: res.message };
+    }
+    case "doctor_fix": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const fixed = await runDoctorAutoFix({ cwd: snap.cwd, profileDir: dir });
+      return { ok: fixed.ok, message: formatDoctorFixReport(fixed) };
+    }
+    case "memory_timeline": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const days = typeof payload.days === "number" ? payload.days : undefined;
+      return { ok: true, message: formatMemoryTimeline(dir, { days }) };
+    }
+    case "memory_digest": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const days = typeof payload.days === "number" ? payload.days : 7;
+      return { ok: true, message: formatMemoryDigest(dir, { days }) };
+    }
+    case "briefing_run": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const rawArgs = typeof payload.args === "string" ? payload.args : "";
+      const res = await applyBriefingCommand(rawArgs, { dir, cwd: snap.cwd });
+      return { ok: res.ok, message: res.message };
+    }
+    case "briefing_schedule": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const time = typeof payload.time === "string" ? payload.time.trim() : "08:30";
+      const voice = payload.voice ? " --voice" : "";
+      const weekdays = payload.weekdays ? " --weekdays" : "";
+      const period = payload.period === "evening" ? " --evening" : "";
+      const res = await applyBriefingCommand(`schedule ${time}${voice}${weekdays}${period}`, {
+        dir,
+        cwd: snap.cwd,
+      });
+      return { ok: res.ok, message: res.message };
+    }
+    case "briefing_off": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const res = await applyBriefingCommand("off", { dir });
       return { ok: res.ok, message: res.message };
     }
     default:
@@ -817,6 +892,32 @@ export function createMobileWebFetchHandler(opts: {
           { headers: { "Cache-Control": "no-store" } },
         ),
       );
+    }
+
+    if (url.pathname === "/api/briefing" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const daysParam = Number.parseInt(url.searchParams.get("days") ?? "", 10);
+      const includeQuota = url.searchParams.get("quota") !== "0";
+      return (async () => {
+        const briefing = await buildDailyBriefing({
+          dir,
+          days: Number.isFinite(daysParam) && daysParam > 0 ? daysParam : 1,
+          includeQuota,
+        });
+        return wrap(
+          Response.json(
+            { ok: true, briefing, formatted: formatDailyBriefing(briefing) },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
     }
 
     if (url.pathname === "/api/packs" && req.method === "GET") {

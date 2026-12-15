@@ -294,6 +294,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="new">/new</button>
     <button class="chip" data-action="onboard">/onboard</button>
     <button class="chip" data-action="presence">/presence</button>
+    <button class="chip" data-sheet="briefing">☀ briefing</button>
     <button class="chip" data-action="voice">/voice</button>
     <button class="chip" data-sheet="fleet">🛰 fleet</button>
     <button class="chip" data-sheet="packs">📦 packs</button>
@@ -1047,6 +1048,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "artifacts") {
       sc.innerHTML = "<h3>Session Artifacts (/artifact)</h3><p style='color:var(--muted);font-size:12px'>Loading artifacts…</p>";
       loadArtifactsSheet(sc);
+    } else if (kind === "briefing") {
+      sc.innerHTML = "<h3>☀ Daily Briefing</h3><p style='color:var(--muted);font-size:12px'>Building zero-token briefing…</p>";
+      loadBriefingSheet(sc);
     } else if (kind === "fleet") {
       sc.innerHTML = "<h3>🛰 Aeolus Fleet &amp; Relay</h3><p style='color:var(--muted);font-size:12px'>Loading fleet profiles…</p>";
       loadFleetSheet(sc);
@@ -1057,6 +1061,46 @@ export function buildMobileAppHtml(): string {
     $("sheetBackdrop").classList.add("open");
   }
 
+  async function loadBriefingSheet(sc) {
+    try {
+      const res = await fetch("/api/briefing", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>☀ Daily Briefing</h3><p style='color:var(--err)'>Failed to load briefing.</p>"; return; }
+      const data = await res.json();
+      const b = data.briefing || {};
+      sc.innerHTML = "<h3>☀ Daily Briefing</h3>";
+      const pre = document.createElement("pre");
+      pre.style.cssText = "white-space:pre-wrap;font-size:12px;line-height:1.45;background:rgba(255,255,255,0.04);padding:10px;border-radius:10px;max-height:50vh;overflow:auto;margin:6px 0 12px";
+      pre.textContent = data.formatted || "";
+      sc.appendChild(pre);
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+      const schedBtn = document.createElement("button");
+      schedBtn.className = "btn";
+      schedBtn.textContent = "⏰ Schedule 08:30";
+      schedBtn.onclick = async () => {
+        const t = prompt("Daily briefing time (HH:MM, e.g. 08:30 or 20:00):", "08:30");
+        if (!t) return;
+        const v = confirm("Include a spoken voice note (requires /voice)?");
+        await sendAction({ type: "briefing_schedule", time: t.trim(), voice: v });
+        loadBriefingSheet(sc);
+      };
+      actions.appendChild(schedBtn);
+      if (b.schedules && b.schedules.briefings && b.schedules.briefings.length > 0) {
+        const offBtn = document.createElement("button");
+        offBtn.className = "btn";
+        offBtn.textContent = "🔕 Disable ritual";
+        offBtn.onclick = async () => {
+          await sendAction({ type: "briefing_off" });
+          loadBriefingSheet(sc);
+        };
+        actions.appendChild(offBtn);
+      }
+      sc.appendChild(actions);
+    } catch {
+      sc.innerHTML = "<h3>☀ Daily Briefing</h3><p style='color:var(--err)'>Failed to load briefing.</p>";
+    }
+  }
+
   async function loadFleetSheet(sc) {
     try {
       const res = await fetch("/api/fleet", { credentials: "same-origin" });
@@ -1065,6 +1109,19 @@ export function buildMobileAppHtml(): string {
       const profiles = data.profiles || [];
       const relays = data.relays || [];
       sc.innerHTML = "<h3>🛰 Aeolus Fleet (" + profiles.length + ")</h3>";
+      const councilBar = document.createElement("div");
+      councilBar.style.cssText = "display:flex;gap:8px;margin:4px 0 10px;flex-wrap:wrap";
+      const councilBtn = document.createElement("button");
+      councilBtn.className = "btn";
+      councilBtn.textContent = "🏛 Convene Council";
+      councilBtn.onclick = async () => {
+        const q = prompt("Question for your Specialist Council (3 parallel lenses + synthesis):");
+        if (!q || !q.trim()) return;
+        closeSheet();
+        await sendAction({ type: "fleet_council", question: q.trim() });
+      };
+      councilBar.appendChild(councilBtn);
+      sc.appendChild(councilBar);
       if (!profiles.length) {
         sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No profiles found yet. Open 📦 Packs to spawn a specialist.</p>";
       } else {

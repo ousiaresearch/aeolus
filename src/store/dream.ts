@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
 import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
+import { readFleetRelayAudit } from "./fleetRelay.js";
 import {
   extractMechanicalAnchors,
   formatAnchorIndexMarkdown,
@@ -760,4 +761,209 @@ export function formatOpenThreadsReport(dir = AEOLUS_DIR): string {
     "",
     "_Automatically woven into Proactive Presence check-ins and pruned once resolved._",
   ].join("\n");
+}
+
+export interface MemoryDigestSummary {
+  days: number;
+  fromIso: string;
+  toIso: string;
+  dreamRuns: number;
+  undoCount: number;
+  blockedSecurityCount: number;
+  learnedFacts: string[];
+  openedThreads: string[];
+  resolvedThreads: string[];
+  activeThreads: string[];
+  memoryBytes: number;
+  memoryMaxBytes: number;
+  memoryPercent: number;
+  relaysCount: number;
+}
+
+function formatDayHeading(dayKey: string, now: Date): string {
+  const todayKey = now.toISOString().slice(0, 10);
+  const yest = new Date(now.getTime() - 86_400_000).toISOString().slice(0, 10);
+  if (dayKey === todayKey) return `📅 Today (${dayKey})`;
+  if (dayKey === yest) return `📅 Yesterday (${dayKey})`;
+  return `📅 ${dayKey}`;
+}
+
+/**
+ * Renders a transparent, day-grouped Memory Timeline from `memory-audit.jsonl`
+ * so users can inspect everything Dream learned, resolved, blocked, or reverted.
+ */
+export function formatMemoryTimeline(
+  dir = AEOLUS_DIR,
+  opts?: { days?: number; limit?: number; now?: Date },
+): string {
+  const now = opts?.now ?? new Date();
+  const limit = Math.max(1, Math.min(100, opts?.limit ?? 30));
+  const days = opts?.days && Number.isFinite(opts.days) ? Math.max(1, Math.min(365, Math.round(opts.days))) : undefined;
+  const cutoffMs = days ? now.getTime() - days * 86_400_000 : 0;
+
+  const entries = readMemoryAuditLog(dir, limit).filter((e) => {
+    if (!cutoffMs) return true;
+    const t = Date.parse(e.timestamp);
+    return Number.isFinite(t) ? t >= cutoffMs : true;
+  });
+
+  if (entries.length === 0) {
+    return [
+      `🕰 **Memory Timeline**${days ? ` (last ${days}d)` : ""} — no memory events recorded yet.`,
+      "_Dream consolidation automatically captures durable facts & open threads after idle pauses (or run `/memory dream`)._",
+    ].join("\n");
+  }
+
+  const byDay = new Map<string, MemoryAuditEntry[]>();
+  for (const e of entries) {
+    const dayKey = e.timestamp.slice(0, 10);
+    const list = byDay.get(dayKey) ?? [];
+    list.push(e);
+    byDay.set(dayKey, list);
+  }
+
+  const lines: string[] = [
+    `🕰 **Memory Timeline**${days ? ` (last ${days}d)` : ""} — ${entries.length} event(s)`,
+  ];
+
+  for (const [dayKey, dayEntries] of byDay.entries()) {
+    lines.push("", `**${formatDayHeading(dayKey, now)}**`);
+    for (const e of dayEntries) {
+      const hhmm = e.timestamp.slice(11, 16);
+      const delta = `${e.bytesBefore}B → ${e.bytesAfter}B`;
+      if (e.source === "undo") {
+        lines.push(`- \`${hhmm}\` ↩ **Reverted** \`${e.revertedAuditId ?? "?"}\` (${delta} · \`${e.id}\`)`);
+        continue;
+      }
+      const tags: string[] = [];
+      if (e.addedFacts.length > 0) tags.push(`+${e.addedFacts.length} fact`);
+      if (e.addedThreads.length > 0) tags.push(`+${e.addedThreads.length} thread`);
+      if (e.resolvedThreads.length > 0) tags.push(`✓${e.resolvedThreads.length} resolved`);
+      if (e.blockedSecurity.length > 0) tags.push(`🛡${e.blockedSecurity.length} blocked`);
+      lines.push(
+        `- \`${hhmm}\` 🌙 **${e.trigger}** (${tags.join(" · ") || "quiet scan"} · ${delta} · \`${e.id}\`)`,
+      );
+      for (const f of e.addedFacts.slice(0, 3)) {
+        lines.push(`  · 💡 ${f.slice(0, 110)}`);
+      }
+      for (const t of e.addedThreads.slice(0, 3)) {
+        lines.push(`  · 🧵 ${t.slice(0, 110)}`);
+      }
+      for (const r of e.resolvedThreads.slice(0, 3)) {
+        lines.push(`  · ✅ ${r.slice(0, 110)}`);
+      }
+    }
+  }
+
+  lines.push("", "_Run `/memory digest` for a weekly recap, or `/memory undo` to roll back the latest dream write._");
+  return lines.join("\n");
+}
+
+/**
+ * Computes a deterministic, zero-token weekly (or N-day) memory & open-thread digest.
+ */
+export function buildMemoryDigest(
+  dir = AEOLUS_DIR,
+  opts?: { days?: number; now?: Date },
+): MemoryDigestSummary {
+  const now = opts?.now ?? new Date();
+  const days = Math.max(1, Math.min(90, Math.round(opts?.days ?? 7)));
+  const cutoffMs = now.getTime() - days * 86_400_000;
+  const fromIso = new Date(cutoffMs).toISOString();
+  const toIso = now.toISOString();
+
+  const entries = readMemoryAuditLog(dir, 200).filter((e) => {
+    const t = Date.parse(e.timestamp);
+    return Number.isFinite(t) && t >= cutoffMs;
+  });
+
+  const learnedFacts: string[] = [];
+  const openedThreads: string[] = [];
+  const resolvedThreads: string[] = [];
+  let dreamRuns = 0;
+  let undoCount = 0;
+  let blockedSecurityCount = 0;
+
+  for (const e of entries) {
+    if (e.source === "undo") {
+      undoCount++;
+      continue;
+    }
+    dreamRuns++;
+    blockedSecurityCount += e.blockedSecurity.length;
+    for (const f of e.addedFacts) {
+      if (!learnedFacts.includes(f)) learnedFacts.push(f);
+    }
+    for (const t of e.addedThreads) {
+      if (!openedThreads.includes(t)) openedThreads.push(t);
+    }
+    for (const r of e.resolvedThreads) {
+      if (!resolvedThreads.includes(r)) resolvedThreads.push(r);
+    }
+  }
+
+  const activeThreads = readActiveOpenThreads(dir);
+  const memPath = join(dir, "MEMORY.md");
+  const memoryBytes = existsSync(memPath) ? Buffer.byteLength(readFileSync(memPath, "utf8"), "utf8") : 0;
+  const memoryPercent = Math.min(100, Math.round((memoryBytes / MAX_MEMORY_BYTES) * 100));
+
+  const relaysCount = readFleetRelayAudit(dir, 100).filter((r) => {
+    const t = Date.parse(r.timestamp);
+    return Number.isFinite(t) && t >= cutoffMs;
+  }).length;
+
+  return {
+    days,
+    fromIso,
+    toIso,
+    dreamRuns,
+    undoCount,
+    blockedSecurityCount,
+    learnedFacts,
+    openedThreads,
+    resolvedThreads,
+    activeThreads,
+    memoryBytes,
+    memoryMaxBytes: MAX_MEMORY_BYTES,
+    memoryPercent,
+    relaysCount,
+  };
+}
+
+export function formatMemoryDigest(
+  dir = AEOLUS_DIR,
+  opts?: { days?: number; now?: Date },
+): string {
+  const d = buildMemoryDigest(dir, opts);
+  const filled = Math.max(0, Math.min(10, Math.round(d.memoryPercent / 10)));
+  const bar = `${"█".repeat(filled)}${"░".repeat(10 - filled)}`;
+
+  const lines: string[] = [
+    `🧠 **Memory & Life-Thread Digest** (last ${d.days} day${d.days === 1 ? "" : "s"})`,
+    `• Activity: ${d.dreamRuns} dream run(s) · +${d.learnedFacts.length} fact(s) · ✅ ${d.resolvedThreads.length} resolved · 🧵 ${d.activeThreads.length} open${d.relaysCount > 0 ? ` · 🔗 ${d.relaysCount} fleet relay(s)` : ""}${d.blockedSecurityCount > 0 ? ` · 🛡 ${d.blockedSecurityCount} blocked` : ""}`,
+    `• MEMORY.md budget: \`${bar}\` ${d.memoryBytes}B / ${d.memoryMaxBytes}B (${d.memoryPercent}%)`,
+  ];
+
+  if (d.resolvedThreads.length > 0) {
+    lines.push("", "**✅ Shipped / Resolved:**");
+    for (const r of d.resolvedThreads.slice(0, 6)) lines.push(`- ${r}`);
+  }
+
+  if (d.learnedFacts.length > 0) {
+    lines.push("", "**💡 Newly Learned Facts:**");
+    for (const f of d.learnedFacts.slice(0, 6)) lines.push(`- ${f}`);
+  }
+
+  if (d.activeThreads.length > 0) {
+    lines.push("", "**🧵 Still Open:**");
+    for (const t of d.activeThreads.slice(0, 6)) lines.push(`- ${t}`);
+  } else if (d.dreamRuns === 0 && d.learnedFacts.length === 0) {
+    lines.push(
+      "",
+      "_No dream activity in this window yet. Chat naturally or run `/memory dream` to consolidate durable facts & open threads._",
+    );
+  }
+
+  lines.push("", "_Inspect history with `/memory timeline` or roll back the latest dream write with `/memory undo`._");
+  return lines.join("\n");
 }

@@ -44,7 +44,12 @@ import {
   resolveAgentTypeForDir,
 } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
-import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
+import {
+  formatDoctorFixReport,
+  formatDoctorReportText,
+  runCockpitDoctor,
+  runDoctorAutoFix,
+} from "../store/doctor.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -57,6 +62,15 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
+import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+  selectCouncilSeats,
+} from "../store/fleetCouncil.js";
+import {
+  applyBriefingCommand,
+} from "../store/briefing.js";
 import {
   applyPackCommand,
   isPackCommandMutating,
@@ -347,6 +361,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
+  { command: "briefing", description: "Daily briefing + optional voice morning/evening ritual" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -1544,7 +1559,10 @@ export class TelegramGateway {
    * Proactively pushes an operational notification (e.g. `/schedule` cron result or daemon alert)
    * to the active private route or all numeric allowlisted/paired Telegram DM operators.
    */
-  async notifyOwners(text: string, opts?: { isProactiveCheckIn?: boolean }): Promise<number> {
+  async notifyOwners(
+    text: string,
+    opts?: { isProactiveCheckIn?: boolean; forceVoice?: boolean; voiceText?: string },
+  ): Promise<number> {
     const targets = new Set<number>();
     if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
       targets.add(this.activeRoute.chatId);
@@ -1561,12 +1579,14 @@ export class TelegramGateway {
     const dir = this.getProfileDir();
     const voiceCfg = opts?.isProactiveCheckIn ? loadVoiceConfig(dir) : null;
     const wantVoice = Boolean(
-      opts?.isProactiveCheckIn &&
-        voiceCfg &&
-        shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true }),
+      opts?.forceVoice ||
+        (opts?.isProactiveCheckIn &&
+          voiceCfg &&
+          shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true })),
     );
     const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
-    const preSynth = wantVoice ? await synthFn(text, { dir }).catch(() => null) : null;
+    const spokenSource = (opts?.voiceText ?? text).trim();
+    const preSynth = wantVoice && spokenSource ? await synthFn(spokenSource, { dir }).catch(() => null) : null;
 
     let delivered = 0;
     for (const chatId of targets) {
@@ -3388,6 +3408,45 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/briefing") {
+      const dir = this.opts.bridge.getOnboardingDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isMutating =
+        sub === "schedule" ||
+        sub === "ritual" ||
+        sub === "set" ||
+        sub === "off" ||
+        sub === "stop" ||
+        sub === "disable" ||
+        sub === "unschedule";
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Scheduling or disabling `/briefing` rituals is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = await applyBriefingCommand(arg, { dir, cwd: snap.cwd });
+      const msgId = await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      if (outcome.ok && outcome.wantsVoice && outcome.speakText) {
+        const vRes = await this.sendVoiceReplySafe(chatId, outcome.speakText, {
+          threadId: route.threadId,
+          replyToMessageId: msgId ?? undefined,
+          explicit: true,
+        });
+        if (!vRes.ok) {
+          await this.sendTextSafe(
+            chatId,
+            `🎙 Voice note unavailable (${this.scrub(vRes.error ?? "no TTS provider ready")}). Configure with \`/voice\` or \`/tools set elevenlabs <key>\`.`,
+            threadOpt,
+          );
+        }
+      }
+      return;
+    }
+
     if (cmd === "/memory" || cmd === "/remember" || cmd === "/dream") {
       const memSub = cmd === "/dream" ? "dream" : arg.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
       if (cmd !== "/remember" && memSub === "dream") {
@@ -3605,6 +3664,38 @@ export class TelegramGateway {
           this.scrub(formatFleetRelayHistory(readFleetRelayAudit(dir))),
           threadOpt,
         );
+        return;
+      }
+
+      if (sub === "council" || sub === "deliberate") {
+        const parsed = parseCouncilArgs(rest.join(" "));
+        if (parsed.help || !parsed.question) {
+          await this.sendTextSafe(chatId, formatCouncilUsage(), threadOpt);
+          return;
+        }
+        const previewSeats = selectCouncilSeats({
+          question: parsed.question,
+          requestedSeats: parsed.seats.length > 0 ? parsed.seats : undefined,
+          cwd: snap.cwd,
+        });
+        if (!previewSeats.ok) {
+          await this.sendTextSafe(chatId, `⚠ ${previewSeats.error}`, threadOpt);
+          return;
+        }
+        const seatList = previewSeats.seats.map((s) => `${s.icon} ${s.id}`).join(", ");
+        await this.sendTextSafe(
+          chatId,
+          `🏛 Convening Specialist Council (${seatList}) in parallel…`,
+          threadOpt,
+        );
+        const res = await runFleetCouncil({
+          question: parsed.question,
+          seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+          skipSynthesis: parsed.skipSynthesis,
+          cwd: snap.cwd,
+          dir: this.getProfileDir(),
+        });
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
         return;
       }
 
@@ -3994,7 +4085,23 @@ export class TelegramGateway {
 
     if (cmd === "/doctor") {
       const snap = this.opts.bridge.getSnapshot();
-      const report = await runCockpitDoctor({ cwd: snap.cwd });
+      const dir = this.getProfileDir();
+      const trimmed = arg.trim().toLowerCase();
+      if (trimmed === "--fix" || trimmed === "fix") {
+        if (!route.isPrivate) {
+          await this.sendTextSafe(
+            chatId,
+            "🛡 `/doctor --fix` is restricted to private DMs.",
+            threadOpt,
+          );
+          return;
+        }
+        await this.sendTextSafe(chatId, "🩺 Running self-healing `/doctor --fix`…", threadOpt);
+        const fixed = await runDoctorAutoFix({ cwd: snap.cwd, profileDir: dir });
+        await this.sendTextSafe(chatId, this.scrub(formatDoctorFixReport(fixed)), threadOpt);
+        return;
+      }
+      const report = await runCockpitDoctor({ cwd: snap.cwd, profileDir: dir });
       await this.sendTextSafe(chatId, this.scrub(formatDoctorReportText(report)), threadOpt);
       return;
     }

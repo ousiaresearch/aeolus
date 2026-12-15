@@ -238,6 +238,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/briefing",
+    usage: "[--voice|--days N|schedule <HH:MM> [--voice] [--weekdays] [--evening]|status|off]",
+    desc: "Instant zero-token daily briefing + recurring morning/evening voice ritual",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/memory",
     usage: "[show|dream|audit|threads|undo|remember <fact>]",
     desc: "Inspect MEMORY.md, run dream consolidation, audit auto-writes, or undo last dream",
@@ -255,8 +263,8 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/fleet",
-    usage: "[status|ask <name> <prompt>|relays|spawn <type> [name]|pause <name>|unpause <name>]",
-    desc: "View, delegate between, spawn, or pause your Aeolus agent fleet",
+    usage: "[status|ask <name> <prompt>|council [--with a,b] <question>|relays|spawn <type> [name]|pause <name>|unpause <name>]",
+    desc: "View, delegate between, convene specialist councils, spawn, or pause your Aeolus fleet",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

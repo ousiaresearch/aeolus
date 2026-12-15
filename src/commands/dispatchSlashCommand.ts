@@ -39,6 +39,7 @@ import {
   removeAeolusMcpToolsServer,
 } from "../store/mcpToolsServer.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
+import { applyBriefingCommand } from "../store/briefing.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -48,10 +49,13 @@ import {
 } from "../store/agentTypes.js";
 import {
   formatMemoryAuditReport,
+  formatMemoryDigest,
+  formatMemoryTimeline,
   formatOpenThreadsReport,
   runDreamConsolidation,
   undoLastDreamWrite,
 } from "../store/dream.js";
+import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -64,6 +68,11 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
+import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+} from "../store/fleetCouncil.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
@@ -316,7 +325,21 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/doctor") {
+    const trimmed = arg.trim().toLowerCase();
+    if (trimmed === "--fix" || trimmed === "fix") {
+      showToast("🩺 Running self-healing doctor --fix…", "info");
+      const report = await runDoctorAutoFix({ cwd });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatDoctorFixReport(report) });
+      return { handled: true };
+    }
     dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+    return { handled: true };
+  }
+  if (lower === "/briefing") {
+    void applyBriefingCommand(arg, { cwd }).then((res) => {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      if (res.mutated) showToast("Briefing ritual updated", "success");
+    });
     return { handled: true };
   }
   if (lower === "/remember") {
@@ -328,6 +351,26 @@ export async function dispatchSlashCommand(
     const tokens = arg.trim().split(/\s+/).filter(Boolean);
     const sub = lower === "/dream" ? "dream" : (tokens[0] ?? "show").toLowerCase();
     const rest = tokens.slice(1).join(" ").trim();
+    if (sub === "timeline" || sub === "history") {
+      const parsedDays = Number.parseInt(rest, 10);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatMemoryTimeline(undefined, {
+          days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+        }),
+      });
+      return { handled: true };
+    }
+    if (sub === "digest" || sub === "weekly" || sub === "recap") {
+      const parsedDays = Number.parseInt(rest, 10);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatMemoryDigest(undefined, {
+          days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+        }),
+      });
+      return { handled: true };
+    }
     if (sub === "audit" || sub === "log") {
       dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatMemoryAuditReport() });
       return { handled: true };
@@ -361,7 +404,7 @@ export async function dispatchSlashCommand(
     dispatch({
       type: "PUSH_SYSTEM_NOTICE",
       text: mem
-        ? `${mem.trim()}\n\nCommands: /memory dream · /memory audit · /memory threads · /memory undo · /remember <fact>`
+        ? `${mem.trim()}\n\nCommands: /memory timeline · /memory digest · /memory dream · /memory audit · /memory threads · /memory undo · /remember <fact>`
         : "MEMORY.md is empty. Run /remember <fact> or /memory dream after chatting.",
     });
     return { handled: true };
@@ -464,6 +507,22 @@ export async function dispatchSlashCommand(
         type: "PUSH_SYSTEM_NOTICE",
         text: formatFleetRelayHistory(readFleetRelayAudit()),
       });
+      return { handled: true };
+    }
+    if (sub === "council" || sub === "deliberate") {
+      const parsed = parseCouncilArgs(rest.join(" "));
+      if (parsed.help || !parsed.question) {
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatCouncilUsage() });
+        return { handled: true };
+      }
+      showToast("Convening Specialist Council…", "info");
+      const res = await runFleetCouncil({
+        question: parsed.question,
+        seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+        skipSynthesis: parsed.skipSynthesis,
+        cwd,
+      });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
       return { handled: true };
     }
     if (sub === "ask" || sub === "relay" || sub === "delegate") {

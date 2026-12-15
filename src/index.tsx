@@ -50,6 +50,20 @@ import {
 } from "./store/agentTypes.js";
 import { loadTuiConfig } from "./store/discovery.js";
 import {
+  formatDoctorFixReport,
+  formatDoctorReportText,
+  runCockpitDoctor,
+  runDoctorAutoFix,
+} from "./store/doctor.js";
+import {
+  formatMemoryAuditReport,
+  formatMemoryDigest,
+  formatMemoryTimeline,
+  formatOpenThreadsReport,
+  undoLastDreamWrite,
+} from "./store/dream.js";
+import { applyBriefingCommand } from "./store/briefing.js";
+import {
   formatFleetSummary,
   formatSpawnUsage,
   listFleetProfiles,
@@ -61,6 +75,11 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "./store/fleetRelay.js";
+import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+} from "./store/fleetCouncil.js";
 import { buildIdentitySystemPromptAppend } from "./store/memory.js";
 import {
   getLatestPendingHatch,
@@ -92,6 +111,8 @@ Usage:
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
   aeolus pack [list|inspect|install|apply|export|rm] Browse, verify, install & share Specialist Packs
+  aeolus doctor [--fix]                 Audit harness health & self-heal plugin, MCP tools & 0o600 perms
+  aeolus memory [show|timeline|digest|threads|audit|undo] Inspect living memory, weekly digest & dream audit
   aeolus fleet [status|ask <name> <prompt>|relays|start|stop|pause|unpause|logs] View, coordinate & control all Aeolus agent profiles
   aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
@@ -677,6 +698,67 @@ async function main() {
     return;
   }
 
+  if (opts.command === "doctor") {
+    const wantFix = opts.subArgs.some((a) => a === "--fix" || a === "fix" || a === "-f");
+    if (wantFix) {
+      const fixReport = await runDoctorAutoFix({ cwd: opts.cwd });
+      console.log(formatDoctorFixReport(fixReport));
+      if (!fixReport.ok) process.exit(1);
+      return;
+    }
+    const report = await runCockpitDoctor({ cwd: opts.cwd });
+    console.log(formatDoctorReportText(report));
+    if (report.failCount > 0) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "briefing") {
+    const res = await applyBriefingCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    if (res.wantsVoice && res.speakText) {
+      const synth = await synthesizeSpeech(res.speakText);
+      if (synth.ok) {
+        console.log(
+          `\n🎙 Voice briefing synthesized (${synth.provider}, ${synth.audio.byteLength} bytes, .${synth.ext}).`,
+        );
+      } else {
+        console.log(`\n🎙 Voice synthesis skipped: ${synth.error}`);
+      }
+    }
+    return;
+  }
+
+  if (opts.command === "memory") {
+    const sub = (opts.subArgs[0] ?? "digest").toLowerCase();
+    const numArg = Number.parseInt(opts.subArgs[1] ?? "", 10);
+    const days = Number.isFinite(numArg) && numArg > 0 ? numArg : undefined;
+    if (sub === "timeline" || sub === "history") {
+      console.log(formatMemoryTimeline(undefined, { days }));
+      return;
+    }
+    if (sub === "digest" || sub === "weekly" || sub === "recap") {
+      console.log(formatMemoryDigest(undefined, { days }));
+      return;
+    }
+    if (sub === "audit" || sub === "log") {
+      console.log(formatMemoryAuditReport());
+      return;
+    }
+    if (sub === "threads" || sub === "arcs") {
+      console.log(formatOpenThreadsReport());
+      return;
+    }
+    if (sub === "undo" || sub === "revert") {
+      const res = undoLastDreamWrite();
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+    console.log(formatMemoryDigest(undefined, { days }));
+    return;
+  }
+
   if (opts.command === "fleet") {
     const action = (opts.subArgs[0] ?? "status").toLowerCase();
     const target = opts.subArgs[1]?.trim();
@@ -689,6 +771,24 @@ async function main() {
     if (action === "relays" || action === "audit" || action === "history") {
       const limit = Number.parseInt(opts.subArgs[1] ?? "15", 10);
       console.log(formatFleetRelayHistory(readFleetRelayAudit(undefined, Number.isFinite(limit) ? limit : 15)));
+      return;
+    }
+
+    if (action === "council" || action === "deliberate") {
+      const parsed = parseCouncilArgs(opts.subArgs.slice(1).join(" "));
+      if (parsed.help || !parsed.question) {
+        console.log(formatCouncilUsage());
+        if (!parsed.help) process.exit(1);
+        return;
+      }
+      const res = await runFleetCouncil({
+        question: parsed.question,
+        seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+        skipSynthesis: parsed.skipSynthesis,
+        cwd: opts.cwd,
+      });
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
       return;
     }
 

@@ -4,6 +4,14 @@ import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
 import {
+  buildDailyBriefing,
+  formatDailyBriefing,
+  formatDailyBriefingSpeechScript,
+  getBriefingSchedulePeriod,
+  isBriefingSchedule,
+  isVoiceBriefingSchedule,
+} from "../store/briefing.js";
+import {
   canDeliverUrgentInQuietHours,
   isWithinQuietHours,
   loadProactivePresence,
@@ -495,11 +503,36 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   scheduleTimer = setInterval(() => {
     if (scheduleTicking) return;
     scheduleTicking = true;
+    const briefingVoiceScripts = new Map<string, string>();
     void tickDueSchedules({
+      customExecutor: async (job) => {
+        if (!isBriefingSchedule(job)) return null;
+        const dir = bridge.getOnboardingDir();
+        const period = getBriefingSchedulePeriod(job);
+        const briefing = await buildDailyBriefing({ dir, period });
+        const formatted = formatDailyBriefing(briefing);
+        if (isVoiceBriefingSchedule(job)) {
+          briefingVoiceScripts.set(job.id, formatDailyBriefingSpeechScript(briefing));
+        }
+        return { exitCode: 0, stdout: formatted, stderr: "" };
+      },
       onRun: (res) => {
         console.log(
           `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
         );
+        if (isBriefingSchedule(res.job) && res.ok && res.output.trim()) {
+          const voiceScript = briefingVoiceScripts.get(res.job.id);
+          const wantVoice = isVoiceBriefingSchedule(res.job) && Boolean(voiceScript);
+          if (tgGateway) {
+            void tgGateway.notifyOwners(res.output, {
+              isProactiveCheckIn: true,
+              forceVoice: wantVoice,
+              voiceText: voiceScript,
+            });
+          }
+          void relayProactiveNotification(res.output);
+          return;
+        }
         const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
         const preview = (res.job.lastOutputPreview ?? "").trim().slice(0, 600);
         const alertText = [

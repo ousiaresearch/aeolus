@@ -122,7 +122,7 @@ export function getFleetRelayLogPath(dir = AEOLUS_DIR): string {
   return join(dir, FLEET_RELAY_LOG_FILENAME);
 }
 
-function appendRelayAuditRecord(dir: string, record: FleetRelayRecord): void {
+export function appendRelayAuditRecord(dir: string, record: FleetRelayRecord): void {
   try {
     const filePath = getFleetRelayLogPath(dir);
     mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
