@@ -88,17 +88,35 @@ const CREDENTIAL_PATH_PATTERNS: Array<{ re: RegExp; label: string }> = [
 const CREDENTIAL_CMD_PATTERNS: Array<{ re: RegExp; label: string }> = [
   { re: /\$\{?(?:OPENAI|ANTHROPIC|GEMINI|GOOGLE|GITHUB|GH|AWS|STRIPE|SLACK|TELEGRAM|BOT|API|AUTH|ACCESS|SECRET|PRIVATE)[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL)\}?/, label: "secret env var" },
   { re: /(?:^|[;&|]\s*)(?:printenv|env)(?:\s*$|\s*[;&|])/, label: "env dump" },
-  { re: /(?:~|\$HOME)\/\.(?:ssh|aws|gnupg|netrc|npmrc|hermes\/\.env|gemini\/(?:aeolus|agy-tui)\/(?:telegram\.token|remote\.json))/i, label: "home credentials" },
-  { re: /(?:^|\s)\S*(?:\.env(?:\.[a-z0-9_.-]+)?|id_rsa|id_ed25519|telegram\.token|mcp_config\.json|auth\.json|\.pem|\.key)(?:\s|$|["'])/i, label: "credential file" },
+  { re: /(?:~|\$HOME)\/\.(?:ssh|aws|gnupg|netrc|npmrc|hermes\/\.env|gemini\/(?:aeolus|agy-tui)\/(?:profiles\/[^/]+\/)?(?:telegram\.token|remote\.json|tool-secrets\.json))/i, label: "home credentials" },
+  { re: /(?:^|\s)\S*(?:\.env(?:\.[a-z0-9_.-]+)?|id_rsa|id_ed25519|telegram\.token|tool-secrets\.json|mcp_config\.json|auth\.json|\.pem|\.key)(?:\s|$|["'])/i, label: "credential file" },
 ];
 
 const IGNORED_SYSTEM_PATHS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/stdin"]);
 
 function safeRealpath(target: string): string {
+  const abs = resolve(target);
   try {
-    return realpathSync(target);
+    return realpathSync(abs);
   } catch {
-    return resolve(target);
+    // Walk up to the nearest existing ancestor so symlinked prefixes
+    // (e.g. macOS /var -> /private/var or /tmp -> /private/tmp) normalize
+    // identically even for not-yet-created files.
+    const tail: string[] = [];
+    let cur = abs;
+    while (true) {
+      const parent = resolve(cur, "..");
+      if (parent === cur) return abs;
+      tail.unshift(basename(cur));
+      cur = parent;
+      if (existsSync(cur)) {
+        try {
+          return resolve(realpathSync(cur), ...tail);
+        } catch {
+          return abs;
+        }
+      }
+    }
   }
 }
 
@@ -114,7 +132,7 @@ function expandUserPath(raw: string, baseDir: string): string {
 
 function isInsideDir(targetPath: string, rootDir: string): boolean {
   const realRoot = safeRealpath(rootDir);
-  const resolvedTarget = existsSync(targetPath) ? safeRealpath(targetPath) : resolve(targetPath);
+  const resolvedTarget = safeRealpath(targetPath);
   const rel = relative(realRoot, resolvedTarget);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
