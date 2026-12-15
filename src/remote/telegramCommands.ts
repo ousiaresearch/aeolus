@@ -121,6 +121,56 @@ export function consumeRestartNotifyMarker(stateDir = AEOLUS_DIR): RestartNotify
   return parsed;
 }
 
+const SAFE_SYSTEMD_UNIT_RE = /^[a-zA-Z0-9][a-zA-Z0-9@._-]{0,127}\.service$/;
+
+/**
+ * Resolves the active Linux user systemd unit name so `/restart` and `/update`
+ * bounce the exact unit running this daemon (even custom unit names like
+ * `aeolus-telegram.service` rather than only `aeolus-remote-<profile>.service`).
+ * Precedence: `AEOLUS_SYSTEMD_UNIT` env -> `/proc/self/cgroup` leaf `.service` -> fallback.
+ */
+export function resolveActiveSystemdUnitName(opts?: {
+  env?: Record<string, string | undefined>;
+  cgroupText?: string;
+  fallback?: string;
+}): string {
+  const env = opts?.env ?? process.env;
+  const fallback = opts?.fallback ?? SYSTEMD_SERVICE_NAME;
+
+  const envUnit = env.AEOLUS_SYSTEMD_UNIT?.trim();
+  if (envUnit && SAFE_SYSTEMD_UNIT_RE.test(envUnit)) {
+    return envUnit;
+  }
+
+  let cgroup = opts?.cgroupText;
+  if (cgroup === undefined && existsSync("/proc/self/cgroup")) {
+    try {
+      cgroup = readFileSync("/proc/self/cgroup", "utf8");
+    } catch {
+      cgroup = undefined;
+    }
+  }
+
+  if (cgroup) {
+    for (const rawLine of cgroup.split("\n")) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const lastColon = line.lastIndexOf(":");
+      const pathPart = lastColon >= 0 ? line.slice(lastColon + 1) : line;
+      const leaf = pathPart.split("/").filter(Boolean).pop();
+      if (
+        leaf &&
+        SAFE_SYSTEMD_UNIT_RE.test(leaf) &&
+        !/^user@\d+\.service$/.test(leaf)
+      ) {
+        return leaf;
+      }
+    }
+  }
+
+  return fallback;
+}
+
 /**
  * Schedules a detached service restart ~1.5s after returning so the Telegram confirmation
  * message finishes flushing before launchd/systemd bounces the process.
@@ -142,14 +192,15 @@ export function scheduleDetachedDaemonRestart(): { ok: boolean; message: string 
       return { ok: true, message: `Scheduled launchd restart for ${LAUNCHD_LABEL}` };
     }
     if (process.platform === "linux") {
-      const cmd = `sleep 1.5; systemctl --user restart ${SYSTEMD_SERVICE_NAME}`;
+      const unitName = resolveActiveSystemdUnitName();
+      const cmd = `sleep 1.5; systemctl --user restart ${unitName}`;
       const child = Bun.spawn(["/bin/sh", "-c", cmd], {
         stdin: "ignore",
         stdout: "ignore",
         stderr: "ignore",
       });
       child.unref();
-      return { ok: true, message: `Scheduled systemd restart for ${SYSTEMD_SERVICE_NAME}` };
+      return { ok: true, message: `Scheduled systemd restart for ${unitName}` };
     }
     return { ok: false, message: `Supervised daemon restart is not supported on ${process.platform}.` };
   } catch (err) {

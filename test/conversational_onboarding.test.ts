@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TELEGRAM_BOT_COMMANDS } from "../src/remote/telegram.js";
+import { resolveActiveSystemdUnitName } from "../src/remote/telegramCommands.js";
 import { sanitizeStreamingMarkdown } from "../src/remote/telegramFormat.js";
 import { parseCliArgs } from "../src/setup/cliArgs.js";
 import { applyIdentityPreset, getIdentityPresetSummary } from "../src/setup/identityTemplates.js";
@@ -334,5 +335,41 @@ ALSO IGNORED
     expect(isOnboardingActive(dir)).toBe(true);
 
     expect(buildFirstBreathGreeting({ profile: "work" })).toContain("`work`");
+  });
+
+  test("resolveActiveSystemdUnitName auto-detects custom Linux systemd units safely", () => {
+    expect(
+      resolveActiveSystemdUnitName({
+        env: {},
+        cgroupText: "0::/user.slice/user-1001.slice/user@1001.service/app.slice/aeolus-telegram.service\n",
+        fallback: "aeolus-remote-telegram.service",
+      }),
+    ).toBe("aeolus-telegram.service");
+
+    // Ignores user@1001.service when not launched inside a child service unit
+    expect(
+      resolveActiveSystemdUnitName({
+        env: {},
+        cgroupText: "0::/user.slice/user-1001.slice/user@1001.service/session-2.scope\n",
+        fallback: "aeolus-remote.service",
+      }),
+    ).toBe("aeolus-remote.service");
+
+    // Honors valid AEOLUS_SYSTEMD_UNIT override and rejects shell metacharacters
+    expect(
+      resolveActiveSystemdUnitName({
+        env: { AEOLUS_SYSTEMD_UNIT: "custom-aeolus.service" },
+        cgroupText: "0::/user.slice/user-1001.slice/app.slice/other.service",
+        fallback: "aeolus-remote.service",
+      }),
+    ).toBe("custom-aeolus.service");
+
+    expect(
+      resolveActiveSystemdUnitName({
+        env: { AEOLUS_SYSTEMD_UNIT: "evil.service; rm -rf /" },
+        cgroupText: "0::/user.slice/user-1001.slice/app.slice/aeolus-telegram.service",
+        fallback: "aeolus-remote.service",
+      }),
+    ).toBe("aeolus-telegram.service");
   });
 });
