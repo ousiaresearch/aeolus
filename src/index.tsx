@@ -32,7 +32,12 @@ import {
   runScheduledAutomation,
   type KanbanStatus,
 } from "./store/orchestration.js";
-import { listAgentTypes, resolveAgentTypeForDir } from "./store/agentTypes.js";
+import {
+  formatAgentTypeCatalogLine,
+  hasAgentType,
+  listAgentTypes,
+  resolveAgentTypeForDir,
+} from "./store/agentTypes.js";
 import { loadTuiConfig } from "./store/discovery.js";
 import { buildIdentitySystemPromptAppend } from "./store/memory.js";
 import {
@@ -374,15 +379,30 @@ async function main() {
       }
     }
 
+    if (action === "list" || action === "types") {
+      console.log("Available Aeolus Agent Types:");
+      for (const spec of listAgentTypes({ cwd: opts.cwd })) {
+        console.log(`  ${formatAgentTypeCatalogLine(spec)}`);
+      }
+      console.log("\nDrop custom JSON specs into ~/.gemini/aeolus/agent-types/<id>.json or .aeolus/agent-types/<id>.json");
+      return;
+    }
+
     if (action === "status") {
       const state = readOnboardingState();
       const active = isOnboardingActive();
-      const spec = resolveAgentTypeForDir();
+      const spec = resolveAgentTypeForDir(undefined, { cwd: opts.cwd });
       const identity = buildIdentitySystemPromptAppend();
       const pending = getLatestPendingHatch();
+      const defParts: string[] = [];
+      if (spec.defaults?.effort) defParts.push(`effort=${spec.defaults.effort}`);
+      if (spec.defaults?.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
       console.log(`Aeolus Onboarding Status`);
       console.log(`  Profile: ${opts.profile ?? "default"}`);
-      console.log(`  Agent type: ${spec.id} (${spec.label})`);
+      console.log(`  Agent type: ${spec.icon} ${spec.id} (${spec.label})`);
+      if (defParts.length > 0) {
+        console.log(`  Smart defaults: ${defParts.join(" · ")}`);
+      }
       console.log(`  State: ${active ? "active (BOOTSTRAP.md armed)" : state?.status ?? "unseeded"}`);
       console.log(
         `  Core files: ${identity.filesLoaded.length > 0 ? identity.filesLoaded.map((f) => `${f.name} (${f.bytes}B)`).join(", ") : "(none yet)"}`,
@@ -390,7 +410,7 @@ async function main() {
       if (pending) {
         console.log(`  Pending Hatch Card: ${pending.id} (${pending.files.map((f) => f.name).join(", ")})`);
       }
-      console.log(`  Available agent types: ${listAgentTypes().map((t) => t.id).join(", ")}`);
+      console.log(`  Available agent types: ${listAgentTypes({ cwd: opts.cwd }).map((t) => t.id).join(", ")}`);
       return;
     }
 
@@ -400,8 +420,19 @@ async function main() {
       return;
     }
 
+    const positionalType =
+      !requestedType && action !== "start" && action !== "reset" && !action.startsWith("-")
+        ? action
+        : requestedType;
+    if (positionalType && !hasAgentType(positionalType, { cwd: opts.cwd })) {
+      console.error(
+        `Unknown agent type "${positionalType}". Available: ${listAgentTypes({ cwd: opts.cwd }).map((t) => t.id).join(", ")}`,
+      );
+      process.exit(1);
+    }
+
     const res = startConversationalOnboarding(undefined, {
-      agentType: requestedType,
+      agentType: positionalType,
       surface: "cli",
     });
     console.log(

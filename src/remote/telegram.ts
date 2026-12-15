@@ -37,7 +37,12 @@ import {
   type GoalContract,
   type LoopState,
 } from "../store/autonomy.js";
-import { resolveAgentTypeForDir } from "../store/agentTypes.js";
+import {
+  formatAgentTypeCatalogLine,
+  hasAgentType,
+  listAgentTypes,
+  resolveAgentTypeForDir,
+} from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
@@ -3261,17 +3266,67 @@ export class TelegramGateway {
 
     if (cmd === "/onboard" || cmd === "/hatch") {
       const [subRaw, subArg] = arg.split(/\s+/);
-      const sub = (subRaw || "start").toLowerCase();
+      const sub = (subRaw || "").toLowerCase();
+
+      if (!sub || sub === "list" || sub === "types" || sub === "pick") {
+        const types = listAgentTypes({ cwd: this.opts.bridge.getSnapshot().cwd });
+        const groupId = `onboard-pick-${Date.now()}`;
+        const lines = [
+          "🌬 **Choose Your Aeolus Agent Type**",
+          "",
+          ...types.map((t) => formatAgentTypeCatalogLine(t)),
+          "",
+          "_Tap a specialist below (or run `/onboard <type>` / `/onboard status`)._",
+        ];
+        const buttons = types.map((t) => ({
+          text: `${t.icon} ${t.label}`,
+          callback_data: this.callbackStore.register({
+            action: "onboard_pick",
+            payload: { agentType: t.id },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+            oneShot: true,
+          }),
+        }));
+        const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+        for (let i = 0; i < buttons.length; i += 2) {
+          keyboard.push(buttons.slice(i, i + 2));
+        }
+        keyboard.push([
+          {
+            text: "✕ Cancel",
+            callback_data: this.callbackStore.register({
+              action: "menu_close",
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId,
+              oneShot: true,
+            }),
+          },
+        ]);
+        await this.sendTextSafe(chatId, lines.join("\n"), {
+          ...threadOpt,
+          reply_markup: { inline_keyboard: keyboard },
+        });
+        return;
+      }
 
       if (sub === "status") {
         const state = readOnboardingState();
         const active = isOnboardingActive();
-        const spec = resolveAgentTypeForDir();
+        const spec = resolveAgentTypeForDir(undefined, { cwd: this.opts.bridge.getSnapshot().cwd });
         const identity = buildIdentitySystemPromptAppend();
         const pending = getLatestPendingHatch();
+        const defParts: string[] = [];
+        if (spec.defaults?.effort) defParts.push(`effort=${spec.defaults.effort}`);
+        if (spec.defaults?.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
         const lines = [
-          "🌬 **Aeolus Onboarding Status**",
+          `${spec.icon} **Aeolus Onboarding Status**`,
           `- Agent type: \`${spec.id}\` (${spec.label})`,
+          ...(defParts.length > 0 ? [`- Smart defaults: \`${defParts.join(" · ")}\``] : []),
           `- State: \`${active ? "active (BOOTSTRAP.md armed)" : state?.status ?? "unseeded"}\``,
           `- Core files: ${identity.filesLoaded.length > 0 ? identity.filesLoaded.map((f) => `\`${f.name}\` (${f.bytes}B)`).join(", ") : "_(none yet)_"}`,
         ];
@@ -3325,10 +3380,20 @@ export class TelegramGateway {
         return;
       }
 
-      // Default: start / reset conversational First-Breath onboarding
-      const agentType = sub === "start" || sub === "reset" ? subArg : sub;
+      // Direct specialist launch: `/onboard <type>` or `/onboard start <type>`
+      const requestedType = sub === "start" || sub === "reset" ? subArg : sub;
+      const lookupCwd = this.opts.bridge.getSnapshot().cwd;
+      if (requestedType && !hasAgentType(requestedType, { cwd: lookupCwd })) {
+        const avail = listAgentTypes({ cwd: lookupCwd }).map((t) => `\`${t.id}\``).join(", ");
+        await this.sendTextSafe(
+          chatId,
+          `Unknown agent type \`${requestedType}\`. Available: ${avail}`,
+          threadOpt,
+        );
+        return;
+      }
       const started = startConversationalOnboarding(undefined, {
-        agentType: agentType || undefined,
+        agentType: requestedType || undefined,
         surface: "telegram",
       });
       const rot = await this.opts.bridge.newSession();
@@ -4095,6 +4160,49 @@ export class TelegramGateway {
             rec.chatId,
             "✓ Onboarding skipped and `BOOTSTRAP.md` archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
             { threadId: rec.threadId },
+          );
+          return;
+        }
+        case "onboard_pick": {
+          const pickedType = String(rec.payload.agentType ?? "default").trim();
+          const started = startConversationalOnboarding(undefined, {
+            agentType: pickedType,
+            surface: "telegram",
+          });
+          await this.answerCallbackSafe(cb.id, `Armed ${started.agentType} onboarding`);
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          const rot = await this.opts.bridge.newSession();
+          if (rot.ok) {
+            const sid = this.opts.bridge.getSnapshot().sessionId;
+            if (sid) this.setRouteSession(route.key, sid);
+          }
+          const skipToken = this.callbackStore.register({
+            action: "hatch_skip",
+            payload: { hatchId: "" },
+            ownerUserId: actorUserId,
+            chatId: rec.chatId,
+            threadId: rec.threadId,
+            groupId: `onboard-pick-skip-${Date.now()}`,
+            oneShot: true,
+          });
+          const note = started.hadExistingIdentity
+            ? "\n\n_(Your existing identity files stay untouched until you approve the new Hatch Card.)_"
+            : "";
+          await this.sendTextSafe(
+            rec.chatId,
+            `${buildFirstBreathGreeting({ profile: getActiveProfile(), agentType: started.agentType })}${note}`,
+            {
+              threadId: rec.threadId,
+              reply_markup: {
+                inline_keyboard: [[{ text: "✕ Skip onboarding", callback_data: skipToken }]],
+              },
+            },
           );
           return;
         }

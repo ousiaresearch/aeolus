@@ -61,6 +61,7 @@ import {
   type AgyTuiConfig,
 } from "./store/discovery.js";
 import type { ApprovalGuardianMode } from "./store/guardian.js";
+import { resolveAgentTypeDefaults } from "./store/agentTypes.js";
 import { augmentCompactPromptWithAnchors } from "./store/memory.js";
 import {
   formatHatchPreviewCard,
@@ -136,27 +137,31 @@ export function App({
   const [state, dispatch] = useReducer(
     appReducer,
     undefined,
-    () => ({
-      ...createInitialAppState({
-        cwd,
-        gitBranch: readGitBranchFast(cwd),
-        themeId: initialTheme || savedCfg.theme,
-        autoThemeByModel: initialTheme ? false : savedCfg.autoThemeByModel,
-        eikonPreset: initialPreset || savedCfg.eikonPreset,
-        pinnedEikonId: savedCfg.pinnedEikonId,
-        showSidebar: savedCfg.showSidebar,
-        showThoughtCloud: savedCfg.showThoughtCloud,
-        soundEnabled: savedCfg.soundEnabled,
-        effort: initialEffort ?? savedCfg.effort ?? "high",
-        density: savedCfg.density ?? "comfortable",
-        showDetails: savedCfg.detailsExpanded ?? false,
-        approvalGuardianMode: savedCfg.approvalGuardianMode ?? "off",
-        tokenGuard: savedTokenGuard,
-        customizations: discoverLocalCustomizations(cwd),
-      }),
-      ...(savedCfg.focusMode ? { focusMode: true } : {}),
-      ...(offlineTestState ?? {}),
-    }),
+    () => {
+      const agentDefaults = resolveAgentTypeDefaults(undefined, { cwd }).defaults;
+      return {
+        ...createInitialAppState({
+          cwd,
+          gitBranch: readGitBranchFast(cwd),
+          themeId: initialTheme || savedCfg.theme,
+          autoThemeByModel: initialTheme ? false : savedCfg.autoThemeByModel,
+          eikonPreset: initialPreset || savedCfg.eikonPreset,
+          pinnedEikonId: savedCfg.pinnedEikonId,
+          showSidebar: savedCfg.showSidebar,
+          showThoughtCloud: savedCfg.showThoughtCloud,
+          soundEnabled: savedCfg.soundEnabled,
+          effort: initialEffort ?? savedCfg.effort ?? agentDefaults.effort ?? "high",
+          density: savedCfg.density ?? "comfortable",
+          showDetails: savedCfg.detailsExpanded ?? false,
+          approvalGuardianMode:
+            savedCfg.approvalGuardianMode ?? agentDefaults.guardianMode ?? "off",
+          tokenGuard: savedTokenGuard,
+          customizations: discoverLocalCustomizations(cwd),
+        }),
+        ...(savedCfg.focusMode ? { focusMode: true } : {}),
+        ...(offlineTestState ?? {}),
+      };
+    },
   );
 
   const [setupLaunchOpts, setSetupLaunchOpts] = useState<{

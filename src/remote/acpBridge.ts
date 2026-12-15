@@ -41,6 +41,7 @@ import {
   type CacheWarmthSnapshot,
   type PromptCacheClockState,
 } from "../store/cacheClock.js";
+import { resolveAgentTypeDefaults } from "../store/agentTypes.js";
 import {
   buildApprovalDetailPreview,
   classifyBlastRadius,
@@ -456,19 +457,20 @@ export class RemoteAcpBridge {
       // default 270s
     }
     this.cacheClock = createInitialCacheClock(initialTtlSec);
+    const agentDefaults = resolveAgentTypeDefaults(opts.onboardingDir, { cwd: opts.cwd }).defaults;
     this.opts = {
       channel: "telegram",
       redactOutputs: true,
       approvalTimeoutMs: 300_000,
       estopPath: ESTOP_PATH,
-      guardianMode: "advisory",
+      guardianMode: agentDefaults.guardianMode ?? "advisory",
       supervisedDaemon: process.env.AEOLUS_SUPERVISED_DAEMON === "1",
       autoReconnect: true,
       maxReconnectAttempts: 3,
       reconnectBaseDelayMs: 2_000,
       ...opts,
     };
-    let initialEffort = "high";
+    let initialEffort: string = agentDefaults.effort ?? "high";
     try {
       const saved = loadTuiConfig().effort;
       if (saved) initialEffort = saved;

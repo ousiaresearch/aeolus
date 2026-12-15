@@ -328,6 +328,7 @@ export function buildMobileAppHtml(): string {
   let renderedApprovalId = null;
   let renderedOnboardingKey = null;
   let onboardingState = { active: false, pendingHatch: null };
+  let availableAgentTypes = [];
 
   function stripHatchXml(raw) {
     if (!raw || raw.indexOf("<aeolus-hatch") === -1) return raw || "";
@@ -845,6 +846,31 @@ export function buildMobileAppHtml(): string {
     if (!snap) return;
     const sc = $("sheetContent");
     sc.innerHTML = "";
+    if (kind === "onboard") {
+      sc.innerHTML = "<h3>🌬 Choose Aeolus Agent Type</h3>";
+      const list = availableAgentTypes && availableAgentTypes.length > 0
+        ? availableAgentTypes
+        : [{ id: "default", icon: "🌬", label: "Default", description: "General personal collaborator", extraFiles: [], defaults: {} }];
+      for (const t of list) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.style.flexDirection = "column";
+        row.style.alignItems = "flex-start";
+        row.style.gap = "3px";
+        const extra = (t.extraFiles || []).length > 0 ? " <span style='color:var(--accent);font-size:11.5px'>(+" + esc(t.extraFiles.join(", ")) + ")</span>" : "";
+        const defs = [];
+        if (t.defaults && t.defaults.effort) defs.push("effort=" + t.defaults.effort);
+        if (t.defaults && t.defaults.guardianMode) defs.push("guardian=" + t.defaults.guardianMode);
+        const defStr = defs.length > 0 ? " · " + esc(defs.join(", ")) : "";
+        row.innerHTML =
+          "<div style='font-weight:700;color:var(--bright)'>" + esc(t.icon || "◈") + " " + esc(t.label) + extra + "</div>" +
+          "<div style='font-size:12px;color:var(--muted)'>" + esc(t.description || "") + defStr + "</div>";
+        row.onclick = () => { sendAction({ type: "onboard_start", agentType: t.id }); closeSheet(); };
+        sc.appendChild(row);
+      }
+      $("sheetBackdrop").classList.add("open");
+      return;
+    }
     if (kind === "models") {
       sc.innerHTML = "<h3>Switch Model &amp; Mode</h3>";
       for (const m of (snap.models || [])) {
@@ -1085,6 +1111,7 @@ export function buildMobileAppHtml(): string {
       if (probe.ok) {
         const data = await probe.json();
         if (data && data.onboarding) onboardingState = data.onboarding;
+        if (data && Array.isArray(data.agentTypes)) availableAgentTypes = data.agentTypes;
         if (data && data.snapshot) renderSnapshot(data.snapshot);
       }
     } catch {
@@ -1219,7 +1246,7 @@ export function buildMobileAppHtml(): string {
       else if (pr) sendAction({ type: "prompt", text: pr });
       else if (act === "pivot") sendAction({ type: "pivot" });
       else if (act === "new") sendAction({ type: "new" });
-      else if (act === "onboard") sendAction({ type: "onboard_start" });
+      else if (act === "onboard") openSheet("onboard");
       else if (act === "copy-last") {
         const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
         if (assts.length) copyText(assts[assts.length - 1].content);

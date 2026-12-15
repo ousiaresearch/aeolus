@@ -17,7 +17,9 @@ import { estimateTokens } from "../setup/identityTemplates.js";
 import {
   DEFAULT_AGENT_TYPE_ID,
   getAgentTypeSpec,
+  getSpecialistExtraFiles,
   resolveAgentTypeForDir,
+  type AgentTypeDefaults,
   type AgentTypeSpec,
   type CoreFileSpec,
 } from "./agentTypes.js";
@@ -91,6 +93,7 @@ export interface CommitHatchResult {
   backupPaths: string[];
   bootstrapArchivedPath: string | null;
   record?: PendingHatchRecord;
+  appliedDefaults?: AgentTypeDefaults;
 }
 
 function isSafeChildPath(filePath: string, rootDir: string): boolean {
@@ -169,7 +172,7 @@ export function hasExistingIdentityFiles(
   dir = AEOLUS_DIR,
   agentTypeId?: string,
 ): boolean {
-  const spec = agentTypeId ? getAgentTypeSpec(agentTypeId) : resolveAgentTypeForDir(dir);
+  const spec = agentTypeId ? getAgentTypeSpec(agentTypeId, { dir }) : resolveAgentTypeForDir(dir);
   for (const fileSpec of spec.coreFiles) {
     if (!fileSpec.identityMarker) continue;
     const p = join(dir, fileSpec.name);
@@ -220,7 +223,7 @@ export function ensureBootstrapSeeded(
 ): EnsureBootstrapResult {
   const bootstrapPath = getBootstrapPath(dir);
   const existingState = readOnboardingState(dir);
-  const spec = getAgentTypeSpec(opts?.agentType ?? existingState?.agentType);
+  const spec = getAgentTypeSpec(opts?.agentType ?? existingState?.agentType, { dir });
 
   if (existingState?.status === "completed") {
     return {
@@ -289,7 +292,7 @@ export function startConversationalOnboarding(
   dir = AEOLUS_DIR,
   opts?: { agentType?: string; surface?: PromptChannel | "cli"; now?: Date },
 ): { bootstrapPath: string; agentType: string; hadExistingIdentity: boolean } {
-  const spec = getAgentTypeSpec(opts?.agentType ?? resolveAgentTypeForDir(dir).id);
+  const spec = getAgentTypeSpec(opts?.agentType ?? resolveAgentTypeForDir(dir).id, { dir });
   const bootstrapPath = getBootstrapPath(dir);
   const hadExistingIdentity = hasExistingIdentityFiles(dir, spec.id);
 
@@ -411,7 +414,7 @@ export function parseHatchDirectives(
   opts?: { agentType?: string; dir?: string },
 ): ParsedHatchResult {
   const resolvedSpec = opts?.agentType
-    ? getAgentTypeSpec(opts.agentType)
+    ? getAgentTypeSpec(opts.agentType, { dir: opts?.dir })
     : resolveAgentTypeForDir(opts?.dir ?? AEOLUS_DIR);
 
   const hatchRe = /<aeolus-hatch\b([^>]*?)(?:\/>|>([\s\S]*?)<\/aeolus-hatch>)/gi;
@@ -427,7 +430,7 @@ export function parseHatchDirectives(
       const attrs = attrsRaw ?? "";
       const explicitType = parseXmlAttr(attrs, "agentType") ?? parseXmlAttr(attrs, "type");
       if (explicitType) {
-        activeSpec = getAgentTypeSpec(explicitType);
+        activeSpec = getAgentTypeSpec(explicitType, { dir: opts?.dir });
       }
       const skipAttr = parseXmlAttr(attrs, "skip");
       if (skipAttr && /^(?:true|1|yes)$/i.test(skipAttr)) {
@@ -688,7 +691,7 @@ export function commitPendingHatch(
     };
   }
 
-  const spec = getAgentTypeSpec(rec.agentType);
+  const spec = getAgentTypeSpec(rec.agentType, { dir });
   mkdirSync(dir, { recursive: true });
   const writtenFiles: string[] = [];
   const backupPaths: string[] = [];
@@ -738,16 +741,24 @@ export function commitPendingHatch(
     backupPaths,
     bootstrapArchivedPath,
     record: approvedRec,
+    ...(spec.defaults ? { appliedDefaults: spec.defaults } : {}),
   };
 }
 
-export function formatHatchPreviewCard(rec: PendingHatchRecord): string {
-  const lines: string[] = ["🌬 **Aeolus Hatch Card — Ready to Activate**"];
+export function formatHatchPreviewCard(rec: PendingHatchRecord, dir = AEOLUS_DIR): string {
+  const spec = getAgentTypeSpec(rec.agentType, { dir });
+  const lines: string[] = [`${spec.icon} **Aeolus Hatch Card — Ready to Activate**`];
   const profile = getActiveProfile();
   if (profile) {
-    lines.push(`- Profile: \`${profile}\` · Agent type: \`${rec.agentType}\``);
+    lines.push(`- Profile: \`${profile}\` · Agent type: \`${spec.id}\` (${spec.label})`);
   } else {
-    lines.push(`- Agent type: \`${rec.agentType}\``);
+    lines.push(`- Agent type: \`${spec.id}\` (${spec.label})`);
+  }
+  if (spec.defaults?.effort || spec.defaults?.guardianMode) {
+    const defParts: string[] = [];
+    if (spec.defaults.effort) defParts.push(`effort=${spec.defaults.effort}`);
+    if (spec.defaults.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
+    lines.push(`- Smart defaults: \`${defParts.join(" · ")}\``);
   }
   if (rec.summary.agentName) {
     lines.push(
@@ -793,14 +804,31 @@ export function formatHatchFullFiles(rec: PendingHatchRecord): string {
 export function buildFirstBreathGreeting(opts?: {
   profile?: string;
   agentType?: string;
+  dir?: string;
 }): string {
+  const spec = getAgentTypeSpec(opts?.agentType, { dir: opts?.dir });
   const profileLine = opts?.profile
     ? ` on your \`${opts.profile}\` profile`
     : "";
+  const isSpecialist = spec.id !== DEFAULT_AGENT_TYPE_ID;
+  const extraFiles = getSpecialistExtraFiles(spec);
+  const titleLine = isSpecialist
+    ? `${spec.icon} **First Breath — ${spec.label} (Aeolus)**`
+    : `🌬 **First Breath — Aeolus**`;
+  const introLine = isSpecialist
+    ? `A fresh **${spec.label}** instance just woke up${profileLine} — ${spec.description}.${extraFiles.length > 0 ? ` We'll shape \`${extraFiles.join("`, `")}\` alongside your core identity.` : ""}`
+    : `The winds are still. A fresh Aeolus instance just woke up${profileLine} — no name, no preset persona, no assumptions yet.`;
+  const defParts: string[] = [];
+  if (spec.defaults?.effort) defParts.push(`effort=${spec.defaults.effort}`);
+  if (spec.defaults?.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
+  const defaultsLine =
+    isSpecialist && defParts.length > 0
+      ? `\n_Smart defaults: \`${defParts.join(" · ")}\` (never overrides your explicit config or YOLO)._`
+      : "";
   return [
-    `🌬 **First Breath — Aeolus**`,
+    titleLine,
     "",
-    `The winds are still. A fresh Aeolus instance just woke up${profileLine} — no name, no preset persona, no assumptions yet.`,
+    introLine + defaultsLine,
     "",
     "Just reply naturally to shape who we are to each other: what would you like to call me, what vibe or working style fits you best, and what should I call you?",
     "",

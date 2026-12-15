@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
+import { getSpecialistExtraFiles, listAgentTypes } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import {
   commitPendingHatch,
@@ -610,12 +611,22 @@ export function createMobileWebFetchHandler(opts: {
         active: isOnboardingActive(dir),
         pendingHatch: getLatestPendingHatch(dir),
       };
+      const agentTypes = listAgentTypes({ dir, cwd: snapshot.cwd }).map((t) => ({
+        id: t.id,
+        icon: t.icon,
+        label: t.label,
+        description: t.description,
+        extraFiles: getSpecialistExtraFiles(t),
+        defaults: t.defaults ?? {},
+        builtIn: t.builtIn !== false,
+      }));
       return wrap(
         Response.json(
           {
             ok: true,
             snapshot,
             onboarding,
+            agentTypes,
           },
           { headers: { "Cache-Control": "no-store" } },
         ),

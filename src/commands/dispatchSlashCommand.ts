@@ -33,7 +33,12 @@ import {
   saveTuiConfig,
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
-import { resolveAgentTypeForDir } from "../store/agentTypes.js";
+import {
+  formatAgentTypeCatalogLine,
+  hasAgentType,
+  listAgentTypes,
+  resolveAgentTypeForDir,
+} from "../store/agentTypes.js";
 import {
   appendMemoryFact,
   augmentCompactPromptWithAnchors,
@@ -307,14 +312,30 @@ export async function dispatchSlashCommand(
     const [subRaw, subArg] = arg.split(/\s+/);
     const sub = (subRaw || "start").toLowerCase();
 
+    if (sub === "list" || sub === "types") {
+      const types = listAgentTypes({ cwd });
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: [
+          "🌬 Available Aeolus Agent Types (run `/onboard <type>` to hatch):",
+          ...types.map((t) => formatAgentTypeCatalogLine(t)),
+        ].join("\n"),
+      });
+      return { handled: true };
+    }
+
     if (sub === "status") {
       const stateInfo = readOnboardingState();
       const active = isOnboardingActive();
-      const spec = resolveAgentTypeForDir();
+      const spec = resolveAgentTypeForDir(undefined, { cwd });
       const idSummary = buildIdentitySystemPromptAppend();
       const pending = getLatestPendingHatch();
+      const defParts: string[] = [];
+      if (spec.defaults?.effort) defParts.push(`effort=${spec.defaults.effort}`);
+      if (spec.defaults?.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
       const lines = [
-        `Aeolus Onboarding (${spec.id} · ${active ? "active / BOOTSTRAP.md armed" : stateInfo?.status ?? "unseeded"})`,
+        `${spec.icon} Aeolus Onboarding (${spec.id} · ${spec.label} · ${active ? "active / BOOTSTRAP.md armed" : stateInfo?.status ?? "unseeded"})`,
+        ...(defParts.length > 0 ? [`Smart defaults: ${defParts.join(" · ")}`] : []),
         `Core files: ${idSummary.filesLoaded.length > 0 ? idSummary.filesLoaded.map((f) => `${f.name} (${f.bytes}B)`).join(", ") : "(none yet)"}`,
       ];
       if (pending) {
@@ -372,6 +393,14 @@ export async function dispatchSlashCommand(
     }
 
     const agentType = sub === "start" || sub === "reset" ? subArg : sub;
+    if (agentType && !hasAgentType(agentType, { cwd })) {
+      const avail = listAgentTypes({ cwd }).map((t) => t.id).join(", ");
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: `Unknown agent type "${agentType}". Available: ${avail} (run /onboard list for details).`,
+      });
+      return { handled: true };
+    }
     const started = startConversationalOnboarding(undefined, {
       agentType: agentType || undefined,
       surface: "tui",
