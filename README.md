@@ -1,10 +1,10 @@
 # Aeolus
 
-**Keeper of the elemental winds — a Hermes-inspired autonomous agent harness, OpenTUI cockpit, native guardrail plugin, and 24/7 VPS remote hub built natively on Google Antigravity (`agy`).**
+**Keeper of the elemental winds — an autonomous personal agent harness, OpenTUI cockpit, native guardrail plugin, and 24/7 multi-agent hub built natively on Google Antigravity (`agy`).**
 
 > *Hermes is the messenger of the gods; **Aeolus** is the keeper who harnesses the winds and gases (`1 H`, `6 C`, `10 Ne`, `18 Ar`).*
 
-Built with **Bun**, **React 19**, **OpenTUI**, **SQLite (`bun:sqlite` FTS5)**, and **Risomorphism-1911** `48×24` `.eikon` v1 animations. Powered **100% by first-party `agy` limits** (`agy acp`, `agy -p`, `agy usage --json`, `agy conversations`, `agy mcp`, `agy plugin`, `agy remote-control`) — **zero third-party LLM API keys**.
+Run an always-on **staff engineer**, **24/7 SRE watchdog**, or ***Her*-style personal companion** — or spawn a full multi-agent fleet on one machine — from your terminal, Mobile Web PWA, and Telegram. Built with **Bun**, **React 19**, **OpenTUI**, **SQLite (`bun:sqlite` FTS5)**, and **Risomorphism-1911** `48×24` `.eikon` v1 animations. Powered **100% by first-party `agy` limits** (`agy acp`, `agy -p`, `agy usage --json`, `agy conversations`, `agy mcp`, `agy plugin`, `agy remote-control`) — **zero third-party LLM API keys**.
 
 ---
 
@@ -17,7 +17,8 @@ Aeolus takes a different path:
 1. **Works on Google AI Pro (and Free / Workspace / Ultra):** If the official `agy` CLI runs on your Google account, Aeolus runs on your account — zero $250/mo Ultra requirement and zero third-party API keys.
 2. **100% ToS-Compliant by Construction:** Never scrapes OAuth tokens or proxies credentials. Orchestrates strictly through Google's official, unmodified `agy acp`, headless `agy -p`, and native `agy plugin` interfaces.
 3. **Unlocks *Both* First-Party Antigravity Quota Pools (`Gemini` + `Claude/GPT`):** Live dual-pool telemetry (`agy usage --json`), one-command `/pivot`, prompt-cache TTL warmth clock, and soft/hard context pins synced directly with native AGY hooks.
-4. **24/7 VPS-Ready Remote Hub:** Run Aeolus headless on an Ubuntu/Debian VPS (`systemd --user`) or macOS (`launchd`) with a loopback-hardened Mobile Web PWA, persistent Named Cloudflare Tunnel (zero open inbound ports), and Telegram Bot Gateway with inline approval buttons.
+4. **One Front Door — Companion *and* Ops Fleet:** Hatch an always-on personal companion that checks in naturally and remembers your open threads, or spawn isolated `engineer`, `gamedev`, `researcher`, `ops`, and `writer` agents with zero-token HTTP/command watch probes, quiet-hours break-glass alerts, and one-command fleet ESTOP.
+5. **24/7 VPS-Ready Remote Hub:** Run Aeolus headless on an Ubuntu/Debian VPS (`systemd --user`) or macOS (`launchd`) with a loopback-hardened Mobile Web PWA, persistent Named Cloudflare Tunnel (zero open inbound ports), and Telegram Bot Gateway with inline approval buttons.
 
 ---
 
@@ -31,6 +32,13 @@ Aeolus is deeply inspired by and gratefully credits:
 
 ## Key Capabilities
 
+### Alive Presence, Specialists & Multi-Agent Fleet
+- **First-Breath Hatching & 7 Built-In Specialists (`/onboard`):** Hatch an agent with its own voice, identity, and smart defaults across **7 archetypes** — `default`, `engineer` (`STACK.md`), `gamedev` (`GAME.md`), `researcher` (`RESEARCH.md`), `ops` (`RUNBOOK.md`), `writer` (`STYLE.md`), and `companion` (`PRESENCE.md`, inspired by *Her*) — plus custom user/project types via `agents.json` or `.aeolus/agents/*.json`. Interactive type picker and preview card work across Telegram, Mobile Web PWA, and CLI.
+- **Proactive Presence & Quiet-Hours Break-Glass (`/presence`):** Zero-token deterministic gating (`idle ≥ N min`, interval pacing, IANA timezone + overnight quiet hours, daily cap, unanswered-streak auto-pause). During an eligible pulse, the agent can emit `<aeolus-silent />` to stay quiet with zero chat noise — or `<aeolus-urgent />` (capped per day) to break through quiet hours for real emergencies.
+- **Dream Memory Consolidation & Open-Threads Continuity (`/dream`, `/memory`):** While idle (including overnight), a cheap first-party auxiliary model (`agy -p`) distills recent conversations into `MEMORY.md` (`## Consolidated Memory`) and active `## Open Threads` (automatically woven into future check-ins) with zero main-session context pollution. Safe auto-write enforces secret redaction, prompt-injection & invisible-Unicode scanning, fuzzy deduplication, hard byte ceilings, atomic `pre-dream` backups, JSONL audit logs (`/memory audit`), and 1-command byte-for-byte rollback (`/memory undo`).
+- **Zero-Token Ops Watch Probes (`/watch`, `aeolus watch`):** Monitor HTTP endpoints (`http`) and security-screened shell checks (`cmd`) on a 60s loop with **zero LLM tokens spent while healthy**. Anti-flap failure thresholds, alert cooldowns, recovery notices, `--on-change` fingerprint triggers, and per-probe `--urgent` quiet-hours escalation wake the live agent only on genuine state transitions.
+- **1-Command Multi-Agent Fleet (`aeolus spawn` & `aeolus fleet` / `/fleet`):** Provision isolated specialist profiles (`aeolus spawn ops-watch --type ops --start`) with automatic loopback port allocation, inherited Telegram allowlists, smart defaults, and First-Breath hatching. Inspect health, presence/dream status, logs, or trigger per-agent / fleet-wide ESTOP from CLI or Telegram `/fleet`.
+
 ### Elemental Cockpit, 5-Section Control Center & Onboarding
 - **Elemental Themes & Auto-Morph:** Periodic-table palettes (`10 Ne`, `06 C`, `01 H`, `18 Ar`, `✦ Or`, `◈ At`, `vellum-light`) with animated Risomorphism-1911 `.eikon` stage rail (`braille` & `d30`).
 - **5-Section Config Control Center (`Alt+5`):** Full TUI-to-CLI parity across `[1] Appearance`, `[2] Models & Modes`, `[3] CLI/ACP Flags` (`--sandbox`, `--yolo`, `--process-per-session`, `--disable-telemetry`, `--agent`, `--worktree`, `--remote-control`, `--ide-mcp-port`, `--log-file`, plus live `r` ACP restart), `[4] Guardrails` (`token-guard.json`), and `[5] Remote & Tunnel` (`remote.json`).
@@ -40,7 +48,7 @@ Aeolus is deeply inspired by and gratefully credits:
 
 ### Guardrails, Safety & Power Composer
 - **Unified Native Plugin ([`plugins/aeolus-guard/`](./plugins/aeolus-guard/)):** Bundled `PreToolUse`, `PostToolUse`, `PreInvocation`, and `Stop` hooks covering read caps, oversized tool-output spill clipping, context governor, 25 static code-security rules, user `denyRules`, declarative `allowRules` + `.aeolus/policy.json`, supervised-daemon self-kill guards, credential-path blocks, loop/cycle detection, duplicate-output stubbing, Unicode TAG/prompt-injection scanning, subdirectory `AGENTS.md`/`CLAUDE.md` hints, opt-in post-edit auto-formatting (`biome`/`prettier`/`ruff`/`gofmt`/`rustfmt`), fast syntax checks, and verify-on-stop.
-- **Approval Ergonomics & Remote Security:** Inline **"No, and tell AGY…"** (`t`) steering, remote approval guardian (`off|advisory|smart`) with pool-aware `auxiliaryModel` and prompt-injection boundary guards, redacted approval `rawInput`, staged write approval queue (`/pending` for `MEMORY.md`/`SKILL.md`), shadow-git checkpoints (`/rollback`, `/rewind`/`/undo`, `Esc Esc`), zero-token `/verify`, `/diff`, `/worktree`, and global `ESTOP` (`/pause` / `/unpause` or `/pause off`).
+- **Blast-Radius Approvals & Remote Security (Pure YOLO Invariant):** Every tool permission renders a 1-line human-readable blast-radius badge (`READ`, `WRITE`, `EXEC`, `NET`, `DESTRUCTIVE`), expandable syntax-highlighted `<code>` diff/patch previews, inline **"No, and tell AGY…"** (`t`) steering, and a smart ask-on-unknown guardian (`off|advisory|smart`) with pool-aware `auxiliaryModel` and prompt-injection boundary guards. Private-DM `/yolo` stays strictly pure (only global `ESTOP`, the hard-deny floor, user `denyRules`, supervised-daemon self-kill guards, and Bash promptvars intervene). Also includes redacted approval `rawInput`, staged write approval queue (`/pending` for `MEMORY.md`/`SKILL.md`), shadow-git checkpoints (`/rollback`, `/rewind`/`/undo`, `Esc Esc`), zero-token `/verify`, `/diff`, `/worktree`, and global `ESTOP` (`/pause` / `/unpause`).
 - **Artifact Review Studio & Diff/Approval Ergonomics (`/artifact`, `/diff`):** Auto-discovers session artifacts (`~/.gemini/antigravity-cli/brain/<sessionId>/*.md`), renders line-numbered OpenTUI `<line-number>` + `<code>` / `<markdown>` review panes with inline line/range commenting (`c`/`m`), **Approve & Proceed (`a`)**, and **Send Comments (`s`)** across **TUI, Mobile Web PWA, and Telegram (`/artifact`)**. Session Diff Drawer adds Tree-sitter highlighting, `working-tree` ↔ `last-turn` checkpoint scope toggle (`t`), and inline diff comments; `PermissionModal` & `PendingWritesModal` render syntax-highlighted `<code>` previews.
 - **Power Composer & Clipboard:** Multiline `<textarea>`, `Shift+Tab` mode cycler, `Ctrl+R` fuzzy prompt history search, OSC-8 clickable `file://` links + math markdown, OpenTUI `<image>` attachment thumbnails, live prompt queue + `/steer`, prompt stash (`Ctrl+S`), `$EDITOR` (`Ctrl+G`), collapsible paste chips (`Ctrl+P`), `!cmd` / `{!cmd}`, `@file` fuzzy autocomplete, dual-transport `pbcopy`/`wl-copy`/`xclip` + OSC 52, secret-redacted `/copy`, and `/mouse`.
 
@@ -50,8 +58,8 @@ Aeolus is deeply inspired by and gratefully credits:
 - **Parallel Worktree Swarm (`/batch`), GitHub Workflows (`/pr`, `/ci`), Real LSP (`/lsp`) & Hybrid Semantic Memory (`/memsearch`):** Fan out parallel tasks across isolated `git worktree` `agy -p` workers with live tree monitoring in `/agents`; create/review PRs & fix failing CI checks natively; run real `tsc`/`pyright`/`go vet`/`cargo check` diagnostics; search project/global memory + `.aeolus/memory/` + `CLAUDE.md` + handoffs via zero-dependency hybrid TF-IDF/char-trigram search with automatic compaction memory staging.
 - **Knowledge, Skills & Multi-Session Orchestration:** `/refine`, `/skills audit|lint`, `/curator`, `/agents` dock with Stop Fan-Out, `/tab` (`--process-per-session`), `/schedule` cron automations, and SQLite DAG `/kanban`.
 - **Drop-In `alias agy=aeolus` CLI Parity & `--profile <name>` Isolation:** Transparently passes through stock `agy` subcommands (`usage`, `mcp`, `login`, `models`, `conversations`, `remote-control`, etc.), print/headless flags (`-p`, `--output-format`, `--json-schema`, `-c`, `-i`), and piped stdin (`git diff | aeolus`). Isolate multi-persona configs, memory, secrets, hooks, and daemons with `--profile <name>` (`~/.gemini/aeolus/profiles/<name>/`).
-- **Telegram Gateway (45-Command Suite & Fail-Closed Access):**
-  - Full innate slash suite synced automatically across `default`, `all_private_chats`, and `all_group_chats` (with stale per-chat menu cleanup): `/status` (dual-pool quotas + cache warmth), `/effort` (`low|medium|high|xhigh`), `/yolo` (private-DM-only auto-approval — refused in groups, always keeping hard-deny, `denyRules`, promptvars & `ESTOP` enforced), `/verbose`, `/compress`, `/goal`, `/loop`, `/btw`, `/branch`, `/retry`, `/diff`, `/verify`, `/rollback`, `/memory`, `/skills`, `/kanban`, `/doctor`, `/insights`, `/approvals`, `/always`, `/pause`, `/unpause`, `/web`, `/restart`, and `/update`.
+- **Telegram Gateway (54-Command Suite & Fail-Closed Access):**
+  - Full innate slash suite synced automatically across `default`, `all_private_chats`, and `all_group_chats` (with stale per-chat menu cleanup): `/onboard`, `/presence`, `/dream`, `/watch`, `/fleet`, `/spawn`, `/status` (dual-pool quotas + cache warmth + presence), `/effort` (`low|medium|high|xhigh`), `/yolo` (private-DM-only pure auto-approval — refused in groups), `/verbose`, `/compress`, `/goal`, `/loop`, `/btw`, `/branch`, `/retry`, `/diff`, `/verify`, `/rollback`, `/memory` (`threads|audit|undo|dream`), `/skills`, `/kanban`, `/doctor`, `/insights`, `/approvals`, `/always`, `/pause`, `/unpause`, `/web`, `/restart`, and `/update`.
   - Durable SQLite per-chat/forum-topic routing (`telegram-routes.db`), zero-dependency native voice notes via `agy acp` audio blocks, proactive `/schedule` push notifications, autonomous `/goal` gate iteration, Bot API `sendMessageDraft` streaming + rich-text chunking without truncation, structured multi-choice inline pickers, `✓ Always` session approvals, `media_group_id` photo album batching, fail-closed DM allowlist + pairing (`aeolus pairing`), and strict group allowlist/mention policies.
 - **Hardened Mobile Web PWA, Webhooks, Channel Relay & Background Daemons (`launchd` + `systemd`):** Single-use 60s `?ticket=` login links via `/web` (master bearer token never enters chat history), `HttpOnly; SameSite=Strict` cookies + brute-force IP lockout + strict CSP, Service Worker (`/sw.js`) + browser notifications, multimodal file/image uploads (`/api/upload`) & zero-dependency voice mic (`🎤` → native `agy acp` audio), HMAC-SHA256 inbound webhooks (`POST /api/webhook/:id`, managed via `aeolus webhook`), Discord/Slack proactive alert relay, delta-only `tool_call_delta` WebSocket streaming, live `/effort` & cache telemetry, automatic copy-truncate log rotation, and `aeolus daemon install` behind a persistent Named Cloudflare Tunnel. See **[docs/VPS_DEPLOY.md](./docs/VPS_DEPLOY.md)** for full Ubuntu/Debian VPS setup.
 
@@ -65,7 +73,7 @@ Aeolus is deeply inspired by and gratefully credits:
 curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 ```
 
-*(To pin a specific release tag, export `AEOLUS_VERSION=v0.1.0-rc2`. The installer automatically resolves the latest release or pre-release, downloads the native standalone binary, verifies SHA-256, installs to `~/.local/bin/aeolus`, and automatically installs the bundled `aeolus-guard` plugin into `agy`.)*
+*(To pin a specific release tag, export `AEOLUS_VERSION=v0.1.0-rc3`. The installer automatically resolves the latest release or pre-release, downloads the native standalone binary, verifies SHA-256, installs to `~/.local/bin/aeolus`, and automatically installs the bundled `aeolus-guard` plugin into `agy`.)*
 
 ### Build Standalone Binary Locally (or Develop From Source)
 
@@ -85,6 +93,13 @@ aeolus -w feat-branch --model "gemini-4-neon-high" --effort xhigh
 aeolus usage                              # Passes straight through to `agy usage`
 echo "Summarize git log" | aeolus         # Piped stdin auto-routes to `agy -p`
 aeolus --profile work daemon install      # Isolated config, secrets, hooks & systemd/launchd unit
+
+# Multi-agent fleet provisioning & zero-token ops monitoring
+aeolus spawn sentinel --type ops --start  # Provision isolated ops watchdog daemon
+aeolus spawn aria --type companion        # Provision always-on companion profile
+aeolus fleet                              # Inspect all profiles, PIDs, ports & presence
+aeolus watch add api https://api.example.com/health --every 5m --urgent
+aeolus watch list                         # View probe state, latency & failure counts
 
 # Headless CLI & 24/7 daemon commands
 aeolus setup --non-interactive

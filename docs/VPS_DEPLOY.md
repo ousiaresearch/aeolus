@@ -115,7 +115,26 @@ systemctl --user status aeolus-remote.service
 
 ---
 
-## 6. Interactive Cockpit Over SSH + `tmux`
+## 6. Running a Multi-Agent Fleet on One VPS (`aeolus spawn` / `aeolus fleet`)
+
+You can run multiple isolated specialists side-by-side on the same VPS (for example, an always-on `companion` plus an `ops` watchdog monitoring your services with zero-token `/watch` probes):
+
+```bash
+# Spawn an isolated ops watchdog (auto-allocates next free loopback port,
+# inherits your Telegram allowlist, arms proactive presence + quiet-hours break-glass)
+aeolus spawn sentinel --type ops --bot-token "<SECOND_BOTFATHER_TOKEN>" --start
+
+# Add zero-token HTTP or command watch probes on that profile
+aeolus --profile sentinel watch add prod-api https://api.example.com/health --every 5m --urgent
+
+# Monitor or pause the entire fleet from SSH or Telegram (/fleet)
+aeolus fleet
+aeolus fleet pause sentinel
+```
+
+---
+
+## 7. Interactive Cockpit Over SSH + `tmux`
 
 Whenever you want the full OpenTUI workbench on your VPS:
 ```bash

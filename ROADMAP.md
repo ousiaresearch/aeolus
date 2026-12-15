@@ -1,9 +1,9 @@
-# Aeolus (formerly `agy-tui`) — Master Architecture, Visual Polish & Onboarding Roadmap
+# Aeolus — Master Architecture, Visual Polish & Product Roadmap
 
-> Extends [HANDOFF.md](./HANDOFF.md) with approved decisions:
-> 1. **Interleaved Phase 0 + Telemetry:** Phase 1's dual-pool `quota.ts`, `cacheClock.ts`, `token-guard.json` sync, `/pivot`, and `/pin` land inside Phase 0 so `StatusFooter`, `ContextView`, `Sidebar`, and `ModelPickerModal` (`Ctrl+O`) are built once with live telemetry.
-> 2. **Unified Native AGY Plugin:** All first-party harness guardrails (read caps, context governor, loop/cycle guard, duplicate-result stubbing, subdir `AGENTS.md` hints, verify-on-stop, 25 code-security rules, and Unicode TAG/injection scanning) ship bundled inside one configurable native AGY plugin (`plugins/agy-token-guard/`).
-> 3. **Clean Git History:** Repository initialized with atomic milestone commits.
+> Extends [HANDOFF.md](./HANDOFF.md) with shipped phases (`v0.1.0-rc1` → `v0.1.0-rc3`) and active next tracks:
+> 1. **Interleaved Phase 0 + Telemetry:** Phase 1's dual-pool `quota.ts`, `cacheClock.ts`, `token-guard.json` sync, `/pivot`, and `/pin` landed inside Phase 0 so `StatusFooter`, `ContextView`, `Sidebar`, and `ModelPickerModal` (`Ctrl+O`) were built once with live telemetry.
+> 2. **Unified Native AGY Plugin:** All first-party harness guardrails (read caps, context governor, loop/cycle guard, duplicate-result stubbing, subdir `AGENTS.md` hints, verify-on-stop, 25 code-security rules, and Unicode TAG/injection scanning) ship bundled inside one configurable native AGY plugin (`plugins/aeolus-guard/`).
+> 3. **Clean Git History:** Atomic milestone commits verified by `bunx tsc --noEmit`, `bun test`, and `bun run validate:plugin`.
 
 ---
 
@@ -111,10 +111,31 @@
 
 ---
 
+## Phase 4 (Shipped in `v0.1.0-rc3`) — Alive Presence, Specialists, Dream Memory & Fleet
+
+Serving **both** builders/ops engineers and *Her*-style always-on companion users through one unified front door:
+
+- **First-Breath Hatching & Identity Bootstrap (`259e193`):** Guided conversational hatching flow (`BOOTSTRAP.md` → `IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`), preview card approval, atomic backup/reset, and clean onboarding across Telegram, Mobile Web PWA, and CLI.
+- **Blast-Radius Approvals & Pure YOLO Invariant (`a4f76cc`):** 1-line risk classification (`READ`, `WRITE`, `EXEC`, `NET`, `DESTRUCTIVE`), expandable diff/patch cards, smart ask-on-unknown guardian policy, while keeping private-DM `/yolo` strictly pure (only ESTOP, hard-deny floor, `denyRules`, daemon self-kill guard, and Bash promptvars intervene).
+- **7 Built-In Specialists & Custom Agent Types (`8d1cfac`):** `default`, `engineer` (`STACK.md`), `gamedev` (`GAME.md`), `researcher` (`RESEARCH.md`), `ops` (`RUNBOOK.md`), `writer` (`STYLE.md`), and `companion` (`PRESENCE.md`) with smart defaults, user/project custom JSON loaders, and interactive `/onboard` pickers.
+- **Proactive Presence (`399bd0f`):** Profile-scoped `proactive.json`, zero-token deterministic gating (`evaluateProactiveGate`), IANA timezone + overnight quiet hours, unanswered-streak auto-pause, `<aeolus-silent />` zero-noise suppression, role-tuned `companion`/`ops` auto-arming, and `/presence` controls across Telegram, Web PWA (`✦ CHECK-IN`), and CLI.
+- **Dream Memory Consolidation & Open-Threads Continuity (`791ab89`):** Silent background extraction via cheap first-party auxiliary `agy -p` into `MEMORY.md` (`## Consolidated Memory` + `## Open Threads`), injected back into proactive check-ins. Safe auto-write enforces secret redaction, prompt-injection & invisible-Unicode scanning, fuzzy dedupe, byte-ceiling trimming of oldest `(dream)` entries only, atomic `pre-dream` backups, `memory-audit.jsonl`, and 1-command `/memory undo`.
+- **1-Command Multi-Agent Fleet (`69acfb2`):** `aeolus spawn` & `aeolus fleet` / `/fleet` for isolated specialist provisioning, automatic loopback port allocation, Telegram allowlist inheritance, live fleet status (PID, port, bot handle, presence/dream/threads, ESTOP), and remote start/stop/pause/logs.
+- **Zero-Token Watch Probes & `<aeolus-urgent />` Break-Glass (`cba3463`):** Profile-scoped `watch-probes.json` running HTTP and security-screened command checks (`staticScreenPermission`) with zero LLM tokens while healthy, anti-flap failure thresholds, alert cooldowns, recovery notices, `--on-change` triggers, and daily-capped `<aeolus-urgent />` quiet-hours break-glass escalation.
+
+---
+
+## Phase 5 (Up Next) — Craft Parity & Voice Presence
+
+- **OpenTUI Visual Parity:** Interactive `/onboard` specialist picker modal and `/fleet` live dashboard overlay in the TUI cockpit.
+- **Telegram Voice Presence (`/voice`):** Optional natural TTS voice-note replies for companion/mobile check-ins via pluggable local/cloud voice engines.
+- **Release & Distribution Polish:** Automated GitHub Release binary builds + Homebrew formula SHA-256 sync for `v0.1.0-rc3+`.
+
+---
+
 ## Verification Gate (Every Milestone)
 
 ```bash
-cd /Users/johannross/Projects/agy-tui
 bunx tsc --noEmit
 bun test
 bun run validate:plugin
