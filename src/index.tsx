@@ -62,6 +62,7 @@ import {
   formatOpenThreadsReport,
   undoLastDreamWrite,
 } from "./store/dream.js";
+import { applyBriefingCommand } from "./store/briefing.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -703,6 +704,23 @@ async function main() {
     const report = await runCockpitDoctor({ cwd: opts.cwd });
     console.log(formatDoctorReportText(report));
     if (report.failCount > 0) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "briefing") {
+    const res = await applyBriefingCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    if (res.wantsVoice && res.speakText) {
+      const synth = await synthesizeSpeech(res.speakText);
+      if (synth.ok) {
+        console.log(
+          `\n🎙 Voice briefing synthesized (${synth.provider}, ${synth.audio.byteLength} bytes, .${synth.ext}).`,
+        );
+      } else {
+        console.log(`\n🎙 Voice synthesis skipped: ${synth.error}`);
+      }
+    }
     return;
   }
 

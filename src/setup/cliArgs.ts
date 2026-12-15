@@ -143,6 +143,7 @@ export interface ParsedCliArgs {
     | "pack"
     | "doctor"
     | "memory"
+    | "briefing"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -547,6 +548,7 @@ export function parseCliArgs(
     first === "pack" ||
     first === "doctor" ||
     first === "memory" ||
+    first === "briefing" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -662,6 +664,7 @@ export function parseCliArgs(
       command === "pack" ||
       command === "doctor" ||
       command === "memory" ||
+      command === "briefing" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

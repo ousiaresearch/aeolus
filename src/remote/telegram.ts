@@ -63,6 +63,9 @@ import {
   runFleetRelay,
 } from "../store/fleetRelay.js";
 import {
+  applyBriefingCommand,
+} from "../store/briefing.js";
+import {
   applyPackCommand,
   isPackCommandMutating,
 } from "../store/packs.js";
@@ -352,6 +355,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
+  { command: "briefing", description: "Daily briefing + optional voice morning/evening ritual" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -1549,7 +1553,10 @@ export class TelegramGateway {
    * Proactively pushes an operational notification (e.g. `/schedule` cron result or daemon alert)
    * to the active private route or all numeric allowlisted/paired Telegram DM operators.
    */
-  async notifyOwners(text: string, opts?: { isProactiveCheckIn?: boolean }): Promise<number> {
+  async notifyOwners(
+    text: string,
+    opts?: { isProactiveCheckIn?: boolean; forceVoice?: boolean; voiceText?: string },
+  ): Promise<number> {
     const targets = new Set<number>();
     if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
       targets.add(this.activeRoute.chatId);
@@ -1566,12 +1573,14 @@ export class TelegramGateway {
     const dir = this.getProfileDir();
     const voiceCfg = opts?.isProactiveCheckIn ? loadVoiceConfig(dir) : null;
     const wantVoice = Boolean(
-      opts?.isProactiveCheckIn &&
-        voiceCfg &&
-        shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true }),
+      opts?.forceVoice ||
+        (opts?.isProactiveCheckIn &&
+          voiceCfg &&
+          shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true })),
     );
     const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
-    const preSynth = wantVoice ? await synthFn(text, { dir }).catch(() => null) : null;
+    const spokenSource = (opts?.voiceText ?? text).trim();
+    const preSynth = wantVoice && spokenSource ? await synthFn(spokenSource, { dir }).catch(() => null) : null;
 
     let delivered = 0;
     for (const chatId of targets) {
@@ -3390,6 +3399,45 @@ export class TelegramGateway {
     if (cmd === "/rollback" || cmd === "/undo") {
       const snap = this.opts.bridge.getSnapshot();
       await this.sendTextSafe(chatId, handleRollbackSubcommand(arg, snap.cwd), threadOpt);
+      return;
+    }
+
+    if (cmd === "/briefing") {
+      const dir = this.opts.bridge.getOnboardingDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isMutating =
+        sub === "schedule" ||
+        sub === "ritual" ||
+        sub === "set" ||
+        sub === "off" ||
+        sub === "stop" ||
+        sub === "disable" ||
+        sub === "unschedule";
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Scheduling or disabling `/briefing` rituals is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = await applyBriefingCommand(arg, { dir, cwd: snap.cwd });
+      const msgId = await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      if (outcome.ok && outcome.wantsVoice && outcome.speakText) {
+        const vRes = await this.sendVoiceReplySafe(chatId, outcome.speakText, {
+          threadId: route.threadId,
+          replyToMessageId: msgId ?? undefined,
+          explicit: true,
+        });
+        if (!vRes.ok) {
+          await this.sendTextSafe(
+            chatId,
+            `🎙 Voice note unavailable (${this.scrub(vRes.error ?? "no TTS provider ready")}). Configure with \`/voice\` or \`/tools set elevenlabs <key>\`.`,
+            threadOpt,
+          );
+        }
+      }
       return;
     }
 

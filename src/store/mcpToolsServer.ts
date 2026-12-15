@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { AEOLUS_DIR } from "./discovery.js";
 import { formatFleetSummary, listFleetProfiles } from "./fleet.js";
+import { buildDailyBriefing, formatDailyBriefing } from "./briefing.js";
 import { runFleetRelay, type FleetRelayExecutor } from "./fleetRelay.js";
 import { BASE_AEOLUS_DIR, getActiveProfile } from "./profile.js";
 import { redactSecrets } from "./redact.js";
@@ -184,6 +185,24 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
       },
       required: ["profile", "task"],
+    },
+  },
+  {
+    name: "aeolus_daily_briefing",
+    description:
+      "Build a deterministic, zero-token Daily Briefing summarizing open threads, recent memory wins, failing watch probes, pending writes, fleet status/relays, briefing schedules, and voice readiness.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        days: {
+          type: "number",
+          description: "Number of recent days for the memory digest window (default: 1).",
+        },
+        period: {
+          type: "string",
+          description: "Optional period override: 'morning', 'afternoon', or 'evening'.",
+        },
+      },
     },
   },
   {
@@ -855,6 +874,23 @@ export async function callAeolusMcpTool(
       });
       return makeTextResult(res.message, !res.ok);
     }
+    case "aeolus_daily_briefing": {
+      const days = typeof rawArgs.days === "number" ? rawArgs.days : 1;
+      const periodRaw = typeof rawArgs.period === "string" ? rawArgs.period.toLowerCase() : "";
+      const period =
+        periodRaw === "morning" || periodRaw === "afternoon" || periodRaw === "evening"
+          ? periodRaw
+          : undefined;
+      const briefing = await buildDailyBriefing({
+        dir: opts.dir ?? AEOLUS_DIR,
+        homeDir: opts.homeDir,
+        days,
+        period,
+        now: opts.now,
+        includeQuota: false,
+      });
+      return makeTextResult(formatDailyBriefing(briefing));
+    }
     case "aeolus_vault_status":
       return makeTextResult(
         formatToolVaultSummary({
@@ -1023,7 +1059,7 @@ export async function installAeolusMcpToolsServer(opts?: {
     return {
       ok: true,
       command: cmd,
-      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (8 tools: search, scrape, calendar, email, linear, fleet status & ask, vault).`,
+      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (${AEOLUS_MCP_TOOLS.length} tools: search, scrape, calendar, email, linear, fleet status & ask, daily briefing, vault).`,
     };
   } catch (err) {
     return {

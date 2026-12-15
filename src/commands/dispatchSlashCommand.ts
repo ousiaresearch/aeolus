@@ -39,6 +39,7 @@ import {
   removeAeolusMcpToolsServer,
 } from "../store/mcpToolsServer.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
+import { applyBriefingCommand } from "../store/briefing.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -327,6 +328,13 @@ export async function dispatchSlashCommand(
       return { handled: true };
     }
     dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+    return { handled: true };
+  }
+  if (lower === "/briefing") {
+    void applyBriefingCommand(arg, { cwd }).then((res) => {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      if (res.mutated) showToast("Briefing ritual updated", "success");
+    });
     return { handled: true };
   }
   if (lower === "/remember") {
