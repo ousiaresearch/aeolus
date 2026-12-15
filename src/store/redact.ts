@@ -17,7 +17,7 @@ const REDACTION_PATTERNS: Array<{ name: string; regex: RegExp; replacement: stri
   },
   {
     name: "tooling_provider_key",
-    regex: /\b(?:sk_[a-f0-9]{24,}|tvly-[A-Za-z0-9_-]{16,}|fc-[A-Za-z0-9_-]{16,}|re_[A-Za-z0-9_-]{16,}|lin_api_[A-Za-z0-9_-]{16,})\b/g,
+    regex: /\b(?:sk_(?:live|test)_[A-Za-z0-9]{20,}|sk_[a-f0-9]{24,}|tvly-[A-Za-z0-9_-]{16,}|fc-[A-Za-z0-9_-]{16,}|re_[A-Za-z0-9_-]{16,}|lin_api_[A-Za-z0-9_-]{16,})\b/g,
     replacement: "[REDACTED:TOOL_KEY]",
   },
   {

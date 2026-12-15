@@ -56,6 +56,11 @@ import {
   setFleetAgentPaused,
   spawnFleetAgent,
 } from "./store/fleet.js";
+import {
+  formatFleetRelayHistory,
+  readFleetRelayAudit,
+  runFleetRelay,
+} from "./store/fleetRelay.js";
 import { buildIdentitySystemPromptAppend } from "./store/memory.js";
 import {
   getLatestPendingHatch,
@@ -87,7 +92,7 @@ Usage:
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
   aeolus pack [list|inspect|install|apply|export|rm] Browse, verify, install & share Specialist Packs
-  aeolus fleet [status|start|stop|pause|unpause|logs] View & control all Aeolus agent profiles
+  aeolus fleet [status|ask <name> <prompt>|relays|start|stop|pause|unpause|logs] View, coordinate & control all Aeolus agent profiles
   aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
@@ -678,6 +683,28 @@ async function main() {
 
     if (action === "status" || action === "list" || action === "ls") {
       console.log(formatFleetSummary(listFleetProfiles({ cwd: opts.cwd }), { cwd: opts.cwd }));
+      return;
+    }
+
+    if (action === "relays" || action === "audit" || action === "history") {
+      const limit = Number.parseInt(opts.subArgs[1] ?? "15", 10);
+      console.log(formatFleetRelayHistory(readFleetRelayAudit(undefined, Number.isFinite(limit) ? limit : 15)));
+      return;
+    }
+
+    if (action === "ask" || action === "relay" || action === "delegate") {
+      const task = opts.subArgs.slice(2).join(" ").trim();
+      if (!target || !task) {
+        console.error("Usage: aeolus fleet ask <profile> <question or task>");
+        process.exit(1);
+      }
+      const res = await runFleetRelay({
+        targetProfile: target,
+        task,
+        cwd: opts.cwd,
+      });
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
       return;
     }
 

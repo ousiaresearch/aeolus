@@ -17,6 +17,11 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import {
+  formatFleetRelayHistory,
+  readFleetRelayAudit,
+  runFleetRelay,
+} from "../store/fleetRelay.js";
 import { applyPackCommand } from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
@@ -467,6 +472,28 @@ async function dispatchRemoteAction(
       });
       if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: outcome.ok, message: outcome.message };
+    }
+    case "fleet_ask": {
+      const snap = bridge.getSnapshot();
+      const profile = typeof payload.profile === "string" ? payload.profile.trim() : "";
+      const task = typeof payload.task === "string" ? payload.task.trim() : "";
+      const context = typeof payload.context === "string" ? payload.context.trim() : undefined;
+      if (!profile || !task) {
+        return { ok: false, message: "Usage: fleet_ask requires `profile` and `task`." };
+      }
+      const res = await runFleetRelay({
+        targetProfile: profile,
+        task,
+        context,
+        cwd: snap.cwd,
+      });
+      return { ok: res.ok, message: res.message };
+    }
+    case "fleet_relays": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const limit = typeof payload.limit === "number" ? payload.limit : 15;
+      return { ok: true, message: formatFleetRelayHistory(readFleetRelayAudit(dir, limit)) };
     }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
