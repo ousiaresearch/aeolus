@@ -318,6 +318,21 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/skill",
+    usage: "[list|recipes|install <recipe|url|github:owner/repo> [--scope workspace]|rm <name>]",
+    desc: "Security-audited skill installer (SG-01..12 fail-closed) & built-in starter recipes",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/hub",
+    desc: "Open Live TUI Mission Control overlay (Missions, Recall, Journal, Flows, Quota, Projects) [Alt+H]",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: false,
+  },
+  {
     cmd: "/memory",
     usage: "[show|dream|audit|threads|undo|remember <fact>]",
     desc: "Inspect MEMORY.md, run dream consolidation, audit auto-writes, or undo last dream",

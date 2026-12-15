@@ -154,6 +154,8 @@ export interface ParsedCliArgs {
     | "people"
     | "flow"
     | "quota"
+    | "skill"
+    | "backup"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -588,6 +590,8 @@ export function parseCliArgs(
     first === "people" ||
     first === "flow" ||
     first === "quota" ||
+    first === "skill" ||
+    first === "backup" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -714,6 +718,8 @@ export function parseCliArgs(
       command === "people" ||
       command === "flow" ||
       command === "quota" ||
+      command === "skill" ||
+      command === "backup" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

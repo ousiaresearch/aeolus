@@ -80,6 +80,7 @@ export type ActiveOverlay =
   | "fleet"
   | "packs"
   | "kanban"
+  | "hub"
   | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ChatDensity = "comfortable" | "compact";

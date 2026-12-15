@@ -73,6 +73,8 @@ import { applyJournalCommand } from "./store/journal.js";
 import { applyPeopleCommand } from "./store/people.js";
 import { applyFlowCommand } from "./store/flows.js";
 import { applyQuotaAutopilotCommand } from "./store/quotaAutopilot.js";
+import { applySkillCommand } from "./store/skillInstaller.js";
+import { applyBackupCliCommand } from "./store/backup.js";
 import { defaultCommandRunner } from "./setup/preflight.js";
 import { runInitWizard } from "./setup/initWizard.js";
 import {
@@ -129,6 +131,13 @@ Usage:
   aeolus recall [<query>|save|add|sync|list|forget|auto] Zero-key local FTS5 Deep Recall knowledge vault
   aeolus mission [list|start|status|step|pause|resume|reply|cancel] Autonomous multi-step background missions
   aeolus init [--yes] [--pack <id>] [--check] Guided 45-second terminal onboarding & setup wizard
+  aeolus discord [install|status|stop] [--set-discord-token <tok>] Native zero-dep Discord bot bridge
+  aeolus journal [<entry>|today|week|habit ...] Companion journal & habit streak tracker
+  aeolus people [list|add|promise|waiting|done ...] People & commitments continuity graph
+  aeolus flow [list|add|toggle|history|rm] Event-driven zero-token automation pipelines
+  aeolus quota [status|floor|warn|autopivot] Smart first-party agy quota floor & pool autopilot
+  aeolus skill [list|recipes|install|rm] Security-audited skill installer (SG-01..12 fail-closed)
+  aeolus backup [export|verify|import]   AES-256-GCM encrypted portable profile backup & migration
   aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
@@ -774,6 +783,20 @@ async function main() {
 
   if (opts.command === "quota") {
     const res = applyQuotaAutopilotCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "skill") {
+    const res = await applySkillCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "backup") {
+    const res = applyBackupCliCommand(opts.subArgs);
     console.log(res.message);
     if (!res.ok) process.exit(1);
     return;

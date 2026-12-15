@@ -67,7 +67,7 @@ describe("Multi-Project Switcher (/project) & First-60-Seconds Polish", () => {
   });
 
   test("exposes aeolus_projects MCP tool and PWA /api/projects + workspace switch", async () => {
-    expect(listAeolusMcpTools().length).toBe(23);
+    expect(listAeolusMcpTools().length).toBe(28);
     expect(listAeolusMcpTools().some((t) => t.name === "aeolus_projects")).toBe(true);
 
     addProjectBookmark({ name: "solar-blade", path: gameDir, dir: profileDir });

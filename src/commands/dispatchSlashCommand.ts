@@ -49,6 +49,7 @@ import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
+import { applySkillCommand } from "../store/skillInstaller.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -392,6 +393,17 @@ export async function dispatchSlashCommand(
     const res = applyQuotaAutopilotCommand(arg);
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("Quota autopilot updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/hub") {
+    dispatch({ type: "SET_OVERLAY", overlay: "hub" });
+    return { handled: true };
+  }
+  if (lower === "/skill") {
+    void applySkillCommand(arg, { cwd }).then((res) => {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      if (res.mutated) showToast("Skills updated", "success");
+    });
     return { handled: true };
   }
   if (lower === "/connect") {

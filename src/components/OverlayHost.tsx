@@ -34,6 +34,7 @@ import { ArtifactReviewModal } from "./ArtifactReviewModal.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { CuratorModal } from "./CuratorModal.js";
 import { FleetPacksModal } from "./FleetPacksModal.js";
+import { MissionControlModal } from "./MissionControlModal.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { DiffDrawer } from "./DiffDrawer.js";
 import { DoctorModal } from "./DoctorModal.js";
@@ -443,6 +444,17 @@ export function OverlayHost({
           onStopAllFanOut={() => {
             void onStopAllFanOut();
           }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "hub":
+      return (
+        <MissionControlModal
+          theme={theme}
+          terminalWidth={width}
+          cwd={cwd}
+          showToast={showToast}
+          onPushNotice={(text) => dispatch({ type: "PUSH_SYSTEM_NOTICE", text })}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
       );
