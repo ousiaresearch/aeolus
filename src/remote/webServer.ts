@@ -48,6 +48,17 @@ import {
   applyMissionCommand,
   listMissions,
 } from "../store/missions.js";
+import {
+  applyJournalCommand,
+  buildJournalBriefingSummary,
+  loadJournalMeta,
+} from "../store/journal.js";
+import {
+  applyPeopleCommand,
+  loadPeopleStore,
+} from "../store/people.js";
+import { applyFlowCommand, loadFlows } from "../store/flows.js";
+import { applyQuotaAutopilotCommand, loadQuotaAutopilotConfig } from "../store/quotaAutopilot.js";
 import { formatMemoryDigest, formatMemoryTimeline } from "../store/dream.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
@@ -641,6 +652,34 @@ async function dispatchRemoteAction(
       const res = applyMissionCommand(args, { dir, cwd: snap.cwd });
       return { ok: res.ok, message: res.message };
     }
+    case "journal_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "today";
+      const res = applyJournalCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
+    case "people_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyPeopleCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
+    case "flow_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyFlowCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
+    case "quota_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "status";
+      const res = applyQuotaAutopilotCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
     case "briefing_run": {
       const snap = bridge.getSnapshot();
       const dir =
@@ -1080,6 +1119,57 @@ export function createMobileWebFetchHandler(opts: {
       );
     }
 
+    if (url.pathname === "/api/journal" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, summary: buildJournalBriefingSummary(dir), meta: loadJournalMeta(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/people" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, store: loadPeopleStore(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/flows" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, flows: loadFlows(dir), quotaAutopilot: loadQuotaAutopilotConfig(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
     if (url.pathname === "/api/briefing" && req.method === "GET") {
       const provided = extractRequestToken(req, url);
       if (!constantTimeTokenEqual(provided, opts.token)) {
@@ -1218,11 +1308,18 @@ export function createMobileWebFetchHandler(opts: {
         );
       }
       const safeName = resolved.filename.replace(/[^\w.-]/g, "_");
+      const wantInline =
+        url.searchParams.get("inline") === "1" &&
+        (resolved.mimeType === "image/png" ||
+          resolved.mimeType === "image/jpeg" ||
+          resolved.mimeType === "image/webp" ||
+          resolved.mimeType === "image/gif");
       return wrap(
         new Response(new Uint8Array(resolved.bytes), {
           headers: {
             "Content-Type": resolved.mimeType,
-            "Content-Disposition": `attachment; filename="${safeName}"`,
+            "Content-Disposition": `${wantInline ? "inline" : "attachment"}; filename="${safeName}"`,
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
           },
         }),

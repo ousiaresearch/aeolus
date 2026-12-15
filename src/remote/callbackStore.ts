@@ -44,6 +44,7 @@ export type CallbackActionKind =
   | "voice_action"
   | "reminder_action"
   | "mission_action"
+  | "quota_pivot"
   | "menu_close";
 
 export interface CallbackRecord {
@@ -53,6 +54,8 @@ export interface CallbackRecord {
   /** User ID that opened the menu/card; if set, only this user may tap it. */
   ownerUserId?: string;
   chatId: number;
+  /** Optional string channel/snowflake ID (e.g. 64-bit Discord channel IDs). */
+  channelId?: string;
   threadId?: number;
   /** Shared group ID so resolving one button invalidates all sibling buttons on the same card. */
   groupId?: string;
@@ -86,6 +89,7 @@ export class CallbackStore {
       payload?: Record<string, unknown>;
       ownerUserId?: string;
       chatId: number;
+      channelId?: string;
       threadId?: number;
       groupId?: string;
       oneShot?: boolean;
@@ -106,6 +110,7 @@ export class CallbackStore {
       payload: input.payload ?? {},
       ownerUserId: input.ownerUserId,
       chatId: input.chatId,
+      ...(input.channelId ? { channelId: input.channelId } : {}),
       threadId: input.threadId,
       groupId: input.groupId,
       oneShot: input.oneShot ?? true,

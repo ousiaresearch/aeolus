@@ -50,7 +50,8 @@ import {
   type BlastRadiusAssessment,
 } from "../store/blastRadius.js";
 import { loadTuiConfig, saveTuiConfig } from "../store/discovery.js";
-import { buildAutoRecallContext, ingestConversationTurn } from "../store/deepRecall.js";
+import { buildAutoRecallContext, ingestConversationTurn, ingestRecallText } from "../store/deepRecall.js";
+import { appendJournalEntry, loadJournalMeta, parseJournalDirectives } from "../store/journal.js";
 import {
   evaluatePermissionGuardian,
   normalizeCommandForMatching,
@@ -1476,6 +1477,63 @@ export class RemoteAcpBridge {
               surface: this.opts.channel,
             });
           }
+        }
+      }
+
+      if (assistantText.includes("<aeolus-journal")) {
+        const parsedJ = parseJournalDirectives(assistantText);
+        if (parsedJ.found) {
+          assistantText = parsedJ.cleanText;
+          if (last && last.role === "assistant") last.content = assistantText;
+          finalSegmentText = hadProgressMessages
+            ? parseJournalDirectives(finalSegmentText).cleanText
+            : assistantText;
+          const allowJournalWrite = !this.opts.createClient || Boolean(this.opts.onboardingDir);
+          if (allowJournalWrite) {
+            for (const je of parsedJ.entries) {
+              const saved = appendJournalEntry(
+                {
+                  text: je.text,
+                  mood: je.mood,
+                  tags: je.tags,
+                  source: media?.audio?.length ? "voice" : "directive",
+                },
+                { dir: this.opts.onboardingDir },
+              );
+              if (saved.ok) {
+                try {
+                  ingestRecallText(
+                    {
+                      sourceType: "journal",
+                      title: `Journal ${saved.dateKey}`,
+                      body: je.text,
+                      tags: [...je.tags, "journal"],
+                      strictSecurity: true,
+                    },
+                    { dir: this.opts.onboardingDir },
+                  );
+                } catch {
+                  // non-fatal recall sync
+                }
+              }
+            }
+          }
+        }
+      } else if (
+        media?.audio?.length &&
+        assistantText.trim() &&
+        (!this.opts.createClient || Boolean(this.opts.onboardingDir))
+      ) {
+        try {
+          const jMeta = loadJournalMeta(this.opts.onboardingDir);
+          if (jMeta.voiceAutoCapture && /#journal\b/i.test(text)) {
+            appendJournalEntry(
+              { text: assistantText.slice(0, 600), source: "voice", tags: ["voice"] },
+              { dir: this.opts.onboardingDir },
+            );
+          }
+        } catch {
+          // non-fatal voice journal capture
         }
       }
 

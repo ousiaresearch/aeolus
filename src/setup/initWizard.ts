@@ -14,11 +14,14 @@ import { syncRecallSources } from "../store/deepRecall.js";
 import { setToolSecret } from "../store/toolVault.js";
 import {
   ensureWebBearerToken,
+  loadDiscordBotToken,
   loadRemoteConfig,
   loadTelegramBotToken,
+  saveDiscordBotToken,
   saveRemoteConfig,
   saveTelegramBotToken,
 } from "../remote/remoteConfig.js";
+import { verifyDiscordBotToken } from "../remote/discord.js";
 import {
   installBundledTokenGuard,
   runSetupPreflight,
@@ -30,9 +33,11 @@ export interface InitWizardArgs {
   checkOnly: boolean;
   packId?: string;
   skipTelegram: boolean;
+  skipDiscord: boolean;
   skipKeys: boolean;
   skipProject: boolean;
   telegramToken?: string;
+  discordToken?: string;
   allowUser?: string;
 }
 
@@ -59,6 +64,8 @@ export interface InitWizardResult {
   startedFreshHatch?: boolean;
   telegramConfigured: boolean;
   telegramBotUsername?: string;
+  discordConfigured?: boolean;
+  discordBotUsername?: string;
   configuredSecretKeys: string[];
   bookmarkedProject?: string;
   recallIndexed: number;
@@ -82,9 +89,11 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
   let checkOnly = false;
   let packId: string | undefined;
   let skipTelegram = false;
+  let skipDiscord = false;
   let skipKeys = false;
   let skipProject = false;
   let telegramToken: string | undefined;
+  let discordToken: string | undefined;
   let allowUser: string | undefined;
 
   for (let i = 0; i < subArgs.length; i++) {
@@ -95,6 +104,8 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
       checkOnly = true;
     } else if (a === "--skip-telegram") {
       skipTelegram = true;
+    } else if (a === "--skip-discord") {
+      skipDiscord = true;
     } else if (a === "--skip-keys") {
       skipKeys = true;
     } else if (a === "--skip-project") {
@@ -107,6 +118,10 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
       telegramToken = subArgs[++i]!.trim();
     } else if (a.startsWith("--telegram-token=")) {
       telegramToken = a.slice("--telegram-token=".length).trim();
+    } else if (a === "--discord-token" && subArgs[i + 1]) {
+      discordToken = subArgs[++i]!.trim();
+    } else if (a.startsWith("--discord-token=")) {
+      discordToken = a.slice("--discord-token=".length).trim();
     } else if (a === "--allow-user" && subArgs[i + 1]) {
       allowUser = subArgs[++i]!.trim();
     } else if (a.startsWith("--allow-user=")) {
@@ -119,9 +134,11 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
     checkOnly,
     packId,
     skipTelegram,
+    skipDiscord,
     skipKeys,
     skipProject,
     telegramToken,
+    discordToken,
     allowUser,
   };
 }
@@ -213,7 +230,10 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
   let bookmarkedProject: string | undefined;
 
   const tokenPath = join(dir, "telegram.token");
+  const discordTokenPath = join(dir, "discord.token");
   const remoteConfigPath = join(dir, "remote.json");
+  let discordConfigured = Boolean(loadDiscordBotToken(discordTokenPath));
+  let discordBotUsername: string | undefined;
 
   try {
     io.print("");
@@ -415,6 +435,32 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
       io.print("  ○ Telegram not configured (pass `--telegram-token <tok>` or run interactively).");
     }
 
+    if (!args.skipDiscord && args.discordToken) {
+      const dcVerified = await verifyDiscordBotToken(args.discordToken, fetchFn);
+      if (dcVerified.ok) {
+        saveDiscordBotToken(args.discordToken, discordTokenPath);
+        discordConfigured = true;
+        discordBotUsername = dcVerified.bot.username;
+        const prevCfg = loadRemoteConfig(remoteConfigPath);
+        const allowList = args.allowUser
+          ? Array.from(new Set([...(prevCfg.discordAllowedUsers ?? []), args.allowUser]))
+          : prevCfg.discordAllowedUsers ?? [];
+        saveRemoteConfig(
+          {
+            discordAllowedUsers: allowList,
+            ...(allowList.length === 0 ? { discordUnauthorizedDmBehavior: "pair" } : {}),
+          },
+          remoteConfigPath,
+        );
+        io.print(`  ✓ Verified & saved Discord bot @${dcVerified.bot.username}.`);
+      } else {
+        warnings.push(`Discord verification failed: ${dcVerified.error}`);
+        io.print(`  ⚠ ${dcVerified.error}`);
+      }
+    } else if (discordConfigured) {
+      io.print("  ✓ Discord bot token already configured in this profile.");
+    }
+
     // ── Step 4 / 5: Optional Tool Vault Keys (Composio / Voice) ──────────────
     io.print("\n[4/5] Optional Tool Vault Keys (stored 0o600 — never required for agy brain)");
     if (args.skipKeys || !interactive) {
@@ -514,6 +560,8 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
       startedFreshHatch,
       telegramConfigured,
       telegramBotUsername,
+      discordConfigured,
+      discordBotUsername,
       configuredSecretKeys,
       bookmarkedProject,
       recallIndexed: syncRes.indexed,

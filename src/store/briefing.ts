@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildMemoryDigest, type MemoryDigestSummary } from "./dream.js";
+import { buildJournalBriefingSummary, type JournalBriefingSummary } from "./journal.js";
+import { listOpenCommitments, type CommitmentRecord } from "./people.js";
 import { listFleetProfiles, type FleetAgentSummary } from "./fleet.js";
 import { readFleetRelayAudit, type FleetRelayRecord } from "./fleetRelay.js";
 import { AEOLUS_DIR } from "./discovery.js";
@@ -82,6 +84,8 @@ export interface DailyBriefing {
   };
   quota: FirstPartyQuotaSnapshot | null;
   quotaCompact: string;
+  journal?: JournalBriefingSummary | null;
+  openCommitments?: CommitmentRecord[];
 }
 
 export interface DailyBriefingOptions {
@@ -101,6 +105,7 @@ export interface BriefingCommandOutcome {
   briefing?: DailyBriefing;
   speakText?: string;
   wantsVoice?: boolean;
+  wantsCard?: boolean;
   jsonOutput?: string;
   mutated?: boolean;
 }
@@ -364,6 +369,8 @@ export async function buildDailyBriefing(
     }
   }
   const quotaCompact = quota && !quota.error ? formatQuotaCompact(quota) : "";
+  const journal = buildJournalBriefingSummary(dir, now);
+  const openCommitments = listOpenCommitments(dir).slice(0, 5);
 
   return {
     generatedAt: now.toISOString(),
@@ -407,6 +414,8 @@ export async function buildDailyBriefing(
     },
     quota,
     quotaCompact,
+    ...(journal ? { journal } : {}),
+    ...(openCommitments.length > 0 ? { openCommitments } : {}),
   };
 }
 
@@ -512,6 +521,27 @@ export function formatDailyBriefing(
     lines.push(`- Briefing ritual: ${schedSummary}`);
   }
 
+  // 3.5 Conditional Companion Journal & Open Commitments
+  if (briefing.journal) {
+    lines.push("", "**📓 Journal & Habits**");
+    lines.push(
+      `- Journal: ${briefing.journal.entriesToday} today · ${briefing.journal.entriesLast7d} in last 7d`,
+    );
+    if (briefing.journal.topStreaks.length > 0) {
+      const sLine = briefing.journal.topStreaks
+        .map((h) => `${h.doneToday ? "✅" : "○"} ${h.name} (${h.streak}d)`)
+        .join(" · ");
+      lines.push(`- Habits: ${sLine}`);
+    }
+  }
+  if (briefing.openCommitments && briefing.openCommitments.length > 0) {
+    lines.push("", "**🤝 Open Commitments**");
+    for (const c of briefing.openCommitments.slice(0, 4)) {
+      const arrow = c.direction === "owed_by_me" ? "→" : "←";
+      lines.push(`- ${arrow} **${c.personName}**: ${c.text}${c.dueDate ? ` (by ${c.dueDate})` : ""}`);
+    }
+  }
+
   // 4. Memory & First-Party Quota
   lines.push("", "**🧠 Memory & Quota**");
   lines.push(
@@ -566,6 +596,21 @@ export function formatDailyBriefingSpeechScript(briefing: DailyBriefing): string
         briefing.pendingWrites.count === 1 ? "write" : "writes"
       } waiting for your approval.`,
     );
+  }
+
+  if (briefing.openCommitments && briefing.openCommitments.length > 0) {
+    const first = briefing.openCommitments[0]!;
+    parts.push(
+      `Also on your radar: ${briefing.openCommitments.length} open commitment${
+        briefing.openCommitments.length === 1 ? "" : "s"
+      }, including ${first.text} with ${first.personName}.`,
+    );
+  }
+  if (briefing.journal && briefing.journal.topStreaks.length > 0) {
+    const top = briefing.journal.topStreaks[0]!;
+    if (top.streak >= 2) {
+      parts.push(`Your ${top.name} streak is at ${top.streak} days.`);
+    }
   }
 
   if (briefing.digest.activeThreads.length === 0) {
@@ -705,6 +750,7 @@ export async function applyBriefingCommand(
   // Default: generate briefing now
   let days = opts.days ?? 1;
   let wantsVoice = false;
+  let wantsCard = false;
   let wantsJson = false;
   let explicitPeriod: BriefingPeriod | undefined = opts.period;
 
@@ -712,6 +758,8 @@ export async function applyBriefingCommand(
     const tok = tokens[i]?.toLowerCase() ?? "";
     if (tok === "--voice" || tok === "voice" || tok === "speak") {
       wantsVoice = true;
+    } else if (tok === "--card" || tok === "card") {
+      wantsCard = true;
     } else if (tok === "--json" || tok === "json") {
       wantsJson = true;
     } else if (tok === "--morning" || tok === "morning") {
@@ -753,6 +801,7 @@ export async function applyBriefingCommand(
     ok: true,
     briefing,
     wantsVoice,
+    wantsCard,
     speakText,
     message,
   };

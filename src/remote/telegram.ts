@@ -83,13 +83,20 @@ import { applyRecallCommand } from "../store/deepRecall.js";
 import {
   applyMissionCommand,
   cancelMission,
+  discardMissionWorktree,
   executeMissionStep,
   formatMissionTelegramCard,
+  getMissionWorktreeDiff,
+  mergeMissionWorktree,
   pauseMission,
   resumeMission,
   type MissionCheckpoint,
   type MissionRecord,
 } from "../store/missions.js";
+import { applyFlowCommand } from "../store/flows.js";
+import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
+import { applyJournalCommand } from "../store/journal.js";
+import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
   applyPackCommand,
@@ -389,6 +396,10 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "project", description: "Bookmark & switch between repos/game workspaces" },
   { command: "recall", description: "Local FTS5 Deep Recall vault (search/save/add/sync)" },
   { command: "mission", description: "Autonomous background missions (start/status/pause/reply)" },
+  { command: "journal", description: "Companion journal, voice-to-vault & habit streaks" },
+  { command: "people", description: "People cards & open commitments continuity graph" },
+  { command: "flow", description: "Event-driven automation flows (watch/webhook/mission -> actions)" },
+  { command: "quota", description: "Smart first-party agy quota floor & pool autopilot" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -611,7 +622,10 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
     if (
-      (method === "sendDocument" || method === "sendVoice" || method === "sendAudio") &&
+      (method === "sendDocument" ||
+        method === "sendPhoto" ||
+        method === "sendVoice" ||
+        method === "sendAudio") &&
       body &&
       (typeof body.content === "string" || body.content instanceof Uint8Array)
     ) {
@@ -633,19 +647,29 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
         form.append("reply_markup", JSON.stringify(body.reply_markup));
       }
       const fieldName =
-        method === "sendVoice" ? "voice" : method === "sendAudio" ? "audio" : "document";
+        method === "sendVoice"
+          ? "voice"
+          : method === "sendAudio"
+            ? "audio"
+            : method === "sendPhoto"
+              ? "photo"
+              : "document";
       const defaultFile =
         method === "sendVoice"
           ? "aeolus-voice.ogg"
           : method === "sendAudio"
             ? "aeolus-voice.mp3"
-            : "reply.md";
+            : method === "sendPhoto"
+              ? "aeolus-image.png"
+              : "reply.md";
       const defaultMime =
         method === "sendVoice"
           ? "audio/ogg"
           : method === "sendAudio"
             ? "audio/mpeg"
-            : "text/markdown; charset=utf-8";
+            : method === "sendPhoto"
+              ? "image/png"
+              : "text/markdown; charset=utf-8";
       const filename = typeof body.filename === "string" ? body.filename : defaultFile;
       const mimeType =
         typeof body.mimeType === "string" && body.mimeType ? body.mimeType : defaultMime;
@@ -1752,7 +1776,14 @@ export class TelegramGateway {
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
         } else if (mission.status === "paused" || mission.status === "paused_estop") {
           buttons.push({ text: "▶ Resume", callback_data: reg("resume") });
+          if (mission.worktreePath) {
+            buttons.push({ text: "📄 Diff", callback_data: reg("diff") });
+          }
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
+        } else if (mission.status === "completed" && mission.worktreePath) {
+          buttons.push({ text: "✅ Merge", callback_data: reg("merge") });
+          buttons.push({ text: "📄 Diff", callback_data: reg("diff") });
+          buttons.push({ text: "🗑 Discard", callback_data: reg("discard") });
         } else if (mission.status === "waiting_input") {
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
         }
@@ -3671,6 +3702,59 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/journal") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "today" || sub === "week" || sub === "review" || sub === "recent" || sub === "streaks" || sub === "status" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Writing to your personal journal is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyJournalCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/people") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "list" || sub === "ls" || sub === "show" || sub === "inspect" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Updating people & commitments is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyPeopleCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/flow" || cmd === "/flows") {
+      const dir = this.getProfileDir();
+      const eff = cmd === "/flows" && !arg.trim() ? "list" : arg;
+      const sub = (eff.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !eff.trim() || sub === "list" || sub === "ls" || sub === "history" || sub === "audit" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Modifying event flows is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyFlowCommand(eff, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/quota") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "status" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Changing Quota Autopilot settings is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyQuotaAutopilotCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
     if (cmd === "/mission" || cmd === "/missions") {
       const dir = this.getProfileDir();
       const snap = this.opts.bridge.getSnapshot();
@@ -5362,6 +5446,30 @@ export class TelegramGateway {
             );
             return;
           }
+          if (op === "diff") {
+            const res = getMissionWorktreeDiff(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Diff ready" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.summary : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
+          if (op === "merge") {
+            const res = mergeMissionWorktree(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Merged" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.message : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
+          if (op === "discard") {
+            const res = discardMissionWorktree(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Discarded" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.message : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
           const res = cancelMission(misId, dir);
           await this.answerCallbackSafe(cb.id, res.ok ? "Cancelled" : "Not found");
           await this.sendTextSafe(
@@ -5369,6 +5477,12 @@ export class TelegramGateway {
             res.ok ? `🛑 Cancelled mission [\`${res.mission.id}\`].` : `⚠ ${res.error}`,
             { threadId: rec.threadId },
           );
+          return;
+        }
+        case "quota_pivot": {
+          const res = await this.opts.bridge.pivotModel();
+          await this.answerCallbackSafe(cb.id, res.ok ? "Pivoted" : "Unchanged");
+          await this.sendTextSafe(rec.chatId, this.scrub(res.message), { threadId: rec.threadId });
           return;
         }
         case "voice_action": {
@@ -5572,13 +5686,31 @@ export class TelegramGateway {
       return { ok: false, error: resolved.error };
     }
     const defaultCaption = `📄 ${resolved.filename} (${formatFileSize(resolved.sizeBytes)})`;
+    const finalCaption = caption ? `${this.scrub(caption)} — ${resolved.filename}` : defaultCaption;
+    const isInlineImage =
+      (resolved.mimeType === "image/png" ||
+        resolved.mimeType === "image/jpeg" ||
+        resolved.mimeType === "image/webp") &&
+      resolved.sizeBytes <= 10 * 1024 * 1024;
+    if (isInlineImage) {
+      const photoRes = await this.api<{ message_id: number }>("sendPhoto", {
+        chat_id: route.chatId,
+        ...(route.threadId !== undefined ? { message_thread_id: route.threadId } : {}),
+        filename: resolved.filename,
+        mimeType: resolved.mimeType,
+        content: resolved.bytes,
+        caption: finalCaption,
+      });
+      if (photoRes.ok) return { ok: true };
+      // Fall back to sendDocument for tall full-page screenshots rejected by Telegram photo dimensions
+    }
     const res = await this.api<{ message_id: number }>("sendDocument", {
       chat_id: route.chatId,
       ...(route.threadId !== undefined ? { message_thread_id: route.threadId } : {}),
       filename: resolved.filename,
       mimeType: resolved.mimeType,
       content: resolved.bytes,
-      caption: caption ? `${this.scrub(caption)} — ${resolved.filename}` : defaultCaption,
+      caption: finalCaption,
     });
     if (!res.ok) {
       return { ok: false, error: res.description ?? "Telegram sendDocument failed" };

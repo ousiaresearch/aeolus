@@ -208,9 +208,9 @@ describe("Autonomous Missions runner", () => {
     expect(resumeMission(id, { dir }).ok).toBe(true);
     expect(applyMissionCommand(`status ${id}`, { dir }).message).toContain("Polish game audio");
 
-    // MCP tool count is now 23 (21 + aeolus_recall + aeolus_mission)
+    // MCP tool count is now 28
     const tools = listAeolusMcpTools();
-    expect(tools.length).toBe(23);
+    expect(tools.length).toBe(28);
     expect(tools.some((t) => t.name === "aeolus_mission")).toBe(true);
 
     const mcpList = await callAeolusMcpTool("aeolus_mission", { action: "list" }, { dir });

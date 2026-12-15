@@ -147,6 +147,7 @@ export interface LaunchdPlistOptions {
   tunnelMode: TunnelMode;
   withWeb: boolean;
   withTelegram: boolean;
+  withDiscord?: boolean;
   homeDir?: string;
   stdoutLog?: string;
   stderrLog?: string;
@@ -186,6 +187,7 @@ export function buildLaunchdPlistXml(opts: LaunchdPlistOptions): string {
     opts.tunnelMode,
   );
   if (opts.withWeb && opts.withTelegram) args.push("--telegram");
+  if (opts.withDiscord) args.push("--discord");
   if (!opts.withWeb && opts.withTelegram) {
     // gateway subcommand already enables telegram
   }
@@ -304,6 +306,7 @@ export function buildSystemdUnitFile(opts: LaunchdPlistOptions): string {
     opts.tunnelMode,
   );
   if (opts.withWeb && opts.withTelegram) args.push("--telegram");
+  if (opts.withDiscord) args.push("--discord");
 
   const pathParts = Array.from(
     new Set([
@@ -470,6 +473,7 @@ export async function installAndStartDaemon(opts: {
   tunnelMode?: TunnelMode;
   withWeb?: boolean;
   withTelegram?: boolean;
+  withDiscord?: boolean;
   repoRoot?: string;
   plistPath?: string;
   systemdUnitPath?: string;
@@ -541,6 +545,7 @@ export async function installAndStartDaemon(opts: {
       tunnelMode,
       withWeb,
       withTelegram,
+      withDiscord: opts.withDiscord,
       stdoutLog,
       stderrLog,
     });

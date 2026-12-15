@@ -12,7 +12,10 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
+import { collectIndexableFolderFiles, extractDocumentText } from "./docExtractors.js";
+import { getJournalDir } from "./journal.js";
 import { scanPromptSecurity } from "./memory.js";
+import { renderPeopleGraphForRecall } from "./people.js";
 import { redactSecrets } from "./redact.js";
 
 export const RECALL_DB_FILENAME = "recall.db";
@@ -30,6 +33,8 @@ export type RecallSourceType =
   | "file"
   | "url"
   | "memory"
+  | "journal"
+  | "people"
   | "handoff"
   | "turn"
   | "voice"
@@ -110,6 +115,8 @@ const DEFAULT_RECALL_CONFIG: RecallConfig = {
 
 const SOURCE_WEIGHT: Record<RecallSourceType, number> = {
   note: 1.35,
+  journal: 1.3,
+  people: 1.28,
   memory: 1.25,
   file: 1.2,
   voice: 1.15,
@@ -557,48 +564,54 @@ export function ingestRecallFile(
 ): RecallIngestResult {
   const baseDir = opts?.cwd ?? process.cwd();
   const absPath = resolve(baseDir, rawPath.trim());
-  if (!existsSync(absPath)) {
-    return { ok: false, error: `File not found: ${absPath}` };
+  const extracted = extractDocumentText(absPath);
+  if (!extracted.ok || !extracted.text) {
+    return { ok: false, error: extracted.error ?? `Could not read ${absPath}` };
   }
 
-  const stat = statSync(absPath);
-  if (!stat.isFile()) {
-    return { ok: false, error: `Not a regular file: ${absPath}` };
-  }
-  if (stat.size > MAX_INGEST_BYTES) {
-    return {
-      ok: false,
-      error: `File too large (${Math.round(stat.size / 1024)}KB > ${MAX_INGEST_BYTES / 1024}KB limit).`,
-    };
-  }
-
-  const base = basename(absPath).toLowerCase();
   const ext = extname(absPath).toLowerCase();
-  if (SENSITIVE_BASENAMES.has(base) || base.startsWith(".env.") || SENSITIVE_EXTS.has(ext)) {
-    return { ok: false, error: `Refused to index sensitive file: ${basename(absPath)}` };
-  }
-
-  const buf = readFileSync(absPath);
-  // Reject binary files (null bytes in first 4KB)
-  const probeLen = Math.min(buf.length, 4096);
-  for (let i = 0; i < probeLen; i++) {
-    if (buf[i] === 0) {
-      return { ok: false, error: `Binary file not supported for direct text indexing: ${basename(absPath)}` };
-    }
-  }
-
-  const text = buf.toString("utf8");
   return ingestRecallText(
     {
       sourceKey: `file:${absPath}`,
       sourceType: "file",
       title: opts?.title?.trim() || basename(absPath),
-      body: text,
-      tags: [...(opts?.tags ?? []), ext.replace(/^\./, "")].filter(Boolean),
+      body: extracted.text,
+      tags: [...(opts?.tags ?? []), ext.replace(/^\./, ""), extracted.format ?? "text"].filter(Boolean),
       strictSecurity: true,
     },
     { dir: opts?.dir },
   );
+}
+
+export function ingestRecallFolder(
+  rawDirPath: string,
+  opts?: { dir?: string; cwd?: string; maxFiles?: number },
+): RecallSyncResult {
+  const dir = opts?.dir ?? AEOLUS_DIR;
+  const absRoot = resolve(opts?.cwd ?? process.cwd(), rawDirPath.trim());
+  const files = collectIndexableFolderFiles(absRoot, { maxFiles: opts?.maxFiles });
+  let indexed = 0;
+  let skipped = 0;
+  const errors: string[] = [];
+
+  for (const filePath of files) {
+    const res = ingestRecallFile(filePath, { dir, cwd: absRoot });
+    if (!res.ok) {
+      if (res.error) errors.push(`${basename(filePath)}: ${res.error}`);
+    } else if (res.unchanged) {
+      skipped++;
+    } else {
+      indexed++;
+    }
+  }
+  const stats = getRecallStats(dir);
+  return {
+    indexed,
+    skipped,
+    errors,
+    totalItems: stats.totalItems,
+    totalChunks: stats.totalChunks,
+  };
 }
 
 export async function ingestRecallUrl(
@@ -764,6 +777,42 @@ export function syncRecallSources(opts?: { dir?: string; cwd?: string }): Recall
       }
     } catch {
       // ignore unreadable notes dir
+    }
+  }
+
+  // Sync Companion Journal daily entries (up to last 30 days)
+  const journalDir = getJournalDir(dir);
+  if (existsSync(journalDir)) {
+    try {
+      const days = readdirSync(journalDir)
+        .filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f))
+        .sort()
+        .slice(-30);
+      for (const f of days) {
+        syncFile(join(journalDir, f), "journal", `Journal ${f.slice(0, 10)}`, ["journal"]);
+      }
+    } catch {
+      // ignore unreadable journal dir
+    }
+  }
+
+  // Sync People & Commitments graph as a single dynamic recall document
+  const peopleDoc = renderPeopleGraphForRecall(dir);
+  if (peopleDoc) {
+    const pRes = ingestRecallText(
+      {
+        sourceKey: `people:${resolve(dir)}`,
+        sourceType: "people",
+        title: "People & Commitments Graph",
+        body: peopleDoc,
+        tags: ["people", "commitments"],
+        strictSecurity: true,
+      },
+      { dir },
+    );
+    if (pRes.ok) {
+      if (pRes.unchanged) skipped++;
+      else indexed++;
     }
   }
 
@@ -1157,9 +1206,22 @@ export async function applyRecallCommand(
 
   if (sub === "add" || sub === "ingest") {
     if (!rest) {
-      return { ok: false, message: "Usage: `/recall add <file-path-or-url>`" };
+      return { ok: false, message: "Usage: `/recall add <file-path|folder-path|url>`" };
     }
     const isUrl = /^https?:\/\//i.test(rest);
+    if (!isUrl) {
+      const absTarget = resolve(opts?.cwd ?? process.cwd(), rest);
+      if (existsSync(absTarget) && statSync(absTarget).isDirectory()) {
+        const folderRes = ingestRecallFolder(absTarget, { dir, cwd: opts?.cwd });
+        const lines = [
+          `🧠 **Folder indexed** (\`${basename(absTarget)}\`) — ${folderRes.indexed} indexed, ${folderRes.skipped} unchanged (${folderRes.totalItems} total vault items).`,
+        ];
+        if (folderRes.errors.length > 0) {
+          lines.push(`⚠ Skipped ${folderRes.errors.length} file(s): ${folderRes.errors.slice(0, 3).join("; ")}`);
+        }
+        return { ok: true, mutated: folderRes.indexed > 0, message: lines.join("\n") };
+      }
+    }
     const res = isUrl
       ? await ingestRecallUrl(rest, { dir, fetchFn: opts?.fetchFn })
       : ingestRecallFile(rest, { dir, cwd: opts?.cwd });
@@ -1176,7 +1238,7 @@ export async function applyRecallCommand(
 
   if (sub === "list" || sub === "ls") {
     const validTypes = new Set<RecallSourceType>([
-      "note", "file", "url", "memory", "handoff", "turn", "voice", "reminder",
+      "note", "file", "url", "memory", "journal", "people", "handoff", "turn", "voice", "reminder",
     ]);
     const filterType = validTypes.has(rest as RecallSourceType) ? (rest as RecallSourceType) : undefined;
     const items = listRecallItems({ dir, limit: 12, sourceType: filterType });

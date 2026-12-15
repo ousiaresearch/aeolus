@@ -25,7 +25,12 @@ import {
   evaluateDueWatchProbes,
 } from "../store/watchProbes.js";
 import { evaluateDueReminders } from "../store/reminders.js";
-import { formatMissionTelegramCard, tickDueMissions } from "../store/missions.js";
+import { createMission, formatMissionTelegramCard, tickDueMissions } from "../store/missions.js";
+import { dispatchFlowEvent, type FlowEventPayload } from "../store/flows.js";
+import { syncRecallSources } from "../store/deepRecall.js";
+import { runFleetCouncil } from "../store/fleetCouncil.js";
+import { evaluateQuotaAutopilot, loadQuotaAutopilotConfig } from "../store/quotaAutopilot.js";
+import { DiscordGateway } from "./discord.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
   acquireDaemonPidLock,
@@ -45,12 +50,16 @@ import {
   clearRemoteDaemonState,
   ensureWebBearerToken,
   isEstopActive,
+  loadDiscordBotToken,
   loadRemoteConfig,
   loadTelegramBotToken,
   readRemoteDaemonState,
   REMOTE_LOGS_DIR,
+  resolveDiscordAllowedUsers,
+  resolveDiscordGuildPolicy,
   resolveTelegramAllowedUsers,
   resolveTelegramGroupPolicy,
+  saveDiscordBotToken,
   saveRemoteConfig,
   saveTelegramBotToken,
   TELEGRAM_TOKEN_PATH,
@@ -180,11 +189,14 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   }
 
   if (action === "install" || action === "start" || action === "restart") {
-    // Enable both Mobile Web PWA + Telegram whenever Telegram token is configured (or explicitly requested)
+    // Enable both Mobile Web PWA + Telegram + Discord whenever tokens are configured (or explicitly requested)
     const hasTg = Boolean(loadTelegramBotToken());
+    const hasDiscord = Boolean(loadDiscordBotToken());
     const withWeb = opts.command === "daemon" ? true : opts.remote.withWeb || true;
     const withTelegram =
       opts.command === "daemon" ? hasTg : opts.remote.withTelegram || hasTg;
+    const withDiscord =
+      opts.command === "daemon" ? hasDiscord : opts.remote.withDiscord || hasDiscord;
 
     if (action === "restart") {
       await stopDaemon();
@@ -203,6 +215,7 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
       tunnelMode: resolvedTunnel,
       withWeb,
       withTelegram,
+      withDiscord,
     });
     console.log(res.ok ? `✓ ${res.message}` : `✖ ${res.message}`);
     if (!res.ok) process.exit(1);
@@ -237,6 +250,7 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
       opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto",
     ];
     if (opts.remote.withWeb && opts.remote.withTelegram) childArgs.push("--telegram");
+    if (opts.remote.withDiscord) childArgs.push("--discord");
     if (!opts.remote.withWeb && opts.remote.withTelegram) {
       // gateway subcommand already enables telegram
     }
@@ -273,12 +287,30 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   // ── Direct foreground / launchd daemon-child execution ──
   const wantWeb = opts.remote.withWeb;
   const wantTelegram = opts.remote.withTelegram;
+  const wantDiscord = opts.remote.withDiscord || Boolean(loadDiscordBotToken());
   const tunnelMode: TunnelMode = (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode;
+
+  if (opts.remote.setDiscordToken) {
+    saveDiscordBotToken(opts.remote.setDiscordToken);
+    console.log("✓ Saved Discord bot token (0o600).");
+  }
+  if (opts.remote.allowDiscordUsers.length > 0 || opts.remote.allowDiscordGuilds.length > 0) {
+    saveRemoteConfig({
+      discordAllowedUsers: Array.from(
+        new Set([...(cfg.discordAllowedUsers ?? []), ...opts.remote.allowDiscordUsers]),
+      ),
+      discordAllowedGuilds: Array.from(
+        new Set([...(cfg.discordAllowedGuilds ?? []), ...opts.remote.allowDiscordGuilds]),
+      ),
+    });
+  }
 
   const tgToken = wantTelegram ? loadTelegramBotToken() : null;
   const tgAllowed = wantTelegram ? resolveTelegramAllowedUsers() : [];
+  const discordToken = wantDiscord ? loadDiscordBotToken() : null;
+  const discordAllowed = wantDiscord ? resolveDiscordAllowedUsers() : [];
 
-  if (wantTelegram && !tgToken && !wantWeb) {
+  if (wantTelegram && !tgToken && !wantWeb && !discordToken) {
     console.error(`
 Telegram bot token not configured.
 
@@ -312,6 +344,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   let webHandle: MobileWebServerHandle | null = null;
   let tunnelHandle: TunnelHandle | null = null;
   let tgGateway: TelegramGateway | null = null;
+  let discordGateway: DiscordGateway | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let scheduleTimer: ReturnType<typeof setInterval> | null = null;
   let proactiveTimer: ReturnType<typeof setInterval> | null = null;
@@ -334,6 +367,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       if (scheduleTimer) clearInterval(scheduleTimer);
       if (proactiveTimer) clearInterval(proactiveTimer);
       tgGateway?.stop();
+      discordGateway?.stop();
       tunnelHandle?.stop();
       webHandle?.stop();
       bridge.close();
@@ -388,7 +422,13 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         const icon = res.ok ? "✅" : "⚠";
         const msg = `🪝 **Webhook** \`${res.trigger.id}\` (${icon} \`${res.status}\`)\n${res.outputPreview}`;
         if (res.trigger.notifyTelegram && tgGateway) void tgGateway.notifyOwners(msg);
+        if (discordGateway) void discordGateway.notifyOwners(msg);
         void relayProactiveNotification(msg);
+        void triggerFlows({
+          trigger: "webhook",
+          source: res.trigger.id,
+          summary: res.outputPreview || res.status,
+        });
       },
     });
 
@@ -492,6 +532,77 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     }
   }
 
+  if (wantDiscord && discordToken) {
+    const dcPolicy = resolveDiscordGuildPolicy();
+    discordGateway = new DiscordGateway({
+      token: discordToken,
+      bridge,
+      allowedUsers: discordAllowed,
+      allowedGuilds: dcPolicy.allowedGuilds,
+      allowedChannels: dcPolicy.allowedChannels,
+      requireMention: dcPolicy.requireMention,
+      unauthorizedDmBehavior: dcPolicy.unauthorizedDmBehavior,
+      onLog: (line) => console.log(line),
+    });
+    const dcCheck = await discordGateway.verifyBot();
+    if (!dcCheck.ok) {
+      console.error(`✖ Discord /users/@me failed: ${dcCheck.error}`);
+      discordGateway = null;
+    } else {
+      await discordGateway.start();
+      console.log(
+        `✓ Discord Bot Gateway live as @${dcCheck.username ?? "bot"} (${discordAllowed.length} DM user(s), ${dcPolicy.allowedGuilds.length} guild(s))`,
+      );
+    }
+  }
+
+  const notifyAllGateways = async (
+    text: string,
+    notifyOpts?: { isProactiveCheckIn?: boolean; forceVoice?: boolean; voiceText?: string },
+  ) => {
+    if (tgGateway) await tgGateway.notifyOwners(text, notifyOpts);
+    if (discordGateway) await discordGateway.notifyOwners(text);
+    void relayProactiveNotification(text);
+  };
+
+  const triggerFlows = async (event: FlowEventPayload) => {
+    const dir = bridge.getOnboardingDir();
+    await dispatchFlowEvent(event, {
+      dir,
+      estopActive: isEstopActive(),
+      executors: {
+        notify: async (m) => {
+          await notifyAllGateways(m);
+        },
+        briefing: async () => {
+          const b = await buildDailyBriefing({ dir });
+          const text = formatDailyBriefing(b);
+          await notifyAllGateways(text);
+          return text;
+        },
+        recallSync: async () => {
+          const r = syncRecallSources({ dir, cwd: opts.cwd });
+          return `synced ${r.indexed} item(s)`;
+        },
+        startMission: async (goal) => {
+          const c = createMission({ goal, cwd: opts.cwd }, { dir });
+          return c.ok ? `started ${c.mission.id}` : c.error;
+        },
+        runCouncil: async (question) => {
+          const c = await runFleetCouncil({ question, cwd: opts.cwd });
+          if (c.ok) await notifyAllGateways(c.message);
+          return c.ok ? c.message.slice(0, 200) : c.error ?? "council failed";
+        },
+        prompt: async (p) => {
+          if (bridge.isBusy()) return "skipped: busy";
+          const r = await bridge.runProactiveCheckIn(p, { timeoutMs: 90_000 });
+          if (r.ok && !r.silent && r.text) await notifyAllGateways(r.text);
+          return r.text || "done";
+        },
+      },
+    });
+  };
+
   persistState();
 
   // Periodic heartbeat into remote-daemon.json + copy-truncate log rotation cap
@@ -573,6 +684,9 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           if (tgGateway) {
             await tgGateway.notifyReminderDue(rem);
           }
+          if (discordGateway) {
+            await discordGateway.notifyReminderDue(rem);
+          }
           void relayProactiveNotification(`⏰ Reminder: ${rem.text}`);
         }
       }
@@ -580,6 +694,15 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       // 1. Zero-token watch probes (only wakes the LLM on confirmed failure/recovery/change)
       if (!isEstopActive()) {
         const watchReport = await evaluateDueWatchProbes({ dir });
+        for (const ev of watchReport.events) {
+          const trig =
+            ev.eventType === "failure"
+              ? "watch_fail"
+              : ev.eventType === "recovery"
+                ? "watch_recover"
+                : "watch_change";
+          void triggerFlows({ trigger: trig, source: ev.probe.name, summary: ev.summary });
+        }
         if (watchReport.events.length > 0 && !bridge.isBusy()) {
           const now = new Date();
           const pFile = loadProactivePresence(dir);
@@ -617,6 +740,26 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         }
       }
 
+      // 1.4 Smart Quota & Pool Autopilot background gate
+      const preSnap = bridge.getSnapshot();
+      const quotaDecision = evaluateQuotaAutopilot({
+        quota: preSnap.quota,
+        currentModelId: preSnap.currentModelId,
+        models: preSnap.models,
+        dir,
+      });
+      if (!quotaDecision.allowBackground) {
+        const apCfg = loadQuotaAutopilotConfig(dir);
+        if (apCfg.autoPivotOnFloor && quotaDecision.pivotSuggestion && !bridge.isBusy()) {
+          const pv = await bridge.pivotModel();
+          console.log(`[quota-autopilot] auto-pivoted: ${pv.message}`);
+          await notifyAllGateways(`🔋 **Quota Autopilot** auto-pivoted pool: ${pv.message}`);
+        } else {
+          console.log(`[quota-autopilot] ${quotaDecision.reason}`);
+          return;
+        }
+      }
+
       // 1.5 Autonomous Missions multi-step background runner (respects ESTOP & yields to live user chat)
       const missionTick = await tickDueMissions({
         dir,
@@ -630,8 +773,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       if (missionTick.estopPaused.length > 0) {
         const notice = `🛑 ESTOP paused ${missionTick.estopPaused.length} active autonomous mission(s): ${missionTick.estopPaused.map((m) => m.id).join(", ")}.`;
         console.log(`[mission] ${notice}`);
-        if (tgGateway) await tgGateway.notifyOwners(notice);
-        void relayProactiveNotification(notice);
+        await notifyAllGateways(notice);
       } else if (missionTick.ran) {
         const { mission, checkpoint } = missionTick.ran;
         console.log(
@@ -640,7 +782,23 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         if (tgGateway) {
           await tgGateway.notifyMissionUpdate(mission, checkpoint);
         }
+        if (discordGateway) {
+          await discordGateway.notifyMissionUpdate(mission, checkpoint);
+        }
         void relayProactiveNotification(formatMissionTelegramCard(mission, checkpoint));
+        if (mission.status === "completed") {
+          void triggerFlows({
+            trigger: "mission_done",
+            source: mission.title,
+            summary: checkpoint.summary,
+          });
+        } else if (mission.status === "waiting_input") {
+          void triggerFlows({
+            trigger: "mission_blocked",
+            source: mission.title,
+            summary: mission.blockerQuestion ?? checkpoint.summary,
+          });
+        }
       }
 
       // 2. Scheduled cadence proactive presence check-in

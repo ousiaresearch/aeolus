@@ -61,6 +61,7 @@ export interface ResolvedProfilePaths {
   systemdUnitPath: string;
   remoteConfigPath: string;
   telegramTokenPath: string;
+  discordTokenPath: string;
   estopPath: string;
   daemonStatePath: string;
   daemonPidPath: string;
@@ -108,6 +109,7 @@ export function resolveProfilePaths(opts?: {
     systemdUnitPath: join(home, ".config", "systemd", "user", systemdServiceName),
     remoteConfigPath: join(aeolusDir, "remote.json"),
     telegramTokenPath: join(aeolusDir, "telegram.token"),
+    discordTokenPath: join(aeolusDir, "discord.token"),
     estopPath: join(aeolusDir, "ESTOP"),
     daemonStatePath: join(aeolusDir, "remote-daemon.json"),
     daemonPidPath: join(aeolusDir, "remote-daemon.pid"),

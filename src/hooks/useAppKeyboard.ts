@@ -163,6 +163,8 @@ export function useAppKeyboard({
         void handleSubmitPrompt("/review cross");
       } else if (actionId === "overlay:diagnostics") {
         dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
+      } else if (actionId === "overlay:hub") {
+        dispatch({ type: "SET_OVERLAY", overlay: "hub" });
       } else if (actionId === "cmd:pivot") {
         void handleSmartPivot();
       } else if (actionId === "cmd:compact") {
@@ -322,6 +324,10 @@ export function useAppKeyboard({
     }
     if ((key.meta || key.option) && key.name === "l") {
       dispatch({ type: "SET_OVERLAY", overlay: "diagnostics" });
+      return;
+    }
+    if ((key.meta || key.option) && key.name === "h") {
+      dispatch({ type: "SET_OVERLAY", overlay: "hub" });
       return;
     }
     if (key.ctrl && key.name === "t") {
