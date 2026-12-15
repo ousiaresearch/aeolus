@@ -14,7 +14,7 @@ Third-party coding harnesses (like Hermes Agent and OpenClaw) only have official
 
 Aeolus takes a different path:
 
-1. **Works on Google AI Pro (and Free / Workspace / Ultra):** If the official `agy` CLI runs on your Google account, Aeolus runs on your account — zero $250/mo Ultra requirement and zero third-party API keys.
+1. **Works on Google AI Pro (and Free / Workspace / Ultra):** If the official `agy` CLI runs on your Google account, Aeolus runs on your account — zero $250/mo Ultra requirement and zero third-party LLM API keys.
 2. **100% ToS-Compliant by Construction:** Never scrapes OAuth tokens or proxies credentials. Orchestrates strictly through Google's official, unmodified `agy acp`, headless `agy -p`, and native `agy plugin` interfaces.
 3. **Unlocks *Both* First-Party Antigravity Quota Pools (`Gemini` + `Claude/GPT`):** Live dual-pool telemetry (`agy usage --json`), one-command `/pivot`, prompt-cache TTL warmth clock, and soft/hard context pins synced directly with native AGY hooks.
 4. **One Front Door — Companion *and* Ops Fleet:** Hatch an always-on personal companion that checks in naturally and remembers your open threads, or spawn isolated `engineer`, `gamedev`, `researcher`, `ops`, and `writer` agents with zero-token HTTP/command watch probes, quiet-hours break-glass alerts, and one-command fleet ESTOP.

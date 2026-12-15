@@ -68,14 +68,15 @@
 
 ---
 
-## Phase 5 (Exploring) — Candidate Next Tracks
+## Phase 5 (Active) — First-Party Brain, First-Class Tooling & Voice
 
-Active areas under exploration for post-`v0.1.0-rc3`:
+All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** — while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
 
-- **Voice Presence (`/voice`):** Natural voice-note replies on Telegram & Mobile Web PWA (pluggable local/cloud TTS engines + smart auto-voice mode for voice-in/voice-out conversations and companion check-ins).
-- **Inter-Agent Fleet Coordination:** Structured message passing and task delegation between spawned profiles (e.g., an `ops` watchdog escalating a crash diagnosis directly to your `engineer` agent, or a `companion` summarizing fleet status).
-- **OpenTUI Visual Parity:** Interactive `/onboard` specialist picker modal and `/fleet` live dashboard overlay in the terminal cockpit.
-- **Release & Distribution Automation:** CI-built standalone binaries across macOS/Linux + automated Homebrew formula SHA-256 sync.
+- **Tool Secrets Vault & Connector Registry (`aeolus tools` / `/tools`):** Profile-scoped `0o600` credential vault (shielded from model reads/exfiltration by `aeolus-guard`) with 1-command setup for optional BYO tooling keys (voice, search, calendar, ops, dev) alongside zero-key defaults.
+- **Voice Presence (`/voice`):** Natural voice-note replies on Telegram (`sendVoice` OGG/Opus waveforms) and Mobile Web PWA — supporting `off | mirror | always | checkins` modes with BYO **ElevenLabs / OpenAI TTS** plus zero-key local/free fallback (`edge-tts` / `piper` / `say`).
+- **Specialist Toolkits:** Curated tool connectors giving each of the 7 archetypes dedicated hands (`researcher` search/ingest, `companion` voice + calendar/briefs, `ops` alert relays, `gamedev`/`engineer` playtesting & issue trackers).
+- **Inter-Agent Fleet Coordination:** Structured task delegation and status handoffs between spawned profiles (`ops` → `engineer`, `companion` → `researcher`) with hop limits and attribution.
+- **OpenTUI Visual Parity & Release Automation:** Interactive `/onboard` & `/fleet` TUI modals, CI-built standalone binaries, and Homebrew formula SHA-256 sync.
 
 ---
 
