@@ -561,9 +561,11 @@ async function main() {
     const outcome = applyPresenceCommand(opts.subArgs.join(" "), {
       defaultMode: activeType === "ops" ? "ops" : "companion",
     });
-    if (outcome.triggerPing) {
+    if (outcome.triggerPing || outcome.triggerDream) {
       console.log(
-        "Live proactive check-in pings run inside `aeolus remote` (use Telegram `/presence ping` or Web PWA `/presence`).",
+        outcome.triggerDream
+          ? "Manual dream consolidation runs inside an active TUI or remote session (`/memory dream` or `/presence dream now`)."
+          : "Live proactive check-in pings run inside `aeolus remote` (use Telegram `/presence ping` or Web PWA `/presence`).",
       );
       return;
     }

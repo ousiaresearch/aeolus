@@ -231,8 +231,16 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/presence",
-    usage: "[status|on|off|quiet <HH:MM-HH:MM|off>|tz <IANA>|interval <m>|idle <m>|cap <n>|mode <companion|ops>]",
-    desc: "Configure proactive companion/ops check-ins, quiet hours & anti-spam guardrails",
+    usage: "[status|on|off|dream on|off|now|quiet <HH:MM-HH:MM|off>|tz <IANA>|interval <m>|cap <n>|mode <companion|ops>]",
+    desc: "Configure proactive companion/ops check-ins, dream consolidation & quiet hours",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/memory",
+    usage: "[show|dream|audit|threads|undo|remember <fact>]",
+    desc: "Inspect MEMORY.md, run dream consolidation, audit auto-writes, or undo last dream",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

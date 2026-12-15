@@ -3,6 +3,12 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AEOLUS_DIR, discoverLocalCustomizations } from "../store/discovery.js";
 import {
+  formatMemoryAuditReport,
+  formatOpenThreadsReport,
+  readActiveOpenThreads,
+  undoLastDreamWrite,
+} from "../store/dream.js";
+import {
   appendMemoryFact,
   buildIdentitySystemPromptAppend,
   readIdentityFileText,
@@ -453,6 +459,19 @@ export function handleMemorySubcommand(arg: string, isRememberAlias = false): st
     return res.ok ? `✖ Rejected \`${value}\`` : `⚠ ${res.error ?? "Reject failed"}`;
   }
 
+  if (sub === "audit" || sub === "log" || sub === "history") {
+    return formatMemoryAuditReport();
+  }
+
+  if (sub === "threads" || sub === "arcs") {
+    return formatOpenThreadsReport();
+  }
+
+  if (sub === "undo" || sub === "revert") {
+    const res = undoLastDreamWrite();
+    return res.ok ? res.message : `⚠ ${res.message}`;
+  }
+
   if (sub === "soul") {
     const soul = (readIdentityFileText("SOUL.md") ?? "").trim();
     return soul ? `**SOUL.md**\n\`\`\`markdown\n${soul.slice(0, 1800)}\n\`\`\`` : "SOUL.md is empty.";
@@ -461,13 +480,14 @@ export function handleMemorySubcommand(arg: string, isRememberAlias = false): st
   const identity = buildIdentitySystemPromptAppend();
   const memText = (readIdentityFileText("MEMORY.md") ?? "").trim();
   const pendingCount = listPendingWrites().filter((w) => w.status === "pending").length;
+  const threadCount = readActiveOpenThreads().length;
   return [
-    `**Identity & Memory** (${identity.totalBytes} bytes · ~${identity.totalTokens} cached tok · pending writes: ${pendingCount})`,
+    `**Identity & Memory** (${identity.totalBytes} bytes · ~${identity.totalTokens} cached tok · open threads: ${threadCount} · pending writes: ${pendingCount})`,
     memText
       ? `\`\`\`markdown\n${memText.slice(0, 1600)}\n\`\`\``
       : "_MEMORY.md is currently empty._",
     "",
-    "_Commands: `/remember <fact>` · `/memory soul` · `/memory pending` · `/memory approve|reject <id>`_",
+    "_Commands: `/remember <fact>` · `/memory dream` · `/memory audit` · `/memory threads` · `/memory undo` · `/memory soul`_",
   ].join("\n");
 }
 

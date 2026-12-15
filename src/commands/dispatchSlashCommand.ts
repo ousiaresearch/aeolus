@@ -39,6 +39,12 @@ import {
   listAgentTypes,
   resolveAgentTypeForDir,
 } from "../store/agentTypes.js";
+import {
+  formatMemoryAuditReport,
+  formatOpenThreadsReport,
+  runDreamConsolidation,
+  undoLastDreamWrite,
+} from "../store/dream.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import {
   appendMemoryFact,
@@ -298,6 +304,48 @@ export async function dispatchSlashCommand(
     showToast(res.message, res.ok ? (res.overBudget ? "warning" : "success") : "info");
     return { handled: true };
   }
+  if (lower === "/memory" || lower === "/dream") {
+    const tokens = arg.trim().split(/\s+/).filter(Boolean);
+    const sub = lower === "/dream" ? "dream" : (tokens[0] ?? "show").toLowerCase();
+    const rest = tokens.slice(1).join(" ").trim();
+    if (sub === "audit" || sub === "log") {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatMemoryAuditReport() });
+      return { handled: true };
+    }
+    if (sub === "threads" || sub === "arcs") {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatOpenThreadsReport() });
+      return { handled: true };
+    }
+    if (sub === "undo" || sub === "revert") {
+      const res = undoLastDreamWrite();
+      showToast(res.message, res.ok ? "success" : "warning");
+      return { handled: true };
+    }
+    if (sub === "remember" || sub === "add") {
+      const res = appendMemoryFact(rest);
+      showToast(res.message, res.ok ? (res.overBudget ? "warning" : "success") : "info");
+      return { handled: true };
+    }
+    if (sub === "dream") {
+      const activeType = resolveAgentTypeForDir(undefined, { cwd }).id;
+      showToast("🌙 Consolidating durable facts & open threads…", "info");
+      const res = await runDreamConsolidation(state.messages, {
+        agentType: activeType,
+        trigger: "manual",
+        quota: state.quota,
+      });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      return { handled: true };
+    }
+    const mem = readIdentityFileText("MEMORY.md");
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text: mem
+        ? `${mem.trim()}\n\nCommands: /memory dream · /memory audit · /memory threads · /memory undo · /remember <fact>`
+        : "MEMORY.md is empty. Run /remember <fact> or /memory dream after chatting.",
+    });
+    return { handled: true };
+  }
   if (lower === "/soul") {
     const idSummary = buildIdentitySystemPromptAppend();
     const soul = readIdentityFileText("SOUL.md");
@@ -315,6 +363,16 @@ export async function dispatchSlashCommand(
       defaultMode: activeType === "ops" ? "ops" : "companion",
       estopActive: isEstopActive(),
     });
+    if (outcome.triggerDream) {
+      showToast("🌙 Consolidating durable facts & open threads…", "info");
+      const res = await runDreamConsolidation(state.messages, {
+        agentType: activeType,
+        trigger: "manual",
+        quota: state.quota,
+      });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      return { handled: true };
+    }
     if (outcome.triggerPing) {
       dispatch({
         type: "PUSH_SYSTEM_NOTICE",

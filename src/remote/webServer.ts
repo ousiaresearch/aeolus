@@ -12,7 +12,11 @@ import {
   startConversationalOnboarding,
   updatePendingHatchStatus,
 } from "../store/onboarding.js";
-import { applyPresenceCommand, runProactivePresenceTick } from "../store/proactive.js";
+import {
+  applyPresenceCommand,
+  runProactiveDreamTick,
+  runProactivePresenceTick,
+} from "../store/proactive.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -389,6 +393,21 @@ async function dispatchRemoteAction(
         defaultMode,
         estopActive: snap.paused,
       });
+      if (outcome.triggerDream) {
+        const dreamRes = await runProactiveDreamTick({
+          messages: snap.messages,
+          dir,
+          force: true,
+          defaultMode,
+          estopActive: snap.paused,
+          bridgeBusy: typeof bridge.isBusy === "function" ? bridge.isBusy() : false,
+        });
+        if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
+        return {
+          ok: Boolean(dreamRes.result?.ok ?? false),
+          message: dreamRes.result ? dreamRes.result.message : dreamRes.reason,
+        };
+      }
       if (outcome.triggerPing) {
         if (typeof bridge.runProactiveCheckIn !== "function") {
           return { ok: false, message: "Bridge does not support live proactive check-ins" };

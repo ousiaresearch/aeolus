@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { writeTextAtomic } from "../setup/configBackup.js";
 import { getAgentTypeSpec } from "./agentTypes.js";
 import { AEOLUS_DIR } from "./discovery.js";
+import {
+  computeConversationFingerprint,
+  readActiveOpenThreads,
+  runDreamConsolidation,
+  type DreamConsolidationResult,
+  type DreamTrigger,
+} from "./dream.js";
+import type { AnchorMessageInput } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 
 export const PROACTIVE_FILE_NAME = "proactive.json";
@@ -47,6 +55,12 @@ export interface ProactivePresenceConfig {
   maxConsecutiveUnanswered: number;
   /** Optional custom guidance appended to the internal pulse prompt */
   customGuidance?: string;
+  /** Quiet background dream consolidation into MEMORY.md with atomic backups & audit log (default: true) */
+  dreamEnabled?: boolean;
+  /** Minimum minutes of idle time before auto-dreaming (default: 45) */
+  dreamMinIdleMinutes?: number;
+  /** Minimum minutes between automatic dream consolidations (default: 360 = 6h) */
+  dreamIntervalMinutes?: number;
 }
 
 export interface ProactivePresenceRuntime {
@@ -63,6 +77,9 @@ export interface ProactivePresenceRuntime {
   consecutiveUnanswered: number;
   totalDelivered: number;
   totalSilent: number;
+  lastDreamAt?: string;
+  lastDreamFingerprint?: string;
+  totalDreams?: number;
 }
 
 export interface ProactivePresenceFile {
@@ -86,6 +103,9 @@ export interface ProactiveStatusSummary {
   lastDeliveredAt?: string;
   lastTickAt?: string;
   inQuietHours: boolean;
+  dreamEnabled?: boolean;
+  lastDreamAt?: string;
+  openThreadCount?: number;
 }
 
 export interface ProactiveGateDecision {
@@ -360,6 +380,9 @@ export function getDefaultProactiveConfig(
       intervalMinutes: 60,
       maxPerDay: 8,
       maxConsecutiveUnanswered: 4,
+      dreamEnabled: true,
+      dreamMinIdleMinutes: 45,
+      dreamIntervalMinutes: 360,
     };
   }
 
@@ -374,6 +397,9 @@ export function getDefaultProactiveConfig(
       intervalMinutes: 180,
       maxPerDay: 3,
       maxConsecutiveUnanswered: 2,
+      dreamEnabled: true,
+      dreamMinIdleMinutes: 45,
+      dreamIntervalMinutes: 360,
     };
   }
 
@@ -387,6 +413,9 @@ export function getDefaultProactiveConfig(
     intervalMinutes: 120,
     maxPerDay: 4,
     maxConsecutiveUnanswered: 2,
+    dreamEnabled: true,
+    dreamMinIdleMinutes: 45,
+    dreamIntervalMinutes: 360,
   };
 }
 
@@ -397,6 +426,7 @@ function defaultRuntime(): ProactivePresenceRuntime {
     consecutiveUnanswered: 0,
     totalDelivered: 0,
     totalSilent: 0,
+    totalDreams: 0,
   };
 }
 
@@ -435,6 +465,9 @@ function sanitizeConfig(raw: unknown, fallbackMode = "companion", dir = AEOLUS_D
     intervalMinutes: num(r.intervalMinutes, modeBase.intervalMinutes, 5, 24 * 60),
     maxPerDay: num(r.maxPerDay, modeBase.maxPerDay, 1, 48),
     maxConsecutiveUnanswered: num(r.maxConsecutiveUnanswered, modeBase.maxConsecutiveUnanswered, 0, 20),
+    dreamEnabled: typeof r.dreamEnabled === "boolean" ? r.dreamEnabled : (modeBase.dreamEnabled ?? true),
+    dreamMinIdleMinutes: num(r.dreamMinIdleMinutes, modeBase.dreamMinIdleMinutes ?? 45, 5, 24 * 60),
+    dreamIntervalMinutes: num(r.dreamIntervalMinutes, modeBase.dreamIntervalMinutes ?? 360, 15, 7 * 24 * 60),
     ...(typeof r.customGuidance === "string" && r.customGuidance.trim()
       ? { customGuidance: r.customGuidance.trim().slice(0, 500) }
       : {}),
@@ -461,6 +494,10 @@ function sanitizeRuntime(raw: unknown): ProactivePresenceRuntime {
     consecutiveUnanswered: nonNegInt(r.consecutiveUnanswered),
     totalDelivered: nonNegInt(r.totalDelivered),
     totalSilent: nonNegInt(r.totalSilent),
+    lastDreamAt: typeof r.lastDreamAt === "string" ? r.lastDreamAt : undefined,
+    lastDreamFingerprint:
+      typeof r.lastDreamFingerprint === "string" ? r.lastDreamFingerprint : undefined,
+    totalDreams: nonNegInt(r.totalDreams),
   };
 }
 
@@ -742,12 +779,13 @@ function formatIdleDuration(minutes: number | null): string {
 export function buildProactivePulsePrompt(
   file: ProactivePresenceFile,
   decision: ProactiveGateDecision,
-  opts?: { force?: boolean },
+  opts?: { force?: boolean; dir?: string; openThreads?: string[] },
 ): string {
   const { config, runtime } = file;
   const deliveredToday = runtime.deliveredDay === decision.localDate ? runtime.deliveredToday : 0;
   const mode = config.mode.toLowerCase();
   const isManual = Boolean(opts?.force);
+  const openThreads = opts?.openThreads ?? readActiveOpenThreads(opts?.dir ?? AEOLUS_DIR);
 
   const header = [
     "[AEOLUS PROACTIVE PRESENCE PULSE — INTERNAL]",
@@ -786,11 +824,16 @@ export function buildProactivePulsePrompt(
               : "If nothing warrants reaching out right now, reply with ONLY `<aeolus-silent />` and nothing else.",
           ].join("\n");
 
+  const threadsBlock =
+    openThreads.length > 0
+      ? `\n\nActive open threads from MEMORY.md (weave naturally if timely, never force):\n${openThreads.map((t) => `- ${t}`).join("\n")}`
+      : "";
+
   const guidance = config.customGuidance
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(
@@ -899,7 +942,7 @@ export async function runProactivePresenceTick(opts: {
     };
   }
 
-  const pulsePrompt = buildProactivePulsePrompt(file, decision, { force: opts.force });
+  const pulsePrompt = buildProactivePulsePrompt(file, decision, { force: opts.force, dir });
   try {
     const res = await opts.invokeCheckIn(pulsePrompt);
     if (!res.ok) {
@@ -990,10 +1033,151 @@ export async function runProactivePresenceTick(opts: {
   }
 }
 
+export interface DreamGateDecision {
+  shouldRun: boolean;
+  reason: string;
+  trigger: DreamTrigger;
+  fingerprint: string;
+}
+
+/**
+ * Pure 0-token gate deciding whether quiet background memory consolidation ("dream") should run.
+ * Dreams are completely silent (never message the user), so they are allowed during quiet hours
+ * as long as ESTOP is off, the bridge is idle, and there are fresh messages since the last dream.
+ */
+export function evaluateDreamGate(
+  file: ProactivePresenceFile,
+  messages: AnchorMessageInput[],
+  opts?: {
+    now?: Date;
+    estopActive?: boolean;
+    bridgeBusy?: boolean;
+    force?: boolean;
+  },
+): DreamGateDecision {
+  const now = opts?.now ?? new Date();
+  const { config, runtime } = file;
+  const inQuiet = isWithinQuietHours(now, config.quietHours, config.timezone);
+  const trigger: DreamTrigger = opts?.force ? "manual" : inQuiet ? "quiet_hours" : "idle_pause";
+  const chatMsgs = messages.filter((m) => m.role === "user" || m.role === "assistant");
+  const fingerprint = computeConversationFingerprint(chatMsgs);
+
+  if (opts?.estopActive) {
+    return { shouldRun: false, reason: "ESTOP /pause is active", trigger, fingerprint };
+  }
+  if (opts?.bridgeBusy) {
+    return { shouldRun: false, reason: "Session is busy", trigger, fingerprint };
+  }
+  if (chatMsgs.length < (opts?.force ? 2 : 4) || !fingerprint) {
+    return { shouldRun: false, reason: "Not enough recent messages to consolidate", trigger, fingerprint };
+  }
+  if (opts?.force) {
+    return { shouldRun: true, reason: "Manual dream requested", trigger, fingerprint };
+  }
+  if (config.dreamEnabled === false) {
+    return { shouldRun: false, reason: "Auto-dream is disabled", trigger, fingerprint };
+  }
+  if (runtime.lastDreamFingerprint && runtime.lastDreamFingerprint === fingerprint) {
+    return { shouldRun: false, reason: "Conversation already consolidated", trigger, fingerprint };
+  }
+  const minIdle = config.dreamMinIdleMinutes ?? 45;
+  const minutesSinceUser = minutesBetween(runtime.lastUserActivityAt, now);
+  if (minutesSinceUser !== null && minutesSinceUser < minIdle) {
+    return {
+      shouldRun: false,
+      reason: `Human active ${Math.floor(minutesSinceUser)}m ago (dream min idle ${minIdle}m)`,
+      trigger,
+      fingerprint,
+    };
+  }
+  const minInterval = config.dreamIntervalMinutes ?? 360;
+  const minutesSinceDream = minutesBetween(runtime.lastDreamAt, now);
+  if (minutesSinceDream !== null && minutesSinceDream < minInterval) {
+    return {
+      shouldRun: false,
+      reason: `Last dream ${Math.floor(minutesSinceDream)}m ago (interval ${minInterval}m)`,
+      trigger,
+      fingerprint,
+    };
+  }
+  return { shouldRun: true, reason: "Due for dream memory consolidation", trigger, fingerprint };
+}
+
+export async function runProactiveDreamTick(opts: {
+  messages: AnchorMessageInput[];
+  dir?: string;
+  backupsDir?: string;
+  now?: Date;
+  estopActive?: boolean;
+  bridgeBusy?: boolean;
+  force?: boolean;
+  defaultMode?: string;
+  runCommand?: Parameters<typeof runDreamConsolidation>[1] extends infer O
+    ? O extends { runCommand?: infer R }
+      ? R
+      : never
+    : never;
+  auxiliaryModel?: string;
+}): Promise<{
+  ran: boolean;
+  reason: string;
+  result?: DreamConsolidationResult;
+}> {
+  const dir = opts.dir ?? AEOLUS_DIR;
+  const now = opts.now ?? new Date();
+  let file = loadProactivePresence(dir);
+
+  if (!file) {
+    if (!opts.force) {
+      return { ran: false, reason: "Proactive presence not configured" };
+    }
+    file = {
+      config: getDefaultProactiveConfig(opts.defaultMode ?? "companion", { dir, enabled: false }),
+      runtime: {
+        ...defaultRuntime(),
+        lastUserActivityAt: now.toISOString(),
+      },
+    };
+    saveProactivePresence(file, dir);
+  }
+
+  const decision = evaluateDreamGate(file, opts.messages, {
+    now,
+    estopActive: opts.estopActive,
+    bridgeBusy: opts.bridgeBusy,
+    force: opts.force,
+  });
+
+  if (!decision.shouldRun) {
+    return { ran: false, reason: decision.reason };
+  }
+
+  const result = await runDreamConsolidation(opts.messages, {
+    dir,
+    backupsDir: opts.backupsDir,
+    agentType: file.config.mode,
+    trigger: decision.trigger,
+    now,
+    runCommand: opts.runCommand,
+    auxiliaryModel: opts.auxiliaryModel,
+  });
+
+  if (result.ok) {
+    const fresh = loadProactivePresence(dir) ?? file;
+    fresh.runtime.lastDreamAt = now.toISOString();
+    fresh.runtime.lastDreamFingerprint = decision.fingerprint;
+    fresh.runtime.totalDreams = (fresh.runtime.totalDreams ?? 0) + 1;
+    saveProactivePresence(fresh, dir);
+  }
+
+  return { ran: true, reason: result.message, result };
+}
+
 export function getProactiveStatusSummary(
   dir = AEOLUS_DIR,
   now = new Date(),
 ): ProactiveStatusSummary {
+  const openThreadCount = readActiveOpenThreads(dir).length;
   const file = loadProactivePresence(dir);
   if (!file) {
     return {
@@ -1010,6 +1194,8 @@ export function getProactiveStatusSummary(
       maxConsecutiveUnanswered: 2,
       lastStatus: "idle",
       inQuietHours: false,
+      dreamEnabled: true,
+      openThreadCount,
     };
   }
   const clock = getLocalClockParts(now, file.config.timezone);
@@ -1031,6 +1217,9 @@ export function getProactiveStatusSummary(
     lastDeliveredAt: file.runtime.lastDeliveredAt,
     lastTickAt: file.runtime.lastTickAt,
     inQuietHours: isWithinQuietHours(now, file.config.quietHours, file.config.timezone),
+    dreamEnabled: file.config.dreamEnabled !== false,
+    lastDreamAt: file.runtime.lastDreamAt,
+    openThreadCount,
   };
 }
 
@@ -1068,11 +1257,13 @@ export function formatProactiveStatusCard(
         ? "🌙"
         : "✨";
 
+  const openThreads = readActiveOpenThreads(dir);
   const lines = [
     `${statusIcon} **Proactive Presence** — \`${config.enabled ? "ON" : "OFF"}\` (\`${config.mode}\`)`,
     `- Local clock: \`${clock.time}\` (${clock.timezone}) · Quiet hours: \`${formatQuietHours(config.quietHours)}\``,
     `- Cadence: every \`${config.intervalMinutes}m\` when idle \`≥${config.minIdleMinutes}m\` · Daily cap: \`${deliveredToday}/${config.maxPerDay}\``,
     `- Anti-spam: unanswered streak \`${runtime.consecutiveUnanswered}/${config.maxConsecutiveUnanswered || "∞"}\` · Totals: \`${runtime.totalDelivered}\` sent / \`${runtime.totalSilent}\` silent`,
+    `- Dream memory: \`${config.dreamEnabled !== false ? "ON" : "OFF"}\` (safe auto-write + audit · \`${openThreads.length}\` open thread(s) · \`${runtime.totalDreams ?? 0}\` runs)`,
     `- Next gate: ${gate.shouldRun ? "`due on next tick`" : `\`${gate.status}\` (${gate.reason})`}`,
   ];
   if (config.customGuidance) {
@@ -1081,9 +1272,12 @@ export function formatProactiveStatusCard(
   if (runtime.lastDeliveredAt) {
     lines.push(`- Last check-in: \`${runtime.lastDeliveredAt}\``);
   }
+  if (runtime.lastDreamAt) {
+    lines.push(`- Last dream: \`${runtime.lastDreamAt}\``);
+  }
   lines.push(
     "",
-    "Commands: `/presence on|off` · `/presence quiet 22:00-08:00|off` · `/presence tz <IANA>` · `/presence interval <min>` · `/presence idle <min>` · `/presence cap <n>` · `/presence ping`",
+    "Commands: `/presence on|off` · `/presence quiet 22:00-08:00|off` · `/presence dream on|off|now` · `/presence tz <IANA>` · `/presence interval <min>` · `/presence ping`",
   );
   return lines.join("\n");
 }
@@ -1092,6 +1286,7 @@ export interface PresenceCommandOutcome {
   ok: boolean;
   message: string;
   triggerPing?: boolean;
+  triggerDream?: boolean;
   file?: ProactivePresenceFile | null;
 }
 
@@ -1123,6 +1318,47 @@ export function applyPresenceCommand(
       message: "Triggering live proactive presence check-in…",
       triggerPing: true,
       file: loadProactivePresence(dir),
+    };
+  }
+
+  if (sub === "dream") {
+    const arg = rest.toLowerCase();
+    if (!arg || arg === "now" || arg === "run") {
+      return {
+        ok: true,
+        message: "🌙 Running dream memory consolidation…",
+        triggerDream: true,
+        file: loadProactivePresence(dir),
+      };
+    }
+    if (arg === "on" || arg === "enable") {
+      const updated = updateProactiveConfig((cur) => ({ ...cur, dreamEnabled: true }), {
+        dir,
+        defaultMode,
+        now,
+      });
+      return {
+        ok: true,
+        message:
+          "🌙 Automatic dream consolidation **enabled** (safe auto-write into `MEMORY.md` with atomic backups & `/memory audit`).",
+        file: updated,
+      };
+    }
+    if (arg === "off" || arg === "disable" || arg === "pause") {
+      const updated = updateProactiveConfig((cur) => ({ ...cur, dreamEnabled: false }), {
+        dir,
+        defaultMode,
+        now,
+      });
+      return {
+        ok: true,
+        message: "⏸ Automatic dream consolidation **paused** (run `/memory dream` manually anytime).",
+        file: updated,
+      };
+    }
+    return {
+      ok: false,
+      message: "Usage: `/presence dream on`, `/presence dream off`, or `/presence dream now`.",
     };
   }
 

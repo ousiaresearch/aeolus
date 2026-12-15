@@ -875,12 +875,14 @@ export function buildMobileAppHtml(): string {
     if (kind === "presence") {
       const p = (snap && snap.proactive) || {};
       const enabled = Boolean(p.enabled);
+      const dreamOn = p.dreamEnabled !== false;
       const qh = p.quietHours ? (p.quietHours.start + "-" + p.quietHours.end) : "off";
       sc.innerHTML =
-        "<h3>✨ Proactive Presence</h3>" +
+        "<h3>✨ Proactive Presence &amp; Dream Memory</h3>" +
         "<div style='font-size:12.5px;color:var(--muted);margin-bottom:10px'>" +
-        "State: <strong style='color:var(--bright)'>" + (enabled ? "ON" : "OFF") + "</strong>" +
-        " · Mode: <code>" + esc(p.mode || "companion") + "</code><br/>" +
+        "Presence: <strong style='color:var(--bright)'>" + (enabled ? "ON" : "OFF") + "</strong>" +
+        " · Mode: <code>" + esc(p.mode || "companion") + "</code>" +
+        " · Dream: <code>" + (dreamOn ? "ON" : "OFF") + "</code> (" + esc(String(p.openThreadCount || 0)) + " threads)<br/>" +
         "Quiet: <code>" + esc(qh) + "</code> (" + esc(p.timezone || "UTC") + ")" +
         " · Today: <code>" + esc(String(p.deliveredToday || 0)) + "/" + esc(String(p.maxPerDay || 3)) + "</code>" +
         " · Unanswered: <code>" + esc(String(p.consecutiveUnanswered || 0)) + "/" + esc(String(p.maxConsecutiveUnanswered || 2)) + "</code>" +
@@ -888,6 +890,8 @@ export function buildMobileAppHtml(): string {
       const rows = [
         { label: enabled ? "⏸ Pause Proactive Presence" : "▶ Enable Proactive Presence", args: enabled ? "off" : "on" },
         { label: "⚡ Ping Now (Live Check-in)", args: "ping" },
+        { label: "🌙 Dream Now (Consolidate Memory & Threads)", args: "dream now" },
+        { label: dreamOn ? "🔕 Pause Auto-Dream Consolidation" : "🌙 Enable Auto-Dream Consolidation", args: dreamOn ? "dream off" : "dream on" },
         { label: p.quietHours ? "☀ Clear Quiet Hours" : "🌙 Set Quiet Hours (22:00-08:00)", args: p.quietHours ? "quiet off" : "quiet 22:00-08:00" },
         { label: "✨ Switch Mode: Companion (Samantha rhythm)", args: "mode companion" },
         { label: "🛠 Switch Mode: Ops (Runbook health sweeps)", args: "mode ops" },

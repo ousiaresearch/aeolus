@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
-import { runProactivePresenceTick } from "../store/proactive.js";
+import { runProactiveDreamTick, runProactivePresenceTick } from "../store/proactive.js";
 import { getActiveProfile } from "../store/profile.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
@@ -532,11 +532,23 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         void relayProactiveNotification(text);
       },
     })
-      .then((res) => {
+      .then(async (res) => {
         if (res.ran && res.silent) {
           console.log(`[presence] silent tick (${res.reason})`);
         } else if (res.ran && res.status === "error") {
           console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+        }
+        // Quiet background dream consolidation (runs safely even during quiet hours, 0 user pings)
+        const snap = bridge.getSnapshot();
+        const dreamRes = await runProactiveDreamTick({
+          messages: snap.messages,
+          dir: bridge.getOnboardingDir(),
+          estopActive: isEstopActive(),
+          bridgeBusy: bridge.isBusy(),
+        });
+        if (dreamRes.ran && dreamRes.result?.changed) {
+          console.log(`[dream] ${dreamRes.result.message}`);
+          bridge.broadcastSnapshot();
         }
       })
       .catch((err) => {

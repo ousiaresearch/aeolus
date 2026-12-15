@@ -67,6 +67,7 @@ import {
   applyPresenceCommand,
   formatProactiveStatusCard,
   loadProactivePresence,
+  runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
 import { getActiveProfile } from "../store/profile.js";
@@ -3271,7 +3272,31 @@ export class TelegramGateway {
       return;
     }
 
-    if (cmd === "/memory" || cmd === "/remember") {
+    if (cmd === "/memory" || cmd === "/remember" || cmd === "/dream") {
+      const memSub = cmd === "/dream" ? "dream" : arg.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (cmd !== "/remember" && memSub === "dream") {
+        const dir = this.opts.bridge.getOnboardingDir();
+        const snap = this.opts.bridge.getSnapshot();
+        const activeType = resolveAgentTypeForDir(dir, { cwd: snap.cwd }).id;
+        await this.sendTextSafe(
+          chatId,
+          "🌙 Consolidating durable facts & open threads into `MEMORY.md`…",
+          threadOpt,
+        );
+        void runProactiveDreamTick({
+          messages: snap.messages,
+          dir,
+          force: true,
+          defaultMode: activeType === "ops" ? "ops" : "companion",
+          estopActive: snap.paused,
+          bridgeBusy: this.opts.bridge.isBusy(),
+        }).then(async (res) => {
+          const msg = res.result ? res.result.message : `⏸ Dream skipped: ${res.reason}`;
+          await this.sendTextSafe(chatId, this.scrub(msg), threadOpt);
+          this.opts.bridge.broadcastSnapshot();
+        });
+        return;
+      }
       await this.sendTextSafe(chatId, this.scrub(handleMemorySubcommand(arg, cmd === "/remember")), threadOpt);
       return;
     }
@@ -3318,6 +3343,27 @@ export class TelegramGateway {
         return;
       }
 
+      if (outcome.triggerDream) {
+        await this.sendTextSafe(
+          chatId,
+          "🌙 Consolidating durable facts & open threads into `MEMORY.md`…",
+          threadOpt,
+        );
+        void runProactiveDreamTick({
+          messages: snap.messages,
+          dir,
+          force: true,
+          defaultMode: activeType === "ops" ? "ops" : "companion",
+          estopActive: snap.paused,
+          bridgeBusy: this.opts.bridge.isBusy(),
+        }).then(async (res) => {
+          const msg = res.result ? res.result.message : `⏸ Dream skipped: ${res.reason}`;
+          await this.sendTextSafe(chatId, this.scrub(msg), threadOpt);
+          this.opts.bridge.broadcastSnapshot();
+        });
+        return;
+      }
+
       if (!trimmed || /^(status|show)$/i.test(trimmed)) {
         const cur = loadProactivePresence(dir);
         const enabled = Boolean(cur?.config.enabled);
@@ -3339,10 +3385,13 @@ export class TelegramGateway {
             { text: "⚡ Ping Now", callback_data: reg("ping") },
           ],
           [
+            { text: "🌙 Dream Now", callback_data: reg("dream") },
             {
-              text: hasQuiet ? "☀ Quiet Hours Off" : "🌙 Quiet 22:00-08:00",
+              text: hasQuiet ? "☀ Quiet Hours Off" : "🔕 Quiet 22:00-08:00",
               callback_data: reg(hasQuiet ? "quiet_off" : "quiet_default"),
             },
+          ],
+          [
             {
               text: "✕ Close",
               callback_data: this.callbackStore.register({
@@ -4323,6 +4372,23 @@ export class TelegramGateway {
               message_id: msgId,
               reply_markup: { inline_keyboard: [] },
             });
+          }
+
+          if (op === "dream") {
+            await this.answerCallbackSafe(cb.id, "Running dream memory consolidation…");
+            void runProactiveDreamTick({
+              messages: snap.messages,
+              dir,
+              force: true,
+              defaultMode,
+              estopActive: this.opts.bridge.getSnapshot().paused,
+              bridgeBusy: this.opts.bridge.isBusy(),
+            }).then(async (res) => {
+              const msg = res.result ? res.result.message : `⏸ Dream skipped: ${res.reason}`;
+              await this.sendTextSafe(rec.chatId, this.scrub(msg), { threadId: rec.threadId });
+              this.opts.bridge.broadcastSnapshot();
+            });
+            return;
           }
 
           if (op === "ping") {
