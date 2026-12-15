@@ -35,6 +35,7 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
+import { runFleetCouncil } from "../store/fleetCouncil.js";
 import {
   applyPackCommand,
   listInstalledPacks,
@@ -489,6 +490,26 @@ async function dispatchRemoteAction(
       });
       if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: outcome.ok, message: outcome.message };
+    }
+    case "fleet_council": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const question = typeof payload.question === "string" ? payload.question.trim() : "";
+      const seats = Array.isArray(payload.seats)
+        ? payload.seats.filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+        : undefined;
+      if (!question) {
+        return { ok: false, message: "Usage: fleet_council requires `question`." };
+      }
+      const res = await runFleetCouncil({
+        question,
+        seats: seats && seats.length > 0 ? seats : undefined,
+        skipSynthesis: Boolean(payload.skipSynthesis),
+        cwd: snap.cwd,
+        dir,
+      });
+      return { ok: res.ok, message: res.message };
     }
     case "fleet_ask": {
       const snap = bridge.getSnapshot();

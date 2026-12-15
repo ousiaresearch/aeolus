@@ -1109,6 +1109,19 @@ export function buildMobileAppHtml(): string {
       const profiles = data.profiles || [];
       const relays = data.relays || [];
       sc.innerHTML = "<h3>🛰 Aeolus Fleet (" + profiles.length + ")</h3>";
+      const councilBar = document.createElement("div");
+      councilBar.style.cssText = "display:flex;gap:8px;margin:4px 0 10px;flex-wrap:wrap";
+      const councilBtn = document.createElement("button");
+      councilBtn.className = "btn";
+      councilBtn.textContent = "🏛 Convene Council";
+      councilBtn.onclick = async () => {
+        const q = prompt("Question for your Specialist Council (3 parallel lenses + synthesis):");
+        if (!q || !q.trim()) return;
+        closeSheet();
+        await sendAction({ type: "fleet_council", question: q.trim() });
+      };
+      councilBar.appendChild(councilBtn);
+      sc.appendChild(councilBar);
       if (!profiles.length) {
         sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No profiles found yet. Open 📦 Packs to spawn a specialist.</p>";
       } else {

@@ -63,6 +63,12 @@ import {
   runFleetRelay,
 } from "../store/fleetRelay.js";
 import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+  selectCouncilSeats,
+} from "../store/fleetCouncil.js";
+import {
   applyBriefingCommand,
 } from "../store/briefing.js";
 import {
@@ -3658,6 +3664,38 @@ export class TelegramGateway {
           this.scrub(formatFleetRelayHistory(readFleetRelayAudit(dir))),
           threadOpt,
         );
+        return;
+      }
+
+      if (sub === "council" || sub === "deliberate") {
+        const parsed = parseCouncilArgs(rest.join(" "));
+        if (parsed.help || !parsed.question) {
+          await this.sendTextSafe(chatId, formatCouncilUsage(), threadOpt);
+          return;
+        }
+        const previewSeats = selectCouncilSeats({
+          question: parsed.question,
+          requestedSeats: parsed.seats.length > 0 ? parsed.seats : undefined,
+          cwd: snap.cwd,
+        });
+        if (!previewSeats.ok) {
+          await this.sendTextSafe(chatId, `⚠ ${previewSeats.error}`, threadOpt);
+          return;
+        }
+        const seatList = previewSeats.seats.map((s) => `${s.icon} ${s.id}`).join(", ");
+        await this.sendTextSafe(
+          chatId,
+          `🏛 Convening Specialist Council (${seatList}) in parallel…`,
+          threadOpt,
+        );
+        const res = await runFleetCouncil({
+          question: parsed.question,
+          seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+          skipSynthesis: parsed.skipSynthesis,
+          cwd: snap.cwd,
+          dir: this.getProfileDir(),
+        });
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
         return;
       }
 

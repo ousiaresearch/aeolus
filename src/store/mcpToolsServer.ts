@@ -2,6 +2,7 @@ import { createInterface } from "node:readline";
 import { AEOLUS_DIR } from "./discovery.js";
 import { formatFleetSummary, listFleetProfiles } from "./fleet.js";
 import { buildDailyBriefing, formatDailyBriefing } from "./briefing.js";
+import { runFleetCouncil } from "./fleetCouncil.js";
 import { runFleetRelay, type FleetRelayExecutor } from "./fleetRelay.js";
 import { BASE_AEOLUS_DIR, getActiveProfile } from "./profile.js";
 import { redactSecrets } from "./redact.js";
@@ -185,6 +186,35 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
       },
       required: ["profile", "task"],
+    },
+  },
+  {
+    name: "aeolus_fleet_council",
+    description:
+      "Convene an independent parallel Multi-Specialist Council (2–4 fleet profiles or built-in starter lenses) on first-party agy quota, then synthesize Consensus, Sharpest Disagreements, and a Recommended Next Move.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        question: {
+          type: "string",
+          description: "The architectural, product, game-design, or operational decision to deliberate.",
+        },
+        seats: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional 2–4 fleet profile names or starter-pack IDs (e.g. ['code-reviewer', 'incident-sre', 'chief-of-staff']). Omit to auto-pick best-fit specialists.",
+        },
+        context: {
+          type: "string",
+          description: "Optional brief background context for all specialists.",
+        },
+        skipSynthesis: {
+          type: "boolean",
+          description: "If true, skip the moderator synthesis pass and return independent briefs only.",
+        },
+      },
+      required: ["question"],
     },
   },
   {
@@ -874,6 +904,28 @@ export async function callAeolusMcpTool(
       });
       return makeTextResult(res.message, !res.ok);
     }
+    case "aeolus_fleet_council": {
+      const question = typeof rawArgs.question === "string" ? rawArgs.question.trim() : "";
+      const seats = Array.isArray(rawArgs.seats)
+        ? rawArgs.seats.filter((s): s is string => typeof s === "string" && Boolean(s.trim()))
+        : undefined;
+      const context = typeof rawArgs.context === "string" ? rawArgs.context.trim() : undefined;
+      const skipSynthesis = Boolean(rawArgs.skipSynthesis);
+      if (!question) {
+        return makeTextResult("Error: `question` is required for aeolus_fleet_council.", true);
+      }
+      const res = await runFleetCouncil({
+        question,
+        seats: seats && seats.length > 0 ? seats : undefined,
+        context,
+        skipSynthesis,
+        cwd: opts.cwd,
+        homeDir: opts.homeDir,
+        dir: opts.dir ?? AEOLUS_DIR,
+        execFn: opts.fleetRelayExecFn,
+      });
+      return makeTextResult(res.message, !res.ok);
+    }
     case "aeolus_daily_briefing": {
       const days = typeof rawArgs.days === "number" ? rawArgs.days : 1;
       const periodRaw = typeof rawArgs.period === "string" ? rawArgs.period.toLowerCase() : "";
@@ -1059,7 +1111,7 @@ export async function installAeolusMcpToolsServer(opts?: {
     return {
       ok: true,
       command: cmd,
-      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (${AEOLUS_MCP_TOOLS.length} tools: search, scrape, calendar, email, linear, fleet status & ask, daily briefing, vault).`,
+      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (${AEOLUS_MCP_TOOLS.length} tools: search, scrape, calendar, email, linear, fleet status/ask/council, daily briefing, vault).`,
     };
   } catch (err) {
     return {

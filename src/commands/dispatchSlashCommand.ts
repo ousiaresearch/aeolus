@@ -68,6 +68,11 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
+import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+} from "../store/fleetCouncil.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
@@ -502,6 +507,22 @@ export async function dispatchSlashCommand(
         type: "PUSH_SYSTEM_NOTICE",
         text: formatFleetRelayHistory(readFleetRelayAudit()),
       });
+      return { handled: true };
+    }
+    if (sub === "council" || sub === "deliberate") {
+      const parsed = parseCouncilArgs(rest.join(" "));
+      if (parsed.help || !parsed.question) {
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatCouncilUsage() });
+        return { handled: true };
+      }
+      showToast("Convening Specialist Council…", "info");
+      const res = await runFleetCouncil({
+        question: parsed.question,
+        seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+        skipSynthesis: parsed.skipSynthesis,
+        cwd,
+      });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
       return { handled: true };
     }
     if (sub === "ask" || sub === "relay" || sub === "delegate") {

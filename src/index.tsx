@@ -75,6 +75,11 @@ import {
   readFleetRelayAudit,
   runFleetRelay,
 } from "./store/fleetRelay.js";
+import {
+  formatCouncilUsage,
+  parseCouncilArgs,
+  runFleetCouncil,
+} from "./store/fleetCouncil.js";
 import { buildIdentitySystemPromptAppend } from "./store/memory.js";
 import {
   getLatestPendingHatch,
@@ -766,6 +771,24 @@ async function main() {
     if (action === "relays" || action === "audit" || action === "history") {
       const limit = Number.parseInt(opts.subArgs[1] ?? "15", 10);
       console.log(formatFleetRelayHistory(readFleetRelayAudit(undefined, Number.isFinite(limit) ? limit : 15)));
+      return;
+    }
+
+    if (action === "council" || action === "deliberate") {
+      const parsed = parseCouncilArgs(opts.subArgs.slice(1).join(" "));
+      if (parsed.help || !parsed.question) {
+        console.log(formatCouncilUsage());
+        if (!parsed.help) process.exit(1);
+        return;
+      }
+      const res = await runFleetCouncil({
+        question: parsed.question,
+        seats: parsed.seats.length > 0 ? parsed.seats : undefined,
+        skipSynthesis: parsed.skipSynthesis,
+        cwd: opts.cwd,
+      });
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
       return;
     }
 
