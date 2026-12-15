@@ -312,6 +312,67 @@ export function buildIdentitySystemPromptAppend(
     }
   }
 
+  // Optional compact active reminders cue so companions stay naturally attentive
+  const remindersPath = join(dir, "reminders.json");
+  if (existsSync(remindersPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(remindersPath, "utf8")) as {
+        reminders?: Array<{ id?: string; text?: string; dueAt?: string; status?: string; recurrence?: { label?: string } }>;
+      };
+      const active = (parsed.reminders ?? [])
+        .filter((r) => (r.status === "active" || r.status === "snoozed") && r.text && r.dueAt)
+        .sort((a, b) => Date.parse(a.dueAt!) - Date.parse(b.dueAt!))
+        .slice(0, 4);
+      if (active.length > 0) {
+        const lines = active.map((r) => {
+          const rec = r.recurrence?.label ? ` (${r.recurrence.label})` : "";
+          const cleanTxt = scanPromptSecurity(r.text!).cleanedText.trim().slice(0, 140);
+          return `- [${r.id ?? "rem"}] ${r.dueAt!.slice(0, 16).replace("T", " ")}Z${rec}: ${cleanTxt}`;
+        });
+        const remBlock = `<UPCOMING_REMINDERS>\n${lines.join("\n")}\n</UPCOMING_REMINDERS>`;
+        totalBytes += Buffer.byteLength(remBlock, "utf8");
+        sections.push(remBlock);
+      }
+    } catch {
+      // skip malformed reminders.json
+    }
+  }
+
+  // Optional compact active missions cue so the assistant stays aware of background autonomous work
+  const missionsPath = join(dir, "missions.json");
+  if (existsSync(missionsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(missionsPath, "utf8")) as {
+        missions?: Array<{
+          id?: string;
+          title?: string;
+          status?: string;
+          currentStep?: number;
+          maxSteps?: number;
+          blockerQuestion?: string;
+        }>;
+      };
+      const liveMissions = (parsed.missions ?? [])
+        .filter((m) => (m.status === "active" || m.status === "waiting_input") && m.id && m.title)
+        .slice(0, 3);
+      if (liveMissions.length > 0) {
+        const lines = liveMissions.map((m) => {
+          const cleanTitle = scanPromptSecurity(m.title!).cleanedText.trim().slice(0, 90);
+          const blocker =
+            m.status === "waiting_input" && m.blockerQuestion
+              ? ` | waiting for user: ${scanPromptSecurity(m.blockerQuestion).cleanedText.trim().slice(0, 90)}`
+              : "";
+          return `- [${m.id}] (${m.status} ${m.currentStep ?? 0}/${m.maxSteps ?? 8}): ${cleanTitle}${blocker}`;
+        });
+        const mBlock = `<ACTIVE_MISSIONS>\n${lines.join("\n")}\n</ACTIVE_MISSIONS>`;
+        totalBytes += Buffer.byteLength(mBlock, "utf8");
+        sections.push(mBlock);
+      }
+    } catch {
+      // skip malformed missions.json
+    }
+  }
+
   const channel = opts?.channel;
   const platformHintBlock = channel
     ? `<PLATFORM_HINT channel="${channel}">\n${PLATFORM_HINTS[channel]}\n</PLATFORM_HINT>`

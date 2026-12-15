@@ -132,6 +132,7 @@ export interface ParseCliArgsOptions {
 export interface ParsedCliArgs {
   command:
     | "run"
+    | "init"
     | "setup"
     | "onboard"
     | "presence"
@@ -144,6 +145,11 @@ export interface ParsedCliArgs {
     | "doctor"
     | "memory"
     | "briefing"
+    | "remind"
+    | "connect"
+    | "project"
+    | "recall"
+    | "mission"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -538,6 +544,7 @@ export function parseCliArgs(
       startIdx = 2;
     }
   } else if (
+    first === "init" ||
     first === "onboard" ||
     first === "presence" ||
     first === "spawn" ||
@@ -549,6 +556,11 @@ export function parseCliArgs(
     first === "doctor" ||
     first === "memory" ||
     first === "briefing" ||
+    first === "remind" ||
+    first === "connect" ||
+    first === "project" ||
+    first === "recall" ||
+    first === "mission" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -654,6 +666,7 @@ export function parseCliArgs(
     } else if (name === "--add-dir" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
       extraAcpArgs.push("--add-dir", resolve((inlineVal ?? effectiveArgv[++i])!));
     } else if (
+      command === "init" ||
       command === "onboard" ||
       command === "presence" ||
       command === "spawn" ||
@@ -665,6 +678,11 @@ export function parseCliArgs(
       command === "doctor" ||
       command === "memory" ||
       command === "briefing" ||
+      command === "remind" ||
+      command === "connect" ||
+      command === "project" ||
+      command === "recall" ||
+      command === "mission" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

@@ -295,6 +295,11 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="onboard">/onboard</button>
     <button class="chip" data-action="presence">/presence</button>
     <button class="chip" data-sheet="briefing">☀ briefing</button>
+    <button class="chip" data-sheet="reminders">⏰ remind</button>
+    <button class="chip" data-sheet="connect">🔌 apps</button>
+    <button class="chip" data-sheet="projects">📁 proj</button>
+    <button class="chip" data-sheet="recall">🧠 recall</button>
+    <button class="chip" data-sheet="missions">🚀 missions</button>
     <button class="chip" data-action="voice">/voice</button>
     <button class="chip" data-sheet="fleet">🛰 fleet</button>
     <button class="chip" data-sheet="packs">📦 packs</button>
@@ -1051,6 +1056,21 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "briefing") {
       sc.innerHTML = "<h3>☀ Daily Briefing</h3><p style='color:var(--muted);font-size:12px'>Building zero-token briefing…</p>";
       loadBriefingSheet(sc);
+    } else if (kind === "reminders") {
+      sc.innerHTML = "<h3>⏰ Reminders</h3><p style='color:var(--muted);font-size:12px'>Loading reminders…</p>";
+      loadRemindersSheet(sc);
+    } else if (kind === "connect") {
+      sc.innerHTML = "<h3>🔌 Connect Apps (Composio)</h3><p style='color:var(--muted);font-size:12px'>Loading connected OAuth apps…</p>";
+      loadConnectSheet(sc);
+    } else if (kind === "projects") {
+      sc.innerHTML = "<h3>📁 Project Workspaces</h3><p style='color:var(--muted);font-size:12px'>Loading bookmarked repos…</p>";
+      loadProjectsSheet(sc);
+    } else if (kind === "recall") {
+      sc.innerHTML = "<h3>🧠 Deep Recall Vault</h3><p style='color:var(--muted);font-size:12px'>Loading knowledge vault…</p>";
+      loadRecallSheet(sc);
+    } else if (kind === "missions") {
+      sc.innerHTML = "<h3>🚀 Autonomous Missions</h3><p style='color:var(--muted);font-size:12px'>Loading background missions…</p>";
+      loadMissionsSheet(sc);
     } else if (kind === "fleet") {
       sc.innerHTML = "<h3>🛰 Aeolus Fleet &amp; Relay</h3><p style='color:var(--muted);font-size:12px'>Loading fleet profiles…</p>";
       loadFleetSheet(sc);
@@ -1059,6 +1079,278 @@ export function buildMobileAppHtml(): string {
       loadPacksSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
+  }
+
+  async function loadMissionsSheet(sc) {
+    try {
+      const res = await fetch("/api/missions", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>🚀 Missions</h3><p style='color:var(--err)'>Failed to load missions.</p>"; return; }
+      const data = await res.json();
+      const items = data.missions || [];
+      sc.innerHTML = "<h3>🚀 Autonomous Missions (" + items.length + ")</h3>";
+      const startBtn = document.createElement("button");
+      startBtn.className = "btn";
+      startBtn.style.marginBottom = "10px";
+      startBtn.textContent = "+ Start Mission";
+      startBtn.onclick = async () => {
+        const goal = prompt("Autonomous mission goal (e.g. Audit tests and fix flakiness --steps 6):");
+        if (!goal || !goal.trim()) return;
+        await sendAction({ type: "mission_cmd", args: "start " + goal.trim() });
+        loadMissionsSheet(sc);
+      };
+      sc.appendChild(startBtn);
+      if (!items.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No missions yet. Start one above.</p>";
+        return;
+      }
+      for (const m of items) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.innerHTML = "<div><b>" + escHtml(m.title) + "</b> <span style='font-size:11px;color:var(--muted)'>" + escHtml(m.status) + " · " + m.currentStep + "/" + m.maxSteps + "</span><div style='font-size:11px;color:var(--muted)'>" + escHtml(m.blockerQuestion || (m.checkpoints && m.checkpoints.length ? m.checkpoints[m.checkpoints.length - 1].summary : m.goal)) + "</div></div>";
+        const controls = document.createElement("div");
+        controls.style.cssText = "display:flex;gap:4px";
+        if (m.status === "active") {
+          const p = document.createElement("button");
+          p.className = "btn";
+          p.textContent = "Pause";
+          p.onclick = async () => { await sendAction({ type: "mission_cmd", args: "pause " + m.id }); loadMissionsSheet(sc); };
+          controls.appendChild(p);
+        } else if (m.status === "paused" || m.status === "paused_estop") {
+          const r = document.createElement("button");
+          r.className = "btn";
+          r.textContent = "Resume";
+          r.onclick = async () => { await sendAction({ type: "mission_cmd", args: "resume " + m.id }); loadMissionsSheet(sc); };
+          controls.appendChild(r);
+        } else if (m.status === "waiting_input") {
+          const rep = document.createElement("button");
+          rep.className = "btn";
+          rep.textContent = "Reply";
+          rep.onclick = async () => {
+            const ans = prompt("Reply to mission blocker (" + (m.blockerQuestion || m.id) + "):");
+            if (!ans || !ans.trim()) return;
+            await sendAction({ type: "mission_cmd", args: "reply " + m.id + " " + ans.trim() });
+            loadMissionsSheet(sc);
+          };
+          controls.appendChild(rep);
+        }
+        if (m.status !== "completed" && m.status !== "cancelled") {
+          const c = document.createElement("button");
+          c.className = "btn";
+          c.textContent = "Cancel";
+          c.onclick = async () => { await sendAction({ type: "mission_cmd", args: "cancel " + m.id }); loadMissionsSheet(sc); };
+          controls.appendChild(c);
+        }
+        row.appendChild(controls);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>🚀 Missions</h3><p style='color:var(--err)'>Failed to load missions.</p>";
+    }
+  }
+
+  async function loadRecallSheet(sc, queryText = "") {
+    try {
+      const qs = queryText ? "?q=" + encodeURIComponent(queryText) : "";
+      const res = await fetch("/api/recall" + qs, { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>🧠 Deep Recall</h3><p style='color:var(--err)'>Failed to load vault.</p>"; return; }
+      const data = await res.json();
+      const st = data.stats || { totalItems: 0, totalChunks: 0, config: { autoInject: true } };
+      sc.innerHTML = "<h3>🧠 Deep Recall (" + st.totalItems + " items · " + st.totalChunks + " chunks)</h3>";
+      const bar = document.createElement("div");
+      bar.style.cssText = "display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap";
+      const searchBtn = document.createElement("button");
+      searchBtn.className = "btn";
+      searchBtn.textContent = "🔍 Search";
+      searchBtn.onclick = () => {
+        const q = prompt("Search Deep Recall vault:", queryText || "");
+        if (q === null) return;
+        loadRecallSheet(sc, q.trim());
+      };
+      const saveBtn = document.createElement("button");
+      saveBtn.className = "btn";
+      saveBtn.textContent = "+ Save Note";
+      saveBtn.onclick = async () => {
+        const txt = prompt("Note to save in Deep Recall (optional #tags):");
+        if (!txt || !txt.trim()) return;
+        await sendAction({ type: "recall_cmd", args: "save " + txt.trim() });
+        loadRecallSheet(sc, "");
+      };
+      const syncBtn = document.createElement("button");
+      syncBtn.className = "btn";
+      syncBtn.textContent = "↻ Sync";
+      syncBtn.onclick = async () => {
+        await sendAction({ type: "recall_cmd", args: "sync" });
+        loadRecallSheet(sc, "");
+      };
+      bar.appendChild(searchBtn);
+      bar.appendChild(saveBtn);
+      bar.appendChild(syncBtn);
+      sc.appendChild(bar);
+      if (queryText) {
+        const hits = data.hits || [];
+        if (!hits.length) {
+          sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No matches for \"" + escHtml(queryText) + "\".</p>";
+          return;
+        }
+        for (const h of hits) {
+          const row = document.createElement("div");
+          row.className = "sheet-row";
+          row.innerHTML = "<div><b>" + escHtml(h.title) + "</b> <span style='font-size:11px;color:var(--muted)'>" + escHtml(h.sourceType) + "</span><div style='font-size:12px;color:var(--muted)'>" + escHtml(h.snippet) + "</div></div>";
+          sc.appendChild(row);
+        }
+        return;
+      }
+      const items = data.items || [];
+      if (!items.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>Vault is empty — tap Sync or Save Note.</p>";
+        return;
+      }
+      for (const it of items) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.innerHTML = "<div><b>" + escHtml(it.title) + "</b> <span style='font-size:11px;color:var(--muted)'>" + escHtml(it.sourceType) + "</span><div style='font-size:11px;color:var(--muted)'>" + escHtml(it.preview || "") + "</div></div>";
+        const del = document.createElement("button");
+        del.className = "btn";
+        del.textContent = "Forget";
+        del.onclick = async () => {
+          await sendAction({ type: "recall_cmd", args: "forget " + it.id });
+          loadRecallSheet(sc, "");
+        };
+        row.appendChild(del);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>🧠 Deep Recall</h3><p style='color:var(--err)'>Failed to load vault.</p>";
+    }
+  }
+
+  async function loadProjectsSheet(sc) {
+    try {
+      const res = await fetch("/api/projects", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>📁 Projects</h3><p style='color:var(--err)'>Failed to load projects.</p>"; return; }
+      const data = await res.json();
+      const items = data.projects || [];
+      sc.innerHTML = "<h3>📁 Project Workspaces (" + items.length + ")</h3>";
+      const addBtn = document.createElement("button");
+      addBtn.className = "btn";
+      addBtn.style.marginBottom = "10px";
+      addBtn.textContent = "+ Bookmark Current Workspace";
+      addBtn.onclick = async () => {
+        const name = prompt("Short project name (e.g. aeolus or my-game):");
+        if (!name || !name.trim()) return;
+        await sendAction({ type: "project_cmd", args: "add " + name.trim() });
+        loadProjectsSheet(sc);
+      };
+      sc.appendChild(addBtn);
+      if (!items.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No projects bookmarked yet.</p>";
+        return;
+      }
+      for (const p of items) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        const info = p.inspection || {};
+        const meta = [(info.stack || []).join("/"), info.gitBranch || ""].filter(Boolean).join(" · ");
+        row.innerHTML = "<div><b>" + escHtml(p.name) + "</b>" + (meta ? " <span style='font-size:11px;color:var(--muted)'>" + escHtml(meta) + "</span>" : "") + "<div style='font-size:11px;color:var(--muted)'>" + escHtml(p.path) + "</div></div>";
+        const sw = document.createElement("button");
+        sw.className = "btn";
+        sw.textContent = data.activeCwd === p.path ? "Active" : "Switch";
+        sw.onclick = async () => {
+          await sendAction({ type: "project_cmd", args: "switch " + p.name });
+          closeSheet();
+        };
+        row.appendChild(sw);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>📁 Projects</h3><p style='color:var(--err)'>Failed to load projects.</p>";
+    }
+  }
+
+  async function loadConnectSheet(sc) {
+    try {
+      const res = await fetch("/api/connect", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>🔌 Apps</h3><p style='color:var(--err)'>Failed to load Composio status.</p>"; return; }
+      const data = await res.json();
+      sc.innerHTML = "<h3>🔌 Connect Apps (Composio)</h3>";
+      if (!data.configured) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;line-height:1.45'>Connect 250+ OAuth apps (Gmail, Calendar, Notion, Slack, Spotify…) with one key while keeping 100% of reasoning on first-party agy quota.<br><br>Run <code>/tools set composio &lt;KEY&gt;</code> first.</p>";
+        return;
+      }
+      const accounts = data.accounts || [];
+      if (accounts.length) {
+        for (const a of accounts) {
+          const row = document.createElement("div");
+          row.className = "sheet-row";
+          row.innerHTML = "<div><b>" + escHtml(a.toolkit) + "</b> <span style='font-size:11px;color:var(--muted)'>" + escHtml(a.status) + "</span></div>";
+          const dc = document.createElement("button");
+          dc.className = "btn";
+          dc.textContent = "Disconnect";
+          dc.onclick = async () => {
+            await sendAction({ type: "connect_cmd", args: "disconnect " + a.id });
+            loadConnectSheet(sc);
+          };
+          row.appendChild(dc);
+          sc.appendChild(row);
+        }
+      }
+      const quick = document.createElement("div");
+      quick.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;margin-top:10px";
+      for (const app of ["gmail", "googlecalendar", "notion", "slack", "github", "spotify"]) {
+        const b = document.createElement("button");
+        b.className = "btn";
+        b.textContent = "+ " + app;
+        b.onclick = async () => {
+          const out = await sendAction({ type: "connect_cmd", args: app });
+          if (out && out.connectUrl) window.open(out.connectUrl, "_blank", "noopener");
+        };
+        quick.appendChild(b);
+      }
+      sc.appendChild(quick);
+    } catch {
+      sc.innerHTML = "<h3>🔌 Apps</h3><p style='color:var(--err)'>Failed to load apps.</p>";
+    }
+  }
+
+  async function loadRemindersSheet(sc) {
+    try {
+      const res = await fetch("/api/reminders", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>⏰ Reminders</h3><p style='color:var(--err)'>Failed to load reminders.</p>"; return; }
+      const data = await res.json();
+      const items = data.reminders || [];
+      sc.innerHTML = "<h3>⏰ Reminders (" + items.length + ")</h3>";
+      const addBtn = document.createElement("button");
+      addBtn.className = "btn";
+      addBtn.style.marginBottom = "10px";
+      addBtn.textContent = "+ New Reminder";
+      addBtn.onclick = async () => {
+        const phrase = prompt("Natural reminder (e.g. 'in 30m check the build' or 'every weekday at 9am standup'):");
+        if (!phrase || !phrase.trim()) return;
+        await sendAction({ type: "remind_cmd", args: phrase.trim() });
+        loadRemindersSheet(sc);
+      };
+      sc.appendChild(addBtn);
+      if (!items.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No active reminders yet.</p>";
+        return;
+      }
+      for (const r of items) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.innerHTML = "<div><b>" + escHtml(r.text) + "</b><div style='font-size:11px;color:var(--muted)'>" + escHtml((r.dueAt || "").slice(0, 16).replace("T", " ")) + (r.recurrence ? " · 🔁 " + escHtml(r.recurrence.label) : "") + "</div></div>";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.className = "btn";
+        cancelBtn.textContent = "✕";
+        cancelBtn.onclick = async () => {
+          await sendAction({ type: "remind_cmd", args: "cancel " + r.id });
+          loadRemindersSheet(sc);
+        };
+        row.appendChild(cancelBtn);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>⏰ Reminders</h3><p style='color:var(--err)'>Failed to load reminders.</p>";
+    }
   }
 
   async function loadBriefingSheet(sc) {

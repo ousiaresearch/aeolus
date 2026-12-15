@@ -38,8 +38,12 @@ export type CallbackActionKind =
   | "hatch_tweak"
   | "hatch_skip"
   | "onboard_pick"
+  | "onboard_packs"
+  | "onboard_pack_pick"
   | "presence_action"
   | "voice_action"
+  | "reminder_action"
+  | "mission_action"
   | "menu_close";
 
 export interface CallbackRecord {

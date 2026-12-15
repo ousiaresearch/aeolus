@@ -24,6 +24,8 @@ import {
   buildWatchAlertPulsePrompt,
   evaluateDueWatchProbes,
 } from "../store/watchProbes.js";
+import { evaluateDueReminders } from "../store/reminders.js";
+import { formatMissionTelegramCard, tickDueMissions } from "../store/missions.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
   acquireDaemonPidLock,
@@ -563,6 +565,18 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     proactiveTicking = true;
     const dir = bridge.getOnboardingDir();
     void (async () => {
+      // 0. Zero-token natural-language reminders ticker
+      if (!isEstopActive()) {
+        const dueReminders = evaluateDueReminders({ dir });
+        for (const rem of dueReminders.fired) {
+          console.log(`[remind] delivered due reminder ${rem.id}: ${rem.text}`);
+          if (tgGateway) {
+            await tgGateway.notifyReminderDue(rem);
+          }
+          void relayProactiveNotification(`⏰ Reminder: ${rem.text}`);
+        }
+      }
+
       // 1. Zero-token watch probes (only wakes the LLM on confirmed failure/recovery/change)
       if (!isEstopActive()) {
         const watchReport = await evaluateDueWatchProbes({ dir });
@@ -601,6 +615,32 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             }
           }
         }
+      }
+
+      // 1.5 Autonomous Missions multi-step background runner (respects ESTOP & yields to live user chat)
+      const missionTick = await tickDueMissions({
+        dir,
+        estopActive: isEstopActive(),
+        bridgeBusy: bridge.isBusy(),
+        invokeStep: async (prompt) => {
+          const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
+          return { ok: r.ok, text: r.text, error: r.error };
+        },
+      });
+      if (missionTick.estopPaused.length > 0) {
+        const notice = `🛑 ESTOP paused ${missionTick.estopPaused.length} active autonomous mission(s): ${missionTick.estopPaused.map((m) => m.id).join(", ")}.`;
+        console.log(`[mission] ${notice}`);
+        if (tgGateway) await tgGateway.notifyOwners(notice);
+        void relayProactiveNotification(notice);
+      } else if (missionTick.ran) {
+        const { mission, checkpoint } = missionTick.ran;
+        console.log(
+          `[mission] stepped ${mission.id} (${checkpoint.step}/${mission.maxSteps} -> ${mission.status})`,
+        );
+        if (tgGateway) {
+          await tgGateway.notifyMissionUpdate(mission, checkpoint);
+        }
+        void relayProactiveNotification(formatMissionTelegramCard(mission, checkpoint));
       }
 
       // 2. Scheduled cadence proactive presence check-in

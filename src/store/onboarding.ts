@@ -746,10 +746,12 @@ export function commitPendingHatch(
     proactiveSeed.seeded && proactiveSeed.file
       ? `\n✨ Proactive presence armed: \`${formatProactiveOneLiner(proactiveSeed.file.config)}\` (\`/presence\` to tune or pause).`
       : "";
+  const quickWinsNote =
+    "\n\n**Next 60s:** `/briefing` (daily brief) · `/remind in 30m ...` · `/project add` · `/connect gmail` (250+ apps) · `/fleet council <question>`";
 
   return {
     ok: true,
-    message: `✦ **${label} is awake.** Activated ${writtenFiles.map((f) => `\`${f}\``).join(", ")}, archived \`BOOTSTRAP.md\`, and refreshed your session.${presenceNote}`,
+    message: `✦ **${label} is awake.** Activated ${writtenFiles.map((f) => `\`${f}\``).join(", ")}, archived \`BOOTSTRAP.md\`, and refreshed your session.${presenceNote}${quickWinsNote}`,
     writtenFiles,
     backupPaths,
     bootstrapArchivedPath,

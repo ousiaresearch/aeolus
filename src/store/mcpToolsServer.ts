@@ -1,11 +1,36 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { AEOLUS_DIR } from "./discovery.js";
 import { formatFleetSummary, listFleetProfiles } from "./fleet.js";
 import { buildDailyBriefing, formatDailyBriefing } from "./briefing.js";
 import { runFleetCouncil } from "./fleetCouncil.js";
 import { runFleetRelay, type FleetRelayExecutor } from "./fleetRelay.js";
+import { scanPromptSecurity } from "./memory.js";
 import { BASE_AEOLUS_DIR, getActiveProfile } from "./profile.js";
 import { redactSecrets } from "./redact.js";
+import {
+  addNaturalReminder,
+  cancelReminder,
+  formatReminderList,
+  snoozeReminder,
+} from "./reminders.js";
+import {
+  createComposioConnectLink,
+  executeComposioTool,
+  listComposioConnectedAccounts,
+  searchComposioTools,
+} from "./composio.js";
+import { formatProjectList } from "./projects.js";
+import {
+  applyRecallCommand,
+  ingestRecallFile,
+  ingestRecallText,
+  ingestRecallUrl,
+  searchRecallVault,
+  syncRecallSources,
+} from "./deepRecall.js";
+import { applyMissionCommand } from "./missions.js";
 import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
 
 /**
@@ -231,6 +256,323 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         period: {
           type: "string",
           description: "Optional period override: 'morning', 'afternoon', or 'evening'.",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_generate_image",
+    description:
+      "Generate an image (game sprite, concept art, diagram, or illustration) using OpenAI (OPENAI_API_KEY) or Fal.ai Flux (FAL_KEY) from the Tool Vault, save it locally as PNG, and return its path for sharing.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        prompt: {
+          type: "string",
+          description: "Detailed visual description of the image to generate.",
+        },
+        provider: {
+          type: "string",
+          description: "Optional provider override: 'auto' (default), 'openai', or 'fal'.",
+        },
+        size: {
+          type: "string",
+          description: "Optional image size: '1024x1024' (default), '1536x1024', or '1024x1536'.",
+        },
+        filename: {
+          type: "string",
+          description: "Optional short basename without directories (e.g. 'boss-sprite').",
+        },
+      },
+      required: ["prompt"],
+    },
+  },
+  {
+    name: "aeolus_github",
+    description:
+      "Inspect or create GitHub issues, pull requests, and workflow runs for a repository using GITHUB_TOKEN from the Tool Vault (or local `gh` CLI auth).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "'issues_list' | 'issue_create' | 'prs_list' | 'runs_list' (default: 'issues_list').",
+        },
+        repo: {
+          type: "string",
+          description: "Repository in 'owner/name' format (optional if GITHUB_REPO env/vault or local git remote is set).",
+        },
+        title: { type: "string", description: "Issue title (for issue_create)." },
+        body: { type: "string", description: "Optional issue body (for issue_create)." },
+        state: { type: "string", description: "'open' | 'closed' | 'all' (default: 'open')." },
+        limit: { type: "number", description: "Max items to return (1-20, default: 10)." },
+      },
+    },
+  },
+  {
+    name: "aeolus_notes",
+    description:
+      "Zero-key local Obsidian / Markdown notes vault tool: list, search, read, write, or append notes safely inside NOTES_DIR (or this profile's notes/ folder).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "'list' | 'search' | 'read' | 'write' | 'append' (default: 'list').",
+        },
+        path: {
+          type: "string",
+          description: "Relative note path inside the vault (e.g. 'ideas/boss-fight.md').",
+        },
+        query: {
+          type: "string",
+          description: "Search term (for action='search').",
+        },
+        content: {
+          type: "string",
+          description: "Markdown content to write or append.",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_notify_channel",
+    description:
+      "Post a message or update to Discord or Slack using DISCORD_WEBHOOK_URL or SLACK_WEBHOOK_URL from the 0o600 Tool Vault.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        channel: {
+          type: "string",
+          description: "'discord' | 'slack' | 'auto' (default: 'auto').",
+        },
+        message: {
+          type: "string",
+          description: "Message text to post (secret-scrubbed automatically).",
+        },
+        title: {
+          type: "string",
+          description: "Optional bold heading prefixed to the post.",
+        },
+      },
+      required: ["message"],
+    },
+  },
+  {
+    name: "aeolus_remind",
+    description:
+      "Set, list, snooze, or cancel natural-language reminders (e.g. 'in 30m check the build', 'tomorrow at 9am', 'every friday at 4pm wrap-up'). Delivered automatically by the 24/7 daemon with optional voice notes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "'add' | 'list' | 'snooze' | 'cancel' (default: 'add' if input is provided, else 'list').",
+        },
+        input: {
+          type: "string",
+          description: "Natural-language reminder phrase (for action='add') or ID/text to cancel.",
+        },
+        id: {
+          type: "string",
+          description: "Reminder ID prefix (for snooze/cancel).",
+        },
+        minutes: {
+          type: "number",
+          description: "Snooze duration in minutes (default: 15).",
+        },
+        voice: {
+          type: "boolean",
+          description: "If true, deliver this reminder with a spoken voice note when due.",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_composio_apps",
+    description:
+      "List connected Composio OAuth apps (Gmail, Calendar, Notion, Slack, Drive, Spotify & 250+ apps) or generate a 1-click OAuth connect link for a new app.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          description: "'list' (default) or 'connect'.",
+        },
+        app: {
+          type: "string",
+          description: "App slug to connect or filter by (e.g. 'gmail', 'googlecalendar', 'notion', 'slack', 'spotify').",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_composio_search",
+    description:
+      "Search available Composio tool slugs for a connected app or fetch the exact parameter schema of a specific tool slug (loads schemas on demand to save context).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        toolkit: {
+          type: "string",
+          description: "App toolkit slug (e.g. 'gmail', 'notion', 'googlecalendar', 'slack').",
+        },
+        search: {
+          type: "string",
+          description: "Optional keyword search (e.g. 'send email', 'create page', 'events').",
+        },
+        slug: {
+          type: "string",
+          description: "Optional exact Composio tool slug (e.g. 'GMAIL_FETCH_EMAILS') to inspect its input schema.",
+        },
+        limit: { type: "number", description: "Max tools to return (1-25, default: 10)." },
+      },
+    },
+  },
+  {
+    name: "aeolus_composio_exec",
+    description:
+      "Execute any Composio OAuth tool slug (e.g. GMAIL_FETCH_EMAILS, NOTION_SEARCH_NOTION_PAGE, GOOGLECALENDAR_EVENTS_LIST) using this profile's connected Composio account.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        toolSlug: {
+          type: "string",
+          description: "Exact Composio tool slug (discover with aeolus_composio_search first).",
+        },
+        arguments: {
+          type: "object",
+          description: "JSON arguments object matching the tool's input schema.",
+        },
+        connectedAccountId: {
+          type: "string",
+          description: "Optional explicit connected account ID (ca_...).",
+        },
+      },
+      required: ["toolSlug"],
+    },
+  },
+  {
+    name: "aeolus_weather",
+    description:
+      "Zero-key live weather & 3-day forecast for any city or location (powered by Open-Meteo; no API key required).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        location: {
+          type: "string",
+          description: "City or place name (e.g. 'Wilmington, Delaware', 'Tokyo', 'London').",
+        },
+        units: {
+          type: "string",
+          description: "'fahrenheit' (default) or 'celsius'.",
+        },
+      },
+      required: ["location"],
+    },
+  },
+  {
+    name: "aeolus_rss",
+    description:
+      "Zero-key SSRF-guarded RSS/Atom feed reader for Hacker News, Reddit feeds, dev blogs, Steam/game patch notes, or GitHub release feeds.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description: "Public HTTP/HTTPS RSS or Atom feed URL.",
+        },
+        limit: {
+          type: "number",
+          description: "Max entries to return (1-20, default: 8).",
+        },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "aeolus_projects",
+    description:
+      "List bookmarked project workspaces (repos/games) with detected stack, git branch, dirty count, and project memory indicators.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+    },
+  },
+  {
+    name: "aeolus_recall",
+    description:
+      "Zero-key local FTS5 Deep Recall knowledge vault. Search past chats/notes/docs, save durable notes, ingest local files or public URLs, sync profile memory/handoffs, or inspect vault stats.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["search", "save", "ingest_file", "ingest_url", "sync", "list", "stats", "forget"],
+          description: "Vault operation to perform (default: search).",
+        },
+        query: {
+          type: "string",
+          description: "Search query (for action='search').",
+        },
+        text: {
+          type: "string",
+          description: "Note content to save (for action='save').",
+        },
+        title: {
+          type: "string",
+          description: "Optional title for saved note or ingested file.",
+        },
+        path: {
+          type: "string",
+          description: "Local file path to ingest (for action='ingest_file').",
+        },
+        url: {
+          type: "string",
+          description: "Public HTTP/HTTPS URL to ingest (for action='ingest_url').",
+        },
+        id: {
+          type: "string",
+          description: "Recall item ID (for action='forget').",
+        },
+        limit: {
+          type: "number",
+          description: "Max hits to return (1-20, default: 6).",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_mission",
+    description:
+      "Manage disk-checkpointed Autonomous Missions running on first-party agy quota (start, list, status, pause, resume, reply to blocker, cancel).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "start", "status", "pause", "resume", "reply", "cancel"],
+          description: "Mission action (default: list).",
+        },
+        goal: {
+          type: "string",
+          description: "Mission objective (for action='start').",
+        },
+        id: {
+          type: "string",
+          description: "Mission ID (for status/pause/resume/reply/cancel).",
+        },
+        reply: {
+          type: "string",
+          description: "Operator reply text to unblock a waiting mission (for action='reply').",
+        },
+        maxSteps: {
+          type: "number",
+          description: "Step budget cap 1-25 (for action='start', default: 8).",
+        },
+        intervalMinutes: {
+          type: "number",
+          description: "Minutes between autonomous ticks (for action='start', default: 5).",
         },
       },
     },
@@ -864,6 +1206,579 @@ async function runLinearIssuesTool(
   }
 }
 
+async function runGenerateImageTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+  if (!prompt) return makeTextResult("Error: `prompt` is required for aeolus_generate_image.", true);
+  const sec = scanPromptSecurity(prompt);
+  if (!sec.safe) {
+    return makeTextResult(`Image prompt blocked by security scan (${sec.findings.join(", ")}).`, true);
+  }
+
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const openaiKey = getToolSecret("OPENAI_API_KEY", vaultOpts)?.value;
+  const falKey = getToolSecret("FAL_KEY", vaultOpts)?.value;
+  const pref = typeof args.provider === "string" ? args.provider.toLowerCase() : "auto";
+  const provider =
+    pref === "openai"
+      ? openaiKey
+        ? "openai"
+        : null
+      : pref === "fal"
+        ? falKey
+          ? "fal"
+          : null
+        : openaiKey
+          ? "openai"
+          : falKey
+            ? "fal"
+            : null;
+
+  if (!provider) {
+    return makeTextResult(
+      "No image generation provider configured. Store an optional key via `/tools set openai <KEY>` or `/tools set fal <FAL_KEY>`.",
+      true,
+    );
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const rawName = typeof args.filename === "string" ? args.filename.trim() : "";
+  const safeBase =
+    rawName
+      .replace(/\.png$/i, "")
+      .replace(/[^a-zA-Z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || `aeolus-img-${Date.now()}`;
+  const outDir = opts.cwd ? join(opts.cwd, ".aeolus", "generated") : join(opts.dir ?? AEOLUS_DIR, "generated");
+  mkdirSync(outDir, { recursive: true });
+  const outPath = join(outDir, `${safeBase}.png`);
+
+  try {
+    let bytes: Uint8Array;
+    if (provider === "openai") {
+      const sizeRaw = typeof args.size === "string" ? args.size.trim() : "1024x1024";
+      const size = ["1024x1024", "1536x1024", "1024x1536"].includes(sizeRaw)
+        ? sizeRaw
+        : "1024x1024";
+      const res = await fetchWithTimeout(fetchFn, "https://api.openai.com/v1/images/generations", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ model: "gpt-image-1", prompt, size, n: 1 }),
+      }, 60_000);
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        return makeTextResult(`OpenAI image error (HTTP ${res.status}): ${txt.slice(0, 220)}`, true);
+      }
+      const data = (await res.json()) as { data?: Array<{ b64_json?: string; url?: string }> };
+      const first = data.data?.[0];
+      if (first?.b64_json) {
+        bytes = new Uint8Array(Buffer.from(first.b64_json, "base64"));
+      } else if (first?.url) {
+        const chk = isPublicHttpUrl(first.url);
+        if (!chk.ok) return makeTextResult(`Blocked unsafe image URL: ${chk.reason}`, true);
+        const dl = await fetchWithTimeout(fetchFn, chk.url.toString(), { method: "GET" }, 30_000);
+        if (!dl.ok) return makeTextResult(`Image download failed (HTTP ${dl.status}).`, true);
+        bytes = new Uint8Array(await dl.arrayBuffer());
+      } else {
+        return makeTextResult("OpenAI returned no image payload.", true);
+      }
+    } else {
+      const res = await fetchWithTimeout(fetchFn, "https://fal.run/fal-ai/flux/schnell", {
+        method: "POST",
+        headers: {
+          Authorization: `Key ${falKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ prompt, num_images: 1 }),
+      }, 60_000);
+      if (!res.ok) {
+        const txt = await res.text().catch(() => "");
+        return makeTextResult(`Fal.ai image error (HTTP ${res.status}): ${txt.slice(0, 220)}`, true);
+      }
+      const data = (await res.json()) as { images?: Array<{ url?: string }> };
+      const imgUrl = data.images?.[0]?.url;
+      if (!imgUrl) return makeTextResult("Fal.ai returned no image URL.", true);
+      const chk = isPublicHttpUrl(imgUrl);
+      if (!chk.ok) return makeTextResult(`Blocked unsafe image URL: ${chk.reason}`, true);
+      const dl = await fetchWithTimeout(fetchFn, chk.url.toString(), { method: "GET" }, 30_000);
+      if (!dl.ok) return makeTextResult(`Image download failed (HTTP ${dl.status}).`, true);
+      bytes = new Uint8Array(await dl.arrayBuffer());
+    }
+
+    writeFileSync(outPath, bytes);
+    return makeTextResult(
+      [
+        `🎨 Generated image via **${provider}** (${bytes.byteLength} bytes)`,
+        `- Saved to: \`${outPath}\``,
+        `- To send directly to the user on Telegram/PWA, emit: \`<aeolus-send-file path="${outPath}" />\``,
+      ].join("\n"),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `Image generation error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+async function runGithubTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const ghToken = getToolSecret("GITHUB_TOKEN", vaultOpts)?.value;
+  const repo = typeof args.repo === "string" ? args.repo.trim() : "";
+  if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return makeTextResult(
+      "Error: `repo` in 'owner/name' format is required for aeolus_github (e.g. 'ousiaresearch/aeolus').",
+      true,
+    );
+  }
+  if (!ghToken) {
+    return makeTextResult(
+      "GITHUB_TOKEN is not configured in the Tool Vault. Store it via `/tools set github <GITHUB_TOKEN>`.",
+      true,
+    );
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const action = typeof args.action === "string" ? args.action.toLowerCase() : "issues_list";
+  const state = typeof args.state === "string" ? args.state.toLowerCase() : "open";
+  const limit = Math.min(20, Math.max(1, typeof args.limit === "number" ? Math.round(args.limit) : 10));
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${ghToken}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "aeolus-mcp-tools",
+    "Content-Type": "application/json",
+  };
+
+  try {
+    if (action === "issue_create") {
+      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const body = typeof args.body === "string" ? args.body.trim() : "";
+      if (!title) return makeTextResult("Error: `title` is required for issue_create.", true);
+      const res = await fetchWithTimeout(fetchFn, `https://api.github.com/repos/${repo}/issues`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ title, ...(body ? { body } : {}) }),
+      });
+      if (!res.ok) return makeTextResult(`GitHub HTTP ${res.status}`, true);
+      const created = (await res.json()) as { number?: number; title?: string; html_url?: string };
+      return makeTextResult(
+        `✓ Created GitHub issue #${created.number ?? "?"}: **${created.title ?? title}**\n${created.html_url ?? ""}`,
+      );
+    }
+
+    if (action === "prs_list") {
+      const res = await fetchWithTimeout(
+        fetchFn,
+        `https://api.github.com/repos/${repo}/pulls?state=${encodeURIComponent(state)}&per_page=${limit}`,
+        { method: "GET", headers },
+      );
+      if (!res.ok) return makeTextResult(`GitHub HTTP ${res.status}`, true);
+      const prs = (await res.json()) as Array<{ number: number; title: string; state: string; html_url: string; user?: { login?: string } }>;
+      if (!prs.length) return makeTextResult(`No ${state} PRs in \`${repo}\`.`);
+      return makeTextResult(
+        [
+          `🔀 **GitHub PRs (${repo}, ${state})**`,
+          ...prs.map((p) => `- #${p.number} **${p.title}** (@${p.user?.login ?? "?"}) — ${p.html_url}`),
+        ].join("\n"),
+      );
+    }
+
+    if (action === "runs_list") {
+      const res = await fetchWithTimeout(
+        fetchFn,
+        `https://api.github.com/repos/${repo}/actions/runs?per_page=${limit}`,
+        { method: "GET", headers },
+      );
+      if (!res.ok) return makeTextResult(`GitHub HTTP ${res.status}`, true);
+      const body = (await res.json()) as {
+        workflow_runs?: Array<{ name?: string; status?: string; conclusion?: string; head_branch?: string; html_url?: string }>;
+      };
+      const runs = body.workflow_runs ?? [];
+      if (!runs.length) return makeTextResult(`No recent GitHub Actions runs in \`${repo}\`.`);
+      return makeTextResult(
+        [
+          `⚙ **GitHub Actions Runs (${repo})**`,
+          ...runs.map(
+            (r) =>
+              `- **${r.name ?? "workflow"}** [${r.head_branch ?? "?"}]: \`${r.conclusion ?? r.status ?? "?"}\` — ${r.html_url ?? ""}`,
+          ),
+        ].join("\n"),
+      );
+    }
+
+    const res = await fetchWithTimeout(
+      fetchFn,
+      `https://api.github.com/repos/${repo}/issues?state=${encodeURIComponent(state)}&per_page=${limit}`,
+      { method: "GET", headers },
+    );
+    if (!res.ok) return makeTextResult(`GitHub HTTP ${res.status}`, true);
+    const issues = (await res.json()) as Array<{ number: number; title: string; pull_request?: unknown; html_url: string }>;
+    const pureIssues = issues.filter((i) => !i.pull_request);
+    if (!pureIssues.length) return makeTextResult(`No ${state} issues in \`${repo}\`.`);
+    return makeTextResult(
+      [
+        `📋 **GitHub Issues (${repo}, ${state})**`,
+        ...pureIssues.map((i) => `- #${i.number} **${i.title}** — ${i.html_url}`),
+      ].join("\n"),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `GitHub tool error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+function resolveSafeNotePath(vaultRoot: string, relPath: string): string | null {
+  const cleaned = relPath.trim().replace(/^\/+/, "");
+  if (!cleaned || cleaned.includes("\0") || cleaned.includes("..")) return null;
+  const normalized = cleaned.endsWith(".md") || cleaned.endsWith(".txt") ? cleaned : `${cleaned}.md`;
+  const target = resolve(vaultRoot, normalized);
+  const rootReal = existsSync(vaultRoot) ? realpathSync(vaultRoot) : resolve(vaultRoot);
+  const rel = relative(rootReal, target);
+  if (!rel || rel.startsWith("..") || rel.startsWith("/")) return null;
+  return target;
+}
+
+function walkNoteFiles(rootDir: string, maxFiles = 120): string[] {
+  const out: string[] = [];
+  const visit = (dir: string) => {
+    if (out.length >= maxFiles || !existsSync(dir)) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (out.length >= maxFiles) return;
+      if (entry.name.startsWith(".")) continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(full);
+      } else if (entry.isFile() && /\.(md|txt)$/i.test(entry.name)) {
+        out.push(full);
+      }
+    }
+  };
+  visit(rootDir);
+  return out.sort();
+}
+
+function runNotesTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): McpToolCallResult {
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const customRoot =
+    getToolSecret("NOTES_DIR", vaultOpts)?.value ??
+    getToolSecret("OBSIDIAN_VAULT", vaultOpts)?.value;
+  const vaultRoot = resolve(customRoot?.trim() || join(opts.dir ?? AEOLUS_DIR, "notes"));
+  mkdirSync(vaultRoot, { recursive: true });
+
+  const action = typeof args.action === "string" ? args.action.toLowerCase() : "list";
+  const relPath = typeof args.path === "string" ? args.path : "";
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const content = typeof args.content === "string" ? args.content : "";
+
+  if (action === "list") {
+    const files = walkNoteFiles(vaultRoot, 60).map((f) => relative(vaultRoot, f));
+    if (files.length === 0) {
+      return makeTextResult(`📓 Notes vault (\`${vaultRoot}\`) is empty. Write your first note with action="write".`);
+    }
+    return makeTextResult(
+      [`📓 **Notes Vault** (${files.length} file(s))`, ...files.map((f) => `- \`${f}\``)].join("\n"),
+    );
+  }
+
+  if (action === "search") {
+    if (!query) return makeTextResult("Error: `query` is required for notes search.", true);
+    const qLower = query.toLowerCase();
+    const hits: string[] = [];
+    for (const file of walkNoteFiles(vaultRoot, 120)) {
+      if (hits.length >= 12) break;
+      try {
+        if (statSync(file).size > 256_000) continue;
+        const body = readFileSync(file, "utf8");
+        const rel = relative(vaultRoot, file);
+        const idx = body.toLowerCase().indexOf(qLower);
+        if (idx >= 0 || rel.toLowerCase().includes(qLower)) {
+          const snippet =
+            idx >= 0
+              ? body
+                  .slice(Math.max(0, idx - 40), Math.min(body.length, idx + 100))
+                  .replace(/\s+/g, " ")
+                  .trim()
+              : "(filename match)";
+          hits.push(`- \`${rel}\`: ${snippet}`);
+        }
+      } catch {
+        // skip unreadable file
+      }
+    }
+    if (hits.length === 0) return makeTextResult(`No notes matching "${query}".`);
+    return makeTextResult([`🔍 **Notes matching "${query}"**`, ...hits].join("\n"));
+  }
+
+  const target = resolveSafeNotePath(vaultRoot, relPath);
+  if (!target) {
+    return makeTextResult("Error: invalid or unsafe note `path` (must be relative inside the notes vault).", true);
+  }
+
+  if (action === "read") {
+    if (!existsSync(target)) return makeTextResult(`Note \`${relative(vaultRoot, target)}\` not found.`, true);
+    const body = readFileSync(target, "utf8").slice(0, 12_000);
+    return makeTextResult(`📓 **${relative(vaultRoot, target)}**\n\n${body}`);
+  }
+
+  if (action === "write" || action === "append") {
+    if (!content.trim()) return makeTextResult("Error: `content` is required for write/append.", true);
+    const sec = scanPromptSecurity(content);
+    if (!sec.safe) {
+      return makeTextResult(`Note write blocked by security scan (${sec.findings.join(", ")}).`, true);
+    }
+    mkdirSync(dirname(target), { recursive: true });
+    const safeBody = redactSecrets(content);
+    if (action === "append" && existsSync(target)) {
+      const prev = readFileSync(target, "utf8");
+      const sep = prev.endsWith("\n") || !prev ? "" : "\n";
+      writeFileSync(target, `${prev}${sep}${safeBody}\n`, "utf8");
+    } else {
+      writeFileSync(target, `${safeBody}\n`, "utf8");
+    }
+    return makeTextResult(
+      `✓ ${action === "append" ? "Appended to" : "Saved"} note \`${relative(vaultRoot, target)}\`.`,
+    );
+  }
+
+  return makeTextResult(`Unknown notes action "${action}". Use list, search, read, write, or append.`, true);
+}
+
+async function runNotifyChannelTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const message = typeof args.message === "string" ? args.message.trim() : "";
+  if (!message) return makeTextResult("Error: `message` is required for aeolus_notify_channel.", true);
+  const title = typeof args.title === "string" ? args.title.trim() : "";
+  const channelPref = typeof args.channel === "string" ? args.channel.toLowerCase() : "auto";
+
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const discordUrl = getToolSecret("DISCORD_WEBHOOK_URL", vaultOpts)?.value;
+  const slackUrl = getToolSecret("SLACK_WEBHOOK_URL", vaultOpts)?.value;
+
+  const targetChannel =
+    channelPref === "discord"
+      ? discordUrl
+        ? "discord"
+        : null
+      : channelPref === "slack"
+        ? slackUrl
+          ? "slack"
+          : null
+        : discordUrl
+          ? "discord"
+          : slackUrl
+            ? "slack"
+            : null;
+
+  if (!targetChannel) {
+    return makeTextResult(
+      "No Discord or Slack webhook configured. Store one via `/tools set discord <URL>` or `/tools set slack <URL>`.",
+      true,
+    );
+  }
+
+  const rawUrl = targetChannel === "discord" ? discordUrl! : slackUrl!;
+  const urlCheck = isPublicHttpUrl(rawUrl);
+  if (!urlCheck.ok || urlCheck.url.protocol !== "https:") {
+    return makeTextResult("Blocked invalid webhook URL (must be a public HTTPS URL).", true);
+  }
+  const host = urlCheck.url.hostname.toLowerCase();
+  if (
+    targetChannel === "discord" &&
+    !(host === "discord.com" || host === "discordapp.com" || host.endsWith(".discord.com"))
+  ) {
+    return makeTextResult("Discord webhook URL must point to discord.com.", true);
+  }
+  if (targetChannel === "slack" && host !== "hooks.slack.com") {
+    return makeTextResult("Slack webhook URL must point to hooks.slack.com.", true);
+  }
+
+  const scrubbed = redactSecrets(title ? `**${title}**\n${message}` : message).slice(0, 1900);
+  const payload = targetChannel === "discord" ? { content: scrubbed } : { text: scrubbed };
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  try {
+    const res = await fetchWithTimeout(fetchFn, urlCheck.url.toString(), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) return makeTextResult(`${targetChannel} webhook HTTP ${res.status}`, true);
+    return makeTextResult(`✓ Posted update to **${targetChannel}**.`);
+  } catch (err) {
+    return makeTextResult(
+      `Webhook delivery error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+async function runWeatherTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const location = typeof args.location === "string" ? args.location.trim() : "";
+  if (!location) return makeTextResult("Error: `location` is required for aeolus_weather.", true);
+  const units = typeof args.units === "string" && args.units.toLowerCase().startsWith("c")
+    ? "celsius"
+    : "fahrenheit";
+  const unitSym = units === "celsius" ? "°C" : "°F";
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  try {
+    const geoRes = await fetchWithTimeout(
+      fetchFn,
+      `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(location)}&count=1&language=en&format=json`,
+      { method: "GET" },
+    );
+    if (!geoRes.ok) return makeTextResult(`Weather geocoding failed (HTTP ${geoRes.status}).`, true);
+    const geo = (await geoRes.json()) as {
+      results?: Array<{ name: string; admin1?: string; country?: string; latitude: number; longitude: number }>;
+    };
+    const place = geo.results?.[0];
+    if (!place) return makeTextResult(`Could not locate "${location}" for weather.`, true);
+
+    const wxUrl = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=${units}&forecast_days=3&timezone=auto`;
+    const wxRes = await fetchWithTimeout(fetchFn, wxUrl, { method: "GET" });
+    if (!wxRes.ok) return makeTextResult(`Weather forecast failed (HTTP ${wxRes.status}).`, true);
+    const wx = (await wxRes.json()) as {
+      current?: { temperature_2m?: number; apparent_temperature?: number; wind_speed_10m?: number; weather_code?: number };
+      daily?: { time?: string[]; temperature_2m_max?: number[]; temperature_2m_min?: number[]; precipitation_probability_max?: number[] };
+    };
+    const label = [place.name, place.admin1, place.country].filter(Boolean).join(", ");
+    const cur = wx.current;
+    const lines = [
+      `🌤 **Weather — ${label}**`,
+      `- Now: **${cur?.temperature_2m ?? "?"}${unitSym}** (feels like ${cur?.apparent_temperature ?? "?"}${unitSym}, wind ${cur?.wind_speed_10m ?? "?"} km/h)`,
+    ];
+    const days = wx.daily?.time ?? [];
+    for (let i = 0; i < Math.min(3, days.length); i++) {
+      lines.push(
+        `- ${days[i]}: ${wx.daily?.temperature_2m_min?.[i] ?? "?"}–${wx.daily?.temperature_2m_max?.[i] ?? "?"}${unitSym} (precip ${wx.daily?.precipitation_probability_max?.[i] ?? 0}%)`,
+      );
+    }
+    return makeTextResult(lines.join("\n"));
+  } catch (err) {
+    return makeTextResult(
+      `Weather error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+function decodeXmlEntities(raw: string): string {
+  return raw
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function runRssTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+  if (!rawUrl) return makeTextResult("Error: `url` is required for aeolus_rss.", true);
+  const check = isPublicHttpUrl(rawUrl);
+  if (!check.ok) return makeTextResult(`Blocked RSS URL: ${check.reason}`, true);
+  const limit = Math.min(20, Math.max(1, typeof args.limit === "number" ? Math.round(args.limit) : 8));
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  try {
+    const res = await fetchWithTimeout(fetchFn, check.url.toString(), {
+      method: "GET",
+      headers: { "User-Agent": "aeolus-mcp-tools/1.0" },
+    });
+    if (!res.ok) return makeTextResult(`RSS fetch failed (HTTP ${res.status}).`, true);
+    const xml = (await res.text()).slice(0, 512_000);
+    const items: Array<{ title: string; link: string; date?: string }> = [];
+
+    const rssBlocks = [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)];
+    if (rssBlocks.length > 0) {
+      for (const m of rssBlocks.slice(0, limit)) {
+        const block = m[1] ?? "";
+        const title = decodeXmlEntities(block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "(untitled)");
+        const link = decodeXmlEntities(block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] ?? "");
+        const date = decodeXmlEntities(block.match(/<pubDate[^>]*>([\s\S]*?)<\/pubDate>/i)?.[1] ?? "");
+        items.push({ title, link, date });
+      }
+    } else {
+      const atomBlocks = [...xml.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)];
+      for (const m of atomBlocks.slice(0, limit)) {
+        const block = m[1] ?? "";
+        const title = decodeXmlEntities(block.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ?? "(untitled)");
+        const link =
+          block.match(/<link[^>]*href=["']([^"']+)["'][^>]*\/?>/i)?.[1] ??
+          decodeXmlEntities(block.match(/<link[^>]*>([\s\S]*?)<\/link>/i)?.[1] ?? "");
+        const date = decodeXmlEntities(
+          block.match(/<(?:updated|published)[^>]*>([\s\S]*?)<\/(?:updated|published)>/i)?.[1] ?? "",
+        );
+        items.push({ title, link, date });
+      }
+    }
+
+    if (items.length === 0) return makeTextResult(`No RSS/Atom entries found at \`${check.url.toString()}\`.`);
+    return makeTextResult(
+      [
+        `📰 **Feed (${items.length} entries)** — \`${check.url.hostname}\``,
+        ...items.map(
+          (it, idx) =>
+            `${idx + 1}. **${it.title.slice(0, 120)}**${it.date ? ` (${it.date.slice(0, 16)})` : ""}${it.link ? `\n   ${it.link}` : ""}`,
+        ),
+      ].join("\n"),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `RSS error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
 export async function callAeolusMcpTool(
   name: string,
   rawArgs: Record<string, unknown> = {},
@@ -942,6 +1857,220 @@ export async function callAeolusMcpTool(
         includeQuota: false,
       });
       return makeTextResult(formatDailyBriefing(briefing));
+    }
+    case "aeolus_generate_image":
+      return runGenerateImageTool(rawArgs, opts);
+    case "aeolus_github":
+      return runGithubTool(rawArgs, opts);
+    case "aeolus_notes":
+      return runNotesTool(rawArgs, opts);
+    case "aeolus_notify_channel":
+      return runNotifyChannelTool(rawArgs, opts);
+    case "aeolus_remind": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const input = typeof rawArgs.input === "string" ? rawArgs.input.trim() : "";
+      const id = typeof rawArgs.id === "string" ? rawArgs.id.trim() : "";
+      const actionRaw =
+        typeof rawArgs.action === "string"
+          ? rawArgs.action.toLowerCase()
+          : input
+            ? "add"
+            : "list";
+      if (actionRaw === "list") {
+        return makeTextResult(formatReminderList(dir, opts.now));
+      }
+      if (actionRaw === "cancel") {
+        const res = cancelReminder(id || input, { dir });
+        return makeTextResult(res.message, !res.ok);
+      }
+      if (actionRaw === "snooze") {
+        const mins = typeof rawArgs.minutes === "number" ? rawArgs.minutes : 15;
+        const res = snoozeReminder(id || input, mins, { dir, now: opts.now });
+        return makeTextResult(res.message, !res.ok);
+      }
+      const created = addNaturalReminder(input, {
+        dir,
+        now: opts.now,
+        voice: Boolean(rawArgs.voice),
+      });
+      if (!created.ok) return makeTextResult(created.error, true);
+      const r = created.reminder;
+      return makeTextResult(
+        `⏰ Reminder set (\`${r.id}\`) — **${created.humanWhen}**${r.voice ? " · 🎙 voice" : ""}\n> ${r.text}`,
+      );
+    }
+    case "aeolus_composio_apps": {
+      const action = typeof rawArgs.action === "string" ? rawArgs.action.toLowerCase() : "list";
+      const app = typeof rawArgs.app === "string" ? rawArgs.app.trim() : "";
+      const cOpts = {
+        dir: opts.dir ?? AEOLUS_DIR,
+        rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+        fallbackToRoot: opts.fallbackToRoot,
+        includeEnv: opts.includeEnv,
+        env: opts.env,
+        fetchFn: opts.fetchFn,
+      };
+      if (action === "connect") {
+        const link = await createComposioConnectLink(app, cOpts);
+        if (!link.ok) return makeTextResult(link.error, true);
+        return makeTextResult(
+          `🔗 Connect **${link.toolkit}** via Composio OAuth:\n${link.connectUrl}\n(Profile user: \`${link.userId}\`)`,
+        );
+      }
+      const listed = await listComposioConnectedAccounts({ ...cOpts, toolkit: app || undefined });
+      if (!listed.ok) return makeTextResult(listed.error, true);
+      if (listed.accounts.length === 0) {
+        return makeTextResult(
+          `No Composio apps connected yet for \`${listed.userId}\`. Call aeolus_composio_apps with action="connect" and app="gmail" (or notion/googlecalendar/slack/spotify).`,
+        );
+      }
+      return makeTextResult(
+        [
+          `🔌 **Composio Connected Apps** (\`${listed.userId}\`)`,
+          ...listed.accounts.map((a) => `- **${a.toolkit}** [${a.status}] (\`${a.id}\`)`),
+        ].join("\n"),
+      );
+    }
+    case "aeolus_composio_search": {
+      const res = await searchComposioTools(
+        {
+          toolkit: typeof rawArgs.toolkit === "string" ? rawArgs.toolkit : undefined,
+          search: typeof rawArgs.search === "string" ? rawArgs.search : undefined,
+          slug: typeof rawArgs.slug === "string" ? rawArgs.slug : undefined,
+          limit: typeof rawArgs.limit === "number" ? rawArgs.limit : 10,
+        },
+        {
+          dir: opts.dir ?? AEOLUS_DIR,
+          rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+          fallbackToRoot: opts.fallbackToRoot,
+          includeEnv: opts.includeEnv,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
+        },
+      );
+      if (!res.ok) return makeTextResult(res.error, true);
+      if (res.tools.length === 0) return makeTextResult("No matching Composio tools found.");
+      const lines = res.tools.map((t) => {
+        const schemaNote =
+          rawArgs.slug && t.inputParameters
+            ? `\n  Schema: \`${JSON.stringify(t.inputParameters).slice(0, 900)}\``
+            : "";
+        return `- \`${t.slug}\` — ${t.description}${schemaNote}`;
+      });
+      return makeTextResult([`🔍 **Composio Tools (${res.tools.length})**`, ...lines].join("\n"));
+    }
+    case "aeolus_composio_exec": {
+      const toolSlug = typeof rawArgs.toolSlug === "string" ? rawArgs.toolSlug.trim() : "";
+      if (!toolSlug) return makeTextResult("Error: `toolSlug` is required for aeolus_composio_exec.", true);
+      const argsObj =
+        rawArgs.arguments && typeof rawArgs.arguments === "object" && !Array.isArray(rawArgs.arguments)
+          ? (rawArgs.arguments as Record<string, unknown>)
+          : {};
+      const res = await executeComposioTool(
+        {
+          toolSlug,
+          arguments: argsObj,
+          connectedAccountId:
+            typeof rawArgs.connectedAccountId === "string" ? rawArgs.connectedAccountId : undefined,
+        },
+        {
+          dir: opts.dir ?? AEOLUS_DIR,
+          rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+          fallbackToRoot: opts.fallbackToRoot,
+          includeEnv: opts.includeEnv,
+          env: opts.env,
+          fetchFn: opts.fetchFn,
+        },
+      );
+      return res.ok ? makeTextResult(res.formatted) : makeTextResult(res.error, true);
+    }
+    case "aeolus_weather":
+      return runWeatherTool(rawArgs, opts);
+    case "aeolus_rss":
+      return runRssTool(rawArgs, opts);
+    case "aeolus_projects":
+      return makeTextResult(formatProjectList(opts.dir ?? AEOLUS_DIR, opts.cwd));
+    case "aeolus_recall": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const action = typeof rawArgs.action === "string" ? rawArgs.action.trim().toLowerCase() : "search";
+      if (action === "save") {
+        const text = typeof rawArgs.text === "string" ? rawArgs.text.trim() : "";
+        if (!text) return makeTextResult("Error: `text` is required for action='save'.", true);
+        const title =
+          typeof rawArgs.title === "string" && rawArgs.title.trim()
+            ? rawArgs.title.trim()
+            : text.replace(/\s+/g, " ").slice(0, 72);
+        const res = ingestRecallText({ sourceType: "note", title, body: text, strictSecurity: true }, { dir });
+        return res.ok
+          ? makeTextResult(`Saved to Deep Recall [${res.id}] — ${res.title} (${res.chunks} chunks).`)
+          : makeTextResult(res.error ?? "Failed to save note.", true);
+      }
+      if (action === "ingest_file") {
+        const p = typeof rawArgs.path === "string" ? rawArgs.path.trim() : "";
+        if (!p) return makeTextResult("Error: `path` is required for action='ingest_file'.", true);
+        const res = ingestRecallFile(p, {
+          dir,
+          cwd: opts.cwd,
+          title: typeof rawArgs.title === "string" ? rawArgs.title : undefined,
+        });
+        return res.ok
+          ? makeTextResult(`Indexed file [${res.id}] — ${res.title} (${res.chunks ?? 0} chunks).`)
+          : makeTextResult(res.error ?? "Failed to ingest file.", true);
+      }
+      if (action === "ingest_url") {
+        const u = typeof rawArgs.url === "string" ? rawArgs.url.trim() : "";
+        if (!u) return makeTextResult("Error: `url` is required for action='ingest_url'.", true);
+        const res = await ingestRecallUrl(u, { dir, fetchFn: opts.fetchFn });
+        return res.ok
+          ? makeTextResult(`Indexed URL [${res.id}] — ${res.title} (${res.chunks ?? 0} chunks).`)
+          : makeTextResult(res.error ?? "Failed to ingest URL.", true);
+      }
+      if (action === "sync") {
+        const res = syncRecallSources({ dir, cwd: opts.cwd });
+        return makeTextResult(
+          `Deep Recall synced: ${res.indexed} indexed, ${res.skipped} unchanged (${res.totalItems} items / ${res.totalChunks} chunks).`,
+        );
+      }
+      if (action === "stats" || action === "list" || action === "forget") {
+        const cmdArg =
+          action === "forget"
+            ? `forget ${typeof rawArgs.id === "string" ? rawArgs.id.trim() : ""}`
+            : action;
+        const out = await applyRecallCommand(cmdArg, { dir, cwd: opts.cwd, fetchFn: opts.fetchFn });
+        return makeTextResult(out.message, !out.ok);
+      }
+      const query = typeof rawArgs.query === "string" ? rawArgs.query.trim() : "";
+      if (!query) return makeTextResult("Error: `query` is required for action='search'.", true);
+      const limit = typeof rawArgs.limit === "number" ? rawArgs.limit : 6;
+      const hits = searchRecallVault(query, { dir, limit });
+      if (hits.length === 0) return makeTextResult(`No Deep Recall matches for "${query}".`);
+      const formatted = hits.map(
+        (h) => `- [${h.id}] ${h.title} (${h.sourceType} • ${new Date(h.updatedAt).toISOString().slice(0, 10)})\n  ${h.snippet}`,
+      );
+      return makeTextResult([`Deep Recall matches for "${query}" (${hits.length}):`, ...formatted].join("\n"));
+    }
+    case "aeolus_mission": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const action = typeof rawArgs.action === "string" ? rawArgs.action.trim().toLowerCase() : "list";
+      const id = typeof rawArgs.id === "string" ? rawArgs.id.trim() : "";
+      let cmdArg = "list";
+      if (action === "start") {
+        const goal = typeof rawArgs.goal === "string" ? rawArgs.goal.trim() : "";
+        if (!goal) return makeTextResult("Error: `goal` is required for action='start'.", true);
+        const flags: string[] = [];
+        if (typeof rawArgs.maxSteps === "number") flags.push(`--steps ${Math.floor(rawArgs.maxSteps)}`);
+        if (typeof rawArgs.intervalMinutes === "number") {
+          flags.push(`--every ${Math.floor(rawArgs.intervalMinutes)}m`);
+        }
+        cmdArg = `start ${goal}${flags.length ? ` ${flags.join(" ")}` : ""}`;
+      } else if (action === "reply") {
+        const reply = typeof rawArgs.reply === "string" ? rawArgs.reply.trim() : "";
+        cmdArg = `reply ${id} ${reply}`.trim();
+      } else if (action !== "list") {
+        cmdArg = `${action} ${id}`.trim();
+      }
+      const out = applyMissionCommand(cmdArg, { dir, cwd: opts.cwd });
+      return makeTextResult(out.message, !out.ok);
     }
     case "aeolus_vault_status":
       return makeTextResult(
@@ -1111,7 +2240,7 @@ export async function installAeolusMcpToolsServer(opts?: {
     return {
       ok: true,
       command: cmd,
-      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (${AEOLUS_MCP_TOOLS.length} tools: search, scrape, calendar, email, linear, fleet status/ask/council, daily briefing, vault).`,
+      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (${AEOLUS_MCP_TOOLS.length} tools: Composio 250+ OAuth apps, web search, scrape, weather, RSS, calendar, email, linear, github, notes, image gen, discord/slack, reminders, briefing, projects, fleet status/ask/council, vault).`,
     };
   } catch (err) {
     return {

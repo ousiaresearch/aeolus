@@ -20,8 +20,9 @@ import { getToolSecret, type ToolSecretSource } from "./toolVault.js";
  */
 
 export const VOICE_CONFIG_FILENAME = "voice.json";
+export const VOICE_FLOW_WINDOW_MS = 5 * 60_000;
 
-export type VoiceMode = "off" | "mirror" | "always" | "checkins";
+export type VoiceMode = "off" | "mirror" | "flow" | "always" | "checkins";
 export type VoiceProviderPreference = "auto" | "elevenlabs" | "openai" | "edge" | "local";
 export type ResolvedVoiceProvider = "elevenlabs" | "openai" | "edge" | "local";
 
@@ -70,7 +71,7 @@ export function getVoiceConfigPath(dir = AEOLUS_DIR): string {
   return join(dir, VOICE_CONFIG_FILENAME);
 }
 
-const VALID_MODES = new Set<VoiceMode>(["off", "mirror", "always", "checkins"]);
+const VALID_MODES = new Set<VoiceMode>(["off", "mirror", "flow", "always", "checkins"]);
 const VALID_PROVIDERS = new Set<VoiceProviderPreference>([
   "auto",
   "elevenlabs",
@@ -141,6 +142,8 @@ export function saveVoiceConfig(config: VoicePresenceConfig, dir = AEOLUS_DIR): 
 
 export interface VoiceTriggerContext {
   wasVoiceInput?: boolean;
+  /** True while inside the 5-minute flowing voice conversation window after a recent voice note. */
+  inVoiceFlowWindow?: boolean;
   isProactiveCheckIn?: boolean;
   explicitRequest?: boolean;
 }
@@ -157,6 +160,8 @@ export function shouldSpeakReply(
       return true;
     case "mirror":
       return Boolean(ctx.wasVoiceInput);
+    case "flow":
+      return Boolean(ctx.wasVoiceInput || ctx.inVoiceFlowWindow);
     case "checkins":
       return Boolean(ctx.isProactiveCheckIn);
     default:
@@ -786,6 +791,7 @@ export function formatVoiceStatus(opts?: VoiceInspectOptions): string {
   const modeDescriptions: Record<VoiceMode, string> = {
     off: "OFF (text only)",
     mirror: "MIRROR (voice reply when you send a voice note)",
+    flow: "FLOW (keeps a warm 5m spoken voice conversation window after any voice note)",
     always: "ALWAYS (voice + text on every reply)",
     checkins: "CHECKINS (proactive presence check-ins speak aloud)",
   };
@@ -798,7 +804,7 @@ export function formatVoiceStatus(opts?: VoiceInspectOptions): string {
     "**Engines**",
     ...statuses.map((s) => `• ${s.ready ? "🟢" : "○"} **${s.label}** (\`${s.provider}\`) — ${s.detail}`),
     "",
-    "Commands: `/voice mirror|always|checkins|off` · `/voice provider auto|elevenlabs|openai|edge|local` · `/voice voice <id>` · `/voice test`",
+    "Commands: `/voice mirror|flow|always|checkins|off` · `/voice provider auto|elevenlabs|openai|edge|local` · `/voice voice <id>` · `/voice test`",
   ];
   return lines.join("\n");
 }

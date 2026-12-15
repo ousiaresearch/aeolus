@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import { AgyAcpClient, type AcpClientOptions } from "../acp/client.js";
 import type {
   AcpInitializeResult,
@@ -49,6 +50,7 @@ import {
   type BlastRadiusAssessment,
 } from "../store/blastRadius.js";
 import { loadTuiConfig, saveTuiConfig } from "../store/discovery.js";
+import { buildAutoRecallContext, ingestConversationTurn } from "../store/deepRecall.js";
 import {
   evaluatePermissionGuardian,
   normalizeCommandForMatching,
@@ -1364,9 +1366,27 @@ export class RemoteAcpBridge {
       let promptToSend = text;
       if (isCompactCmd) {
         promptToSend = augmentCompactPromptWithAnchors(text, this.state.messages);
-      } else if (this.pendingCrossSurfaceHint && !text.startsWith("/")) {
-        promptToSend = `${this.pendingCrossSurfaceHint}\n\n${text}`;
-        this.pendingCrossSurfaceHint = null;
+      } else {
+        const prefixBlocks: string[] = [];
+        if (this.pendingCrossSurfaceHint && !text.startsWith("/")) {
+          prefixBlocks.push(this.pendingCrossSurfaceHint);
+          this.pendingCrossSurfaceHint = null;
+        }
+        const allowRecall = !this.opts.createClient || Boolean(this.opts.onboardingDir);
+        if (!text.startsWith("/") && allowRecall) {
+          try {
+            const recallBlock = buildAutoRecallContext(text, {
+              dir: this.opts.onboardingDir,
+              cwd: this.state.cwd,
+            });
+            if (recallBlock) prefixBlocks.push(recallBlock);
+          } catch {
+            // never block a live turn if recall DB is unavailable
+          }
+        }
+        if (prefixBlocks.length > 0) {
+          promptToSend = `${prefixBlocks.join("\n\n")}\n\n${text}`;
+        }
       }
       const promptPromise = this.client.prompt(
         this.state.sessionId,
@@ -1477,6 +1497,22 @@ export class RemoteAcpBridge {
       }
       this.broadcastSnapshot();
       void this.refreshQuota();
+      const allowRecallIndex = !this.opts.createClient || Boolean(this.opts.onboardingDir);
+      if (!isCompactCmd && !text.startsWith("/") && assistantText.trim() && allowRecallIndex) {
+        try {
+          ingestConversationTurn(
+            {
+              userText: text,
+              assistantText,
+              channel: this.opts.channel,
+              isVoice: Boolean(media?.audio?.length),
+            },
+            { dir: this.opts.onboardingDir },
+          );
+        } catch {
+          // never fail a completed turn on recall indexing
+        }
+      }
       return { ok: true, assistantText };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1786,7 +1822,10 @@ export class RemoteAcpBridge {
     if (!this.client) return { ok: false, message: "Client not connected" };
     const append =
       this.opts.systemPromptAppend ??
-      buildIdentitySystemPromptAppend(this.opts.onboardingDir, { channel: this.opts.channel }).append;
+      buildIdentitySystemPromptAppend(this.opts.onboardingDir, {
+        channel: this.opts.channel,
+        cwd: this.opts.cwd,
+      }).append;
     const sess = await this.client.newSession(this.opts.cwd, append);
     this.pendingCrossSurfaceHint = null;
     this.alwaysAllowedKeys.clear();
@@ -1799,6 +1838,26 @@ export class RemoteAcpBridge {
     await this.refreshSessions();
     this.broadcastSnapshot();
     return { ok: true, message: `Started fresh session ${sess.sessionId.slice(0, 8)}` };
+  }
+
+  /**
+   * Switches the active workspace directory (`cwd`), reloads project-scoped
+   * memory (`.aeolus/memory/MEMORY.md` / `CLAUDE.md`), and starts a fresh ACP session.
+   */
+  async switchWorkspace(nextCwd: string): Promise<{ ok: boolean; message: string; sessionId?: string }> {
+    const resolved = resolve(nextCwd);
+    this.opts.cwd = resolved;
+    this.state.cwd = resolved;
+    if (!this.client) {
+      this.broadcastSnapshot();
+      return { ok: true, message: `Workspace set to ${resolved}` };
+    }
+    const rot = await this.newSession();
+    return {
+      ok: rot.ok,
+      message: rot.ok ? `Switched workspace to ${resolved} (${rot.message})` : rot.message,
+      sessionId: this.state.sessionId ?? undefined,
+    };
   }
 
   async resumeSession(

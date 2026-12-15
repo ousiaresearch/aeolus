@@ -23,6 +23,31 @@ import {
   buildDailyBriefing,
   formatDailyBriefing,
 } from "../store/briefing.js";
+import {
+  applyRemindCommand,
+  listReminders,
+} from "../store/reminders.js";
+import {
+  applyConnectCommand,
+  listComposioConnectedAccounts,
+  POPULAR_COMPOSIO_TOOLKITS,
+  resolveComposioConfig,
+} from "../store/composio.js";
+import {
+  applyProjectCommand,
+  inspectProjectWorkspace,
+  loadProjects,
+} from "../store/projects.js";
+import {
+  applyRecallCommand,
+  getRecallStats,
+  listRecallItems,
+  searchRecallVault,
+} from "../store/deepRecall.js";
+import {
+  applyMissionCommand,
+  listMissions,
+} from "../store/missions.js";
 import { formatMemoryDigest, formatMemoryTimeline } from "../store/dream.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
@@ -574,6 +599,48 @@ async function dispatchRemoteAction(
       const days = typeof payload.days === "number" ? payload.days : 7;
       return { ok: true, message: formatMemoryDigest(dir, { days }) };
     }
+    case "project_cmd": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyProjectCommand(args, { dir, cwd: snap.cwd });
+      if (res.ok && res.switchTo && typeof bridge.switchWorkspace === "function") {
+        const sw = await bridge.switchWorkspace(res.switchTo.path);
+        return { ok: sw.ok, message: sw.ok ? res.message : sw.message };
+      }
+      return { ok: res.ok, message: res.message };
+    }
+    case "connect_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = await applyConnectCommand(args, { dir });
+      return { ok: res.ok, message: res.message, ...(res.connectUrl ? { connectUrl: res.connectUrl } : {}) };
+    }
+    case "remind_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyRemindCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
+    case "recall_cmd": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "stats";
+      const res = await applyRecallCommand(args, { dir, cwd: snap.cwd });
+      return { ok: res.ok, message: res.message };
+    }
+    case "mission_cmd": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyMissionCommand(args, { dir, cwd: snap.cwd });
+      return { ok: res.ok, message: res.message };
+    }
     case "briefing_run": {
       const snap = bridge.getSnapshot();
       const dir =
@@ -889,6 +956,125 @@ export function createMobileWebFetchHandler(opts: {
       return wrap(
         Response.json(
           { ok: true, profiles, relays },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/projects" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const projects = loadProjects(dir).map((p) => ({
+        ...p,
+        inspection: inspectProjectWorkspace(p.path),
+      }));
+      return wrap(
+        Response.json(
+          { ok: true, activeCwd: snap.cwd, projects },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/connect" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const cfg = resolveComposioConfig({ dir });
+      if (!cfg.apiKey) {
+        return wrap(
+          Response.json(
+            {
+              ok: true,
+              configured: false,
+              userId: cfg.userId,
+              accounts: [],
+              popular: POPULAR_COMPOSIO_TOOLKITS,
+            },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      return (async () => {
+        const listed = await listComposioConnectedAccounts({ dir });
+        return wrap(
+          Response.json(
+            {
+              ok: listed.ok,
+              configured: true,
+              userId: cfg.userId,
+              accounts: listed.ok ? listed.accounts : [],
+              popular: POPULAR_COMPOSIO_TOOLKITS,
+              ...(listed.ok ? {} : { error: listed.error }),
+            },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/reminders" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, reminders: listReminders(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/recall" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const q = (url.searchParams.get("q") ?? "").trim();
+      const stats = getRecallStats(dir);
+      const hits = q ? searchRecallVault(q, { dir, limit: 8 }) : [];
+      const items = q ? [] : listRecallItems({ dir, limit: 12 });
+      return wrap(
+        Response.json(
+          { ok: true, query: q, stats, hits, items },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/missions" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, missions: listMissions(dir) },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );

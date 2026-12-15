@@ -63,6 +63,13 @@ import {
   undoLastDreamWrite,
 } from "./store/dream.js";
 import { applyBriefingCommand } from "./store/briefing.js";
+import { applyRemindCommand } from "./store/reminders.js";
+import { applyConnectCommand } from "./store/composio.js";
+import { applyProjectCommand } from "./store/projects.js";
+import { applyRecallCommand } from "./store/deepRecall.js";
+import { applyMissionCommand, executeMissionStep, formatMissionTelegramCard } from "./store/missions.js";
+import { defaultCommandRunner } from "./setup/preflight.js";
+import { runInitWizard } from "./setup/initWizard.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -114,6 +121,9 @@ Usage:
   aeolus doctor [--fix]                 Audit harness health & self-heal plugin, MCP tools & 0o600 perms
   aeolus memory [show|timeline|digest|threads|audit|undo] Inspect living memory, weekly digest & dream audit
   aeolus fleet [status|ask <name> <prompt>|relays|start|stop|pause|unpause|logs] View, coordinate & control all Aeolus agent profiles
+  aeolus recall [<query>|save|add|sync|list|forget|auto] Zero-key local FTS5 Deep Recall knowledge vault
+  aeolus mission [list|start|status|step|pause|resume|reply|cancel] Autonomous multi-step background missions
+  aeolus init [--yes] [--pack <id>] [--check] Guided 45-second terminal onboarding & setup wizard
   aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
@@ -709,6 +719,74 @@ async function main() {
     const report = await runCockpitDoctor({ cwd: opts.cwd });
     console.log(formatDoctorReportText(report));
     if (report.failCount > 0) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "init") {
+    const res = await runInitWizard({
+      subArgs: opts.subArgs,
+      cwd: opts.cwd,
+      profile: opts.profile,
+    });
+    if (res.exitCode !== 0) process.exit(res.exitCode);
+    return;
+  }
+
+  if (opts.command === "project") {
+    const res = applyProjectCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.rawPath ?? res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "recall") {
+    const res = await applyRecallCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "mission") {
+    const res = applyMissionCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    if (res.needsStep) {
+      const stepped = await executeMissionStep(res.needsStep, {
+        invokeStep: async (prompt, m) => {
+          const out = await defaultCommandRunner([
+            "agy",
+            "-p",
+            prompt,
+            ...(m.cwd ? ["--cwd", m.cwd] : []),
+          ]);
+          return {
+            ok: out.exitCode === 0,
+            text: out.stdout,
+            ...(out.exitCode !== 0 ? { error: out.stderr || `agy exited ${out.exitCode}` } : {}),
+          };
+        },
+      });
+      if (stepped.ok) {
+        console.log("\n" + formatMissionTelegramCard(stepped.mission, stepped.checkpoint));
+      } else {
+        console.error(`Mission step failed: ${stepped.error}`);
+        process.exit(1);
+      }
+    }
+    return;
+  }
+
+  if (opts.command === "connect") {
+    const res = await applyConnectCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "remind") {
+    const res = applyRemindCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
     return;
   }
 

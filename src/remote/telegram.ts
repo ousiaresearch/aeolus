@@ -72,7 +72,28 @@ import {
   applyBriefingCommand,
 } from "../store/briefing.js";
 import {
+  applyRemindCommand,
+  completeReminder,
+  snoozeReminder,
+  type ReminderRecord,
+} from "../store/reminders.js";
+import { applyConnectCommand } from "../store/composio.js";
+import { applyProjectCommand } from "../store/projects.js";
+import { applyRecallCommand } from "../store/deepRecall.js";
+import {
+  applyMissionCommand,
+  cancelMission,
+  executeMissionStep,
+  formatMissionTelegramCard,
+  pauseMission,
+  resumeMission,
+  type MissionCheckpoint,
+  type MissionRecord,
+} from "../store/missions.js";
+import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
+import {
   applyPackCommand,
+  applySpecialistPackToProfile,
   isPackCommandMutating,
 } from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
@@ -85,6 +106,7 @@ import {
   loadVoiceConfig,
   shouldSpeakReply,
   synthesizeSpeech,
+  VOICE_FLOW_WINDOW_MS,
 } from "../store/voice.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
 import {
@@ -362,6 +384,11 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
   { command: "briefing", description: "Daily briefing + optional voice morning/evening ritual" },
+  { command: "remind", description: "Natural-language reminders (e.g. /remind in 30m check build)" },
+  { command: "connect", description: "1-click OAuth app connections via Composio (Gmail, Notion, Slack…)" },
+  { command: "project", description: "Bookmark & switch between repos/game workspaces" },
+  { command: "recall", description: "Local FTS5 Deep Recall vault (search/save/add/sync)" },
+  { command: "mission", description: "Autonomous background missions (start/status/pause/reply)" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -759,6 +786,7 @@ export class TelegramGateway {
   // Detached turn execution + follow-up queue (prevents polling deadlocks!)
   private activeTurnPromise: Promise<void> | null = null;
   private activeTurnWasVoice = false;
+  private lastVoiceInputAtByChat = new Map<number, number>();
   private promptQueue: Array<{
     route: TelegramRoute;
     text: string;
@@ -1610,6 +1638,136 @@ export class TelegramGateway {
     return delivered;
   }
 
+  /**
+   * Delivers a due natural-language reminder to allowlisted/paired private DM owners
+   * with interactive [Snooze 15m] [Snooze 1h] [Done] buttons and optional voice note.
+   */
+  async notifyReminderDue(reminder: ReminderRecord): Promise<number> {
+    const targets = new Set<number>();
+    if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
+      targets.add(this.activeRoute.chatId);
+    }
+    for (const uid of this.opts.allowedUsers) {
+      const n = Number.parseInt(String(uid).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+    for (const rec of this.pairingStore.listApproved("telegram")) {
+      const n = Number.parseInt(String(rec.userId).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+
+    const recNote = reminder.recurrence ? `\n_🔁 Repeats ${reminder.recurrence.label}_` : "";
+    const text = `⏰ **Reminder:** ${reminder.text}${recNote}`;
+    const dir = this.getProfileDir();
+    const voiceCfg = loadVoiceConfig(dir);
+    const wantVoice = Boolean(
+      reminder.voice ||
+        shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true }),
+    );
+    const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
+    const preSynth = wantVoice
+      ? await synthFn(`Quick reminder: ${reminder.text}`, { dir }).catch(() => null)
+      : null;
+
+    let delivered = 0;
+    for (const chatId of targets) {
+      try {
+        const groupId = `rem-${reminder.id}-${Date.now()}`;
+        const reg = (op: string) =>
+          this.callbackStore.register({
+            action: "reminder_action",
+            payload: { op, id: reminder.id },
+            ownerUserId: String(chatId),
+            chatId,
+            groupId,
+            oneShot: true,
+          });
+        const keyboard = [
+          [
+            { text: "⏰ Snooze 15m", callback_data: reg("snooze15") },
+            { text: "⏰ Snooze 1h", callback_data: reg("snooze60") },
+            { text: "✅ Done", callback_data: reg("done") },
+          ],
+        ];
+        const msgId = await this.sendTextSafe(chatId, text, {
+          disableNotification: false,
+          reply_markup: { inline_keyboard: keyboard },
+        });
+        if (msgId !== null) delivered++;
+        if (preSynth && preSynth.ok) {
+          const method = preSynth.isOggOpus ? "sendVoice" : "sendAudio";
+          await this.api<{ message_id: number }>(method, {
+            chat_id: chatId,
+            ...(msgId !== null ? { reply_to_message_id: msgId } : {}),
+            content: preSynth.audio,
+            filename: `aeolus-reminder.${preSynth.ext}`,
+            mimeType: preSynth.mimeType,
+          });
+        }
+      } catch {
+        // non-fatal reminder push error
+      }
+    }
+    return delivered;
+  }
+
+  /**
+   * Delivers an Autonomous Mission milestone/blocker/completion card to private DM owners
+   * with interactive [Pause]/[Resume] and [Cancel] buttons.
+   */
+  async notifyMissionUpdate(
+    mission: MissionRecord,
+    checkpoint: MissionCheckpoint,
+  ): Promise<number> {
+    const targets = new Set<number>();
+    if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
+      targets.add(this.activeRoute.chatId);
+    }
+    for (const uid of this.opts.allowedUsers) {
+      const n = Number.parseInt(String(uid).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+    for (const rec of this.pairingStore.listApproved("telegram")) {
+      const n = Number.parseInt(String(rec.userId).trim(), 10);
+      if (Number.isFinite(n) && n > 0) targets.add(n);
+    }
+
+    const text = this.scrub(formatMissionTelegramCard(mission, checkpoint));
+    let delivered = 0;
+    for (const chatId of targets) {
+      try {
+        const groupId = `mis-${mission.id}-${Date.now()}`;
+        const reg = (op: string) =>
+          this.callbackStore.register({
+            action: "mission_action",
+            payload: { op, id: mission.id },
+            ownerUserId: String(chatId),
+            chatId,
+            groupId,
+            oneShot: true,
+          });
+        const buttons: Array<{ text: string; callback_data: string }> = [];
+        if (mission.status === "active") {
+          buttons.push({ text: "⏸ Pause", callback_data: reg("pause") });
+          buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
+        } else if (mission.status === "paused" || mission.status === "paused_estop") {
+          buttons.push({ text: "▶ Resume", callback_data: reg("resume") });
+          buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
+        } else if (mission.status === "waiting_input") {
+          buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
+        }
+        const msgId = await this.sendTextSafe(chatId, text, {
+          disableNotification: false,
+          ...(buttons.length > 0 ? { reply_markup: { inline_keyboard: [buttons] } } : {}),
+        });
+        if (msgId !== null) delivered++;
+      } catch {
+        // non-fatal mission push error
+      }
+    }
+    return delivered;
+  }
+
   private enqueuePrompt(
     route: TelegramRoute,
     text: string,
@@ -1707,6 +1865,9 @@ export class TelegramGateway {
       const { route, text, audio } = next;
       this.activeRoute = route;
       this.activeTurnWasVoice = Boolean(audio && audio.length > 0);
+      if (this.activeTurnWasVoice) {
+        this.lastVoiceInputAtByChat.set(route.chatId, Date.now());
+      }
       this.resetStreamState();
       this.startTyping(route.chatId, route.threadId);
       try {
@@ -3408,6 +3569,153 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/project" || cmd === "/projects") {
+      const dir = this.getProfileDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const effective = cmd === "/projects" && !arg.trim() ? "list" : arg;
+      const sub = (effective.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !effective.trim() || sub === "list" || sub === "ls" || sub === "status" || sub === "help" || sub === "path";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Adding, removing, or switching project workspaces is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyProjectCommand(effective, { dir, cwd: snap.cwd });
+      if (outcome.ok && outcome.switchTo) {
+        const sw = await this.opts.bridge.switchWorkspace(outcome.switchTo.path);
+        if (sw.ok && sw.sessionId) {
+          this.setRouteSession(route.key, sw.sessionId);
+        }
+        await this.sendTextSafe(
+          chatId,
+          this.scrub(sw.ok ? outcome.message : `⚠ Workspace switch failed: ${sw.message}`),
+          threadOpt,
+        );
+        return;
+      }
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/connect") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !sub || sub === "list" || sub === "ls" || sub === "status" || sub === "search" || sub === "tools" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Connecting or disconnecting Composio OAuth apps is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = await applyConnectCommand(arg, { dir });
+      if (outcome.ok && outcome.connectUrl) {
+        await this.sendTextSafe(chatId, this.scrub(outcome.message), {
+          ...threadOpt,
+          reply_markup: {
+            inline_keyboard: [[{ text: "🔗 Authorize App (Composio OAuth)", url: outcome.connectUrl }]],
+          },
+        });
+        return;
+      }
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/remind" || cmd === "/reminders") {
+      const dir = this.getProfileDir();
+      const effectiveArg = cmd === "/reminders" && !arg.trim() ? "list" : arg;
+      const sub = (effectiveArg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !effectiveArg.trim() || sub === "list" || sub === "ls" || sub === "status" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Creating or modifying reminders is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyRemindCommand(effectiveArg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/recall") {
+      const dir = this.getProfileDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isMutating =
+        sub === "save" ||
+        sub === "note" ||
+        sub === "add" ||
+        sub === "ingest" ||
+        sub === "sync" ||
+        sub === "forget" ||
+        sub === "delete" ||
+        sub === "rm" ||
+        (sub === "auto" && arg.trim().split(/\s+/).length > 1);
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Modifying the Deep Recall vault is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = await applyRecallCommand(arg, { dir, cwd: snap.cwd });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/mission" || cmd === "/missions") {
+      const dir = this.getProfileDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const effectiveArg = cmd === "/missions" && !arg.trim() ? "list" : arg;
+      const sub = (effectiveArg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !effectiveArg.trim() || sub === "list" || sub === "ls" || sub === "status" || sub === "show" || sub === "inspect" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Starting or controlling autonomous missions is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyMissionCommand(effectiveArg, { dir, cwd: snap.cwd });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      if (outcome.ok && outcome.needsStep) {
+        if (this.opts.bridge.isBusy()) {
+          await this.sendTextSafe(
+            chatId,
+            "⏳ Bridge is busy with a live turn — mission will advance automatically on the next idle tick.",
+            threadOpt,
+          );
+          return;
+        }
+        const stepped = await executeMissionStep(outcome.needsStep, {
+          dir,
+          invokeStep: async (prompt) => {
+            const r = await this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
+            return { ok: r.ok, text: r.text, error: r.error };
+          },
+        });
+        if (stepped.ok) {
+          await this.sendTextSafe(
+            chatId,
+            this.scrub(formatMissionTelegramCard(stepped.mission, stepped.checkpoint)),
+            threadOpt,
+          );
+        } else {
+          await this.sendTextSafe(chatId, `⚠ Mission step error: ${this.scrub(stepped.error)}`, threadOpt);
+        }
+      }
+      return;
+    }
+
     if (cmd === "/briefing") {
       const dir = this.opts.bridge.getOnboardingDir();
       const snap = this.opts.bridge.getSnapshot();
@@ -3606,12 +3914,15 @@ export class TelegramGateway {
         const keyboard = [
           [
             { text: "🎙 Mirror", callback_data: reg("mirror") },
+            { text: "🌊 Flow", callback_data: reg("flow") },
             { text: "🔊 Always", callback_data: reg("always") },
-            { text: "☀ Check-ins", callback_data: reg("checkins") },
-            { text: "🔇 Off", callback_data: reg("off") },
           ],
           [
+            { text: "☀ Check-ins", callback_data: reg("checkins") },
+            { text: "🔇 Off", callback_data: reg("off") },
             { text: "▶ Test Voice", callback_data: reg("test") },
+          ],
+          [
             { text: "🧰 Tool Vault", callback_data: reg("tools") },
             {
               text: "✕ Close",
@@ -3941,6 +4252,18 @@ export class TelegramGateway {
         }
         keyboard.push([
           {
+            text: `📦 Starter Packs (${BUILTIN_STARTER_PACKS.length})…`,
+            callback_data: this.callbackStore.register({
+              action: "onboard_packs",
+              payload: {},
+              ownerUserId: senderUserId,
+              chatId,
+              threadId,
+              groupId,
+              oneShot: true,
+            }),
+          },
+          {
             text: "✕ Cancel",
             callback_data: this.callbackStore.register({
               action: "menu_close",
@@ -4029,10 +4352,37 @@ export class TelegramGateway {
       const requestedType = sub === "start" || sub === "reset" ? subArg : sub;
       const lookupCwd = this.opts.bridge.getSnapshot().cwd;
       if (requestedType && !hasAgentType(requestedType, { cwd: lookupCwd })) {
+        const starterPack = BUILTIN_STARTER_PACKS.find(
+          (p) => p.id.toLowerCase() === requestedType.toLowerCase(),
+        );
+        if (starterPack) {
+          const applied = applySpecialistPackToProfile(starterPack, {
+            profileDir: this.getProfileDir(),
+            cwd: lookupCwd,
+            surface: "telegram",
+            rehatch: true,
+          });
+          if (!applied.ok) {
+            await this.sendTextSafe(chatId, `⚠ ${applied.message}`, threadOpt);
+            return;
+          }
+          const rot = await this.opts.bridge.newSession();
+          if (rot.ok) {
+            const sid = this.opts.bridge.getSnapshot().sessionId;
+            if (sid) this.setRouteSession(route.key, sid);
+          }
+          await this.sendTextSafe(
+            chatId,
+            `${starterPack.icon} **Armed Starter Pack: ${starterPack.name}**\n${buildFirstBreathGreeting({ profile: getActiveProfile(), agentType: starterPack.id })}`,
+            threadOpt,
+          );
+          return;
+        }
         const avail = listAgentTypes({ cwd: lookupCwd }).map((t) => `\`${t.id}\``).join(", ");
+        const packIds = BUILTIN_STARTER_PACKS.map((p) => `\`${p.id}\``).join(", ");
         await this.sendTextSafe(
           chatId,
-          `Unknown agent type \`${requestedType}\`. Available: ${avail}`,
+          `Unknown agent type \`${requestedType}\`.\nCore: ${avail}\nStarter Packs: ${packIds}`,
           threadOpt,
         );
         return;
@@ -4824,6 +5174,95 @@ export class TelegramGateway {
           );
           return;
         }
+        case "onboard_packs": {
+          await this.answerCallbackSafe(cb.id, "Showing 7 curated Starter Packs");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          const groupId = `onboard-packs-${Date.now()}`;
+          const lines = [
+            "📦 **Curated Starter Packs (1-Tap First-Breath)**",
+            "",
+            ...BUILTIN_STARTER_PACKS.map((p) => `- ${p.icon} **${p.name}** (\`${p.id}\`) — ${p.tagline}`),
+            "",
+            "_All reasoning runs 100% on first-party `agy` quota. Tap a pack to arm First-Breath hatching._",
+          ];
+          const buttons = BUILTIN_STARTER_PACKS.map((p) => ({
+            text: `${p.icon} ${p.name}`,
+            callback_data: this.callbackStore.register({
+              action: "onboard_pack_pick",
+              payload: { packId: p.id },
+              ownerUserId: actorUserId,
+              chatId: rec.chatId,
+              threadId: rec.threadId,
+              groupId,
+              oneShot: true,
+            }),
+          }));
+          const keyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+          for (let i = 0; i < buttons.length; i += 2) {
+            keyboard.push(buttons.slice(i, i + 2));
+          }
+          keyboard.push([
+            {
+              text: "✕ Cancel",
+              callback_data: this.callbackStore.register({
+                action: "menu_close",
+                ownerUserId: actorUserId,
+                chatId: rec.chatId,
+                threadId: rec.threadId,
+                groupId,
+                oneShot: true,
+              }),
+            },
+          ]);
+          await this.sendTextSafe(rec.chatId, lines.join("\n"), {
+            threadId: rec.threadId,
+            reply_markup: { inline_keyboard: keyboard },
+          });
+          return;
+        }
+        case "onboard_pack_pick": {
+          const packId = String(rec.payload.packId ?? "").trim();
+          const pack = BUILTIN_STARTER_PACKS.find((p) => p.id === packId);
+          if (!pack) {
+            await this.answerCallbackSafe(cb.id, "Pack not found");
+            return;
+          }
+          const applied = applySpecialistPackToProfile(pack, {
+            profileDir: this.getProfileDir(),
+            cwd: this.opts.bridge.getSnapshot().cwd,
+            surface: "telegram",
+            rehatch: true,
+          });
+          await this.answerCallbackSafe(cb.id, applied.ok ? `Armed ${pack.name}` : "Pack apply failed");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          if (!applied.ok) {
+            await this.sendTextSafe(rec.chatId, `⚠ ${applied.message}`, { threadId: rec.threadId });
+            return;
+          }
+          const rot = await this.opts.bridge.newSession();
+          if (rot.ok) {
+            const sid = this.opts.bridge.getSnapshot().sessionId;
+            if (sid) this.setRouteSession(route.key, sid);
+          }
+          await this.sendTextSafe(
+            rec.chatId,
+            `${pack.icon} **Armed Starter Pack: ${pack.name}**\n${buildFirstBreathGreeting({ profile: getActiveProfile(), agentType: pack.id })}`,
+            { threadId: rec.threadId },
+          );
+          return;
+        }
         case "onboard_pick": {
           const pickedType = String(rec.payload.agentType ?? "default").trim();
           const started = startConversationalOnboarding(undefined, {
@@ -4864,6 +5303,71 @@ export class TelegramGateway {
                 inline_keyboard: [[{ text: "✕ Skip onboarding", callback_data: skipToken }]],
               },
             },
+          );
+          return;
+        }
+        case "reminder_action": {
+          const op = String(rec.payload.op ?? "");
+          const remId = String(rec.payload.id ?? "");
+          const dir = this.getProfileDir();
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          if (op === "snooze15" || op === "snooze60") {
+            const mins = op === "snooze60" ? 60 : 15;
+            const res = snoozeReminder(remId, mins, { dir });
+            await this.answerCallbackSafe(cb.id, res.ok ? `Snoozed ${mins}m` : "Not found");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.message), { threadId: rec.threadId });
+            return;
+          }
+          const res = completeReminder(remId, { dir });
+          await this.answerCallbackSafe(cb.id, res.ok ? "Done" : "Not found");
+          await this.sendTextSafe(rec.chatId, this.scrub(res.message), { threadId: rec.threadId });
+          return;
+        }
+        case "mission_action": {
+          const op = String(rec.payload.op ?? "");
+          const misId = String(rec.payload.id ?? "");
+          const dir = this.getProfileDir();
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          if (op === "pause") {
+            const res = pauseMission(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Paused" : "Not found");
+            await this.sendTextSafe(
+              rec.chatId,
+              res.ok ? `⏸ Paused mission [\`${res.mission.id}\`].` : `⚠ ${res.error}`,
+              { threadId: rec.threadId },
+            );
+            return;
+          }
+          if (op === "resume") {
+            const res = resumeMission(misId, { dir });
+            await this.answerCallbackSafe(cb.id, res.ok ? "Resumed" : "Not found");
+            await this.sendTextSafe(
+              rec.chatId,
+              res.ok
+                ? `▶ Resumed mission [\`${res.mission.id}\`] (${res.mission.currentStep}/${res.mission.maxSteps} steps).`
+                : `⚠ ${res.error}`,
+              { threadId: rec.threadId },
+            );
+            return;
+          }
+          const res = cancelMission(misId, dir);
+          await this.answerCallbackSafe(cb.id, res.ok ? "Cancelled" : "Not found");
+          await this.sendTextSafe(
+            rec.chatId,
+            res.ok ? `🛑 Cancelled mission [\`${res.mission.id}\`].` : `⚠ ${res.error}`,
+            { threadId: rec.threadId },
           );
           return;
         }
@@ -5688,7 +6192,9 @@ export class TelegramGateway {
       this.activeTurnWasVoice = false;
       if (scrubbed) {
         const voiceCfg = loadVoiceConfig(this.getProfileDir());
-        if (shouldSpeakReply(voiceCfg, { wasVoiceInput: turnWasVoice })) {
+        const lastVoiceAt = this.lastVoiceInputAtByChat.get(chatId) ?? 0;
+        const inVoiceFlowWindow = lastVoiceAt > 0 && Date.now() - lastVoiceAt <= VOICE_FLOW_WINDOW_MS;
+        if (shouldSpeakReply(voiceCfg, { wasVoiceInput: turnWasVoice, inVoiceFlowWindow })) {
           await this.sendVoiceReplySafe(chatId, scrubbed, {
             ...threadOpt,
             replyToMessageId: finalMsgId ?? undefined,

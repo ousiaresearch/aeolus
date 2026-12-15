@@ -40,6 +40,11 @@ import {
 } from "../store/mcpToolsServer.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import { applyBriefingCommand } from "../store/briefing.js";
+import { applyRemindCommand } from "../store/reminders.js";
+import { applyConnectCommand } from "../store/composio.js";
+import { applyProjectCommand } from "../store/projects.js";
+import { applyRecallCommand } from "../store/deepRecall.js";
+import { applyMissionCommand } from "../store/missions.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -333,6 +338,45 @@ export async function dispatchSlashCommand(
       return { handled: true };
     }
     dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
+    return { handled: true };
+  }
+  if (lower === "/project" || lower === "/projects") {
+    const effective = lower === "/projects" && !arg.trim() ? "list" : arg;
+    const res = applyProjectCommand(effective, { cwd });
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.switchTo) {
+      showToast(`Project ${res.switchTo.name} — launch with: aeolus --cwd "${res.switchTo.path}"`, "info");
+    } else if (res.mutated) {
+      showToast("Projects updated", "success");
+    }
+    return { handled: true };
+  }
+  if (lower === "/recall") {
+    void applyRecallCommand(arg, { cwd }).then((res) => {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      if (res.mutated) showToast("Deep Recall updated", "success");
+    });
+    return { handled: true };
+  }
+  if (lower === "/mission" || lower === "/missions") {
+    const effective = lower === "/missions" && !arg.trim() ? "list" : arg;
+    const res = applyMissionCommand(effective, { cwd });
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Mission updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/connect") {
+    showToast(arg.trim() ? `Connecting via Composio…` : "Checking Composio apps…", "info");
+    void applyConnectCommand(arg).then((res) => {
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    });
+    return { handled: true };
+  }
+  if (lower === "/remind" || lower === "/reminders") {
+    const effective = lower === "/reminders" && !arg.trim() ? "list" : arg;
+    const res = applyRemindCommand(effective);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Reminders updated", "success");
     return { handled: true };
   }
   if (lower === "/briefing") {
