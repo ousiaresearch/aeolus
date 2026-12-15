@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -12,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
+import { createWorktree, removeWorktree } from "./worktree.js";
 
 export const MISSIONS_FILENAME = "missions.json";
 export const MISSIONS_DIRNAME = "missions";
@@ -47,6 +49,10 @@ export interface MissionRecord {
   title: string;
   goal: string;
   cwd?: string;
+  /** Original repo cwd when running inside an isolated git worktree (`--worktree`). */
+  originCwd?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
   status: MissionStatus;
   maxSteps: number;
   currentStep: number;
@@ -176,11 +182,18 @@ export function parseStartMissionArgs(raw: string): {
   maxSteps: number;
   intervalMinutes: number;
   cwd?: string;
+  worktree: boolean;
 } {
   let text = raw.trim();
   let maxSteps = DEFAULT_MAX_STEPS;
   let intervalMinutes = DEFAULT_INTERVAL_MINUTES;
   let cwd: string | undefined;
+  let worktree = false;
+
+  if (/(?:^|\s)(?:--worktree|-w)(?=\s|$)/i.test(text)) {
+    worktree = true;
+    text = text.replace(/(?:^|\s)(?:--worktree|-w)(?=\s|$)/gi, " ");
+  }
 
   const stepsMatch = text.match(/(?:^|\s)--steps(?:=|\s+)(\d+)/i);
   if (stepsMatch) {
@@ -205,7 +218,7 @@ export function parseStartMissionArgs(raw: string): {
   }
 
   const goal = text.replace(/\s+/g, " ").trim();
-  return { goal, maxSteps, intervalMinutes, cwd };
+  return { goal, maxSteps, intervalMinutes, cwd, worktree };
 }
 
 export function createMission(
@@ -213,11 +226,12 @@ export function createMission(
     goal: string;
     title?: string;
     cwd?: string;
+    worktree?: boolean;
     maxSteps?: number;
     intervalMinutes?: number;
     now?: Date;
   },
-  opts?: { dir?: string },
+  opts?: { dir?: string; worktreesRoot?: string },
 ): { ok: true; mission: MissionRecord } | { ok: false; error: string } {
   const dir = opts?.dir ?? AEOLUS_DIR;
   const cleanGoal = scanPromptSecurity(redactSecrets(input.goal.trim())).cleanedText.trim();
@@ -227,6 +241,7 @@ export function createMission(
 
   const now = input.now ?? new Date();
   const iso = now.toISOString();
+  const id = makeMissionId();
   const title = (input.title?.trim() || cleanGoal).replace(/\s+/g, " ").slice(0, 72);
   const maxSteps = Math.max(1, Math.min(MAX_ALLOWED_STEPS, Math.floor(input.maxSteps ?? DEFAULT_MAX_STEPS)));
   const intervalMinutes = Math.max(
@@ -234,11 +249,31 @@ export function createMission(
     Math.min(1440, Math.floor(input.intervalMinutes ?? DEFAULT_INTERVAL_MINUTES)),
   );
 
+  let effectiveCwd = input.cwd ? resolve(input.cwd) : undefined;
+  let originCwd: string | undefined;
+  let worktreePath: string | undefined;
+  let worktreeBranch: string | undefined;
+
+  if (input.worktree) {
+    const baseRepo = effectiveCwd ?? process.cwd();
+    const wt = createWorktree(baseRepo, `mission-${id}`, opts?.worktreesRoot ?? join(dir, "worktrees"));
+    if (!wt.ok || !wt.path || !wt.branch) {
+      return { ok: false, error: `Could not create isolated worktree: ${wt.error ?? "unknown error"}` };
+    }
+    originCwd = baseRepo;
+    worktreePath = wt.path;
+    worktreeBranch = wt.branch;
+    effectiveCwd = wt.path;
+  }
+
   const mission: MissionRecord = {
-    id: makeMissionId(),
+    id,
     title,
     goal: cleanGoal.slice(0, 1500),
-    ...(input.cwd ? { cwd: resolve(input.cwd) } : {}),
+    ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+    ...(originCwd ? { originCwd } : {}),
+    ...(worktreePath ? { worktreePath } : {}),
+    ...(worktreeBranch ? { worktreeBranch } : {}),
     status: "active",
     maxSteps,
     currentStep: 0,
@@ -253,9 +288,134 @@ export function createMission(
 
   const all = loadMissions(dir);
   all.unshift(mission);
-  // Keep latest 50 missions bounded on disk
   saveMissions(all.slice(0, 50), dir);
   return { ok: true, mission };
+}
+
+export function getMissionWorktreeDiff(
+  idOrPrefix: string,
+  dir = AEOLUS_DIR,
+): { ok: true; summary: string; hasChanges: boolean } | { ok: false; error: string } {
+  const m = getMission(idOrPrefix, dir);
+  if (!m) return { ok: false, error: `Mission "${idOrPrefix}" not found.` };
+  if (!m.worktreePath || !m.originCwd || !m.worktreeBranch) {
+    return { ok: false, error: `Mission ${m.id} is not running in an isolated worktree.` };
+  }
+  const statRes = spawnSync("git", ["diff", "--stat", "HEAD"], {
+    cwd: m.worktreePath,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const logRes = spawnSync("git", ["log", "--oneline", `HEAD..${m.worktreeBranch}`], {
+    cwd: m.originCwd,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const branchDiff = spawnSync("git", ["diff", "--stat", `HEAD...${m.worktreeBranch}`], {
+    cwd: m.originCwd,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  const commits = (logRes.stdout ?? "").trim();
+  const diffStat = (branchDiff.stdout ?? "").trim() || (statRes.stdout ?? "").trim();
+  const hasChanges = Boolean(commits || diffStat);
+  const summary = [
+    `🌿 **Worktree Diff [\`${m.id}\`]** (\`${m.worktreeBranch}\`)`,
+    commits ? `Commits:\n${commits}` : "Commits: (none committed yet)",
+    diffStat ? `Diff stat:\n${diffStat}` : "Working tree diff: clean",
+  ].join("\n\n");
+  return { ok: true, summary, hasChanges };
+}
+
+export function mergeMissionWorktree(
+  idOrPrefix: string,
+  dir = AEOLUS_DIR,
+): { ok: true; message: string } | { ok: false; error: string } {
+  const m = getMission(idOrPrefix, dir);
+  if (!m) return { ok: false, error: `Mission "${idOrPrefix}" not found.` };
+  if (!m.worktreePath || !m.originCwd || !m.worktreeBranch) {
+    return { ok: false, error: `Mission ${m.id} has no isolated worktree to merge.` };
+  }
+  const originStatus = spawnSync("git", ["status", "--porcelain"], {
+    cwd: m.originCwd,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if ((originStatus.stdout ?? "").trim().length > 0) {
+    return {
+      ok: false,
+      error: "Main workspace has uncommitted changes — commit or stash them before merging the mission worktree.",
+    };
+  }
+  // Auto-commit any uncommitted edits inside the isolated mission worktree before merging
+  const wtStatus = spawnSync("git", ["status", "--porcelain"], {
+    cwd: m.worktreePath,
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  if ((wtStatus.stdout ?? "").trim().length > 0) {
+    spawnSync("git", ["add", "-A"], { cwd: m.worktreePath, encoding: "utf8", timeout: 5000 });
+    spawnSync("git", ["commit", "-m", `mission(${m.id}): ${m.title}`], {
+      cwd: m.worktreePath,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+  }
+  const merged = spawnSync(
+    "git",
+    ["merge", "--no-ff", m.worktreeBranch, "-m", `Merge autonomous mission ${m.id}: ${m.title}`],
+    { cwd: m.originCwd, encoding: "utf8", timeout: 10_000 },
+  );
+  if (merged.status !== 0) {
+    spawnSync("git", ["merge", "--abort"], { cwd: m.originCwd, encoding: "utf8", timeout: 5000 });
+    return {
+      ok: false,
+      error: `Merge conflict on \`${m.worktreeBranch}\` (aborted cleanly): ${(merged.stderr || merged.stdout || "").trim().slice(0, 200)}`,
+    };
+  }
+  removeWorktree(m.originCwd, m.worktreePath, true);
+  updateMissionRecord(
+    m.id,
+    (rec) => {
+      rec.status = "completed";
+      rec.completedAt = rec.completedAt ?? new Date().toISOString();
+      rec.worktreePath = undefined;
+      return { ok: true };
+    },
+    dir,
+  );
+  return { ok: true, message: `✅ Merged \`${m.worktreeBranch}\` into workspace & cleaned up worktree.` };
+}
+
+export function discardMissionWorktree(
+  idOrPrefix: string,
+  dir = AEOLUS_DIR,
+): { ok: true; message: string } | { ok: false; error: string } {
+  const m = getMission(idOrPrefix, dir);
+  if (!m) return { ok: false, error: `Mission "${idOrPrefix}" not found.` };
+  if (!m.worktreePath || !m.originCwd) {
+    return { ok: false, error: `Mission ${m.id} has no isolated worktree to discard.` };
+  }
+  const rm = removeWorktree(m.originCwd, m.worktreePath, true);
+  if (m.worktreeBranch) {
+    spawnSync("git", ["branch", "-D", m.worktreeBranch], {
+      cwd: m.originCwd,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+  }
+  updateMissionRecord(
+    m.id,
+    (rec) => {
+      rec.status = rec.status === "active" ? "cancelled" : rec.status;
+      rec.worktreePath = undefined;
+      return { ok: true };
+    },
+    dir,
+  );
+  return rm.ok
+    ? { ok: true, message: `🗑 Discarded isolated worktree & branch \`${m.worktreeBranch ?? m.id}\`.` }
+    : { ok: false, error: rm.message };
 }
 
 function updateMissionRecord(
@@ -782,6 +942,7 @@ export function applyMissionCommand(
         maxSteps: parsed.maxSteps,
         intervalMinutes: parsed.intervalMinutes,
         cwd: parsed.cwd ?? opts?.cwd,
+        worktree: parsed.worktree,
       },
       { dir },
     );
@@ -793,10 +954,29 @@ export function applyMissionCommand(
       mission: m,
       message: [
         `🚀 **Mission started** [\`${m.id}\`] — **${m.title}**`,
+        ...(m.worktreeBranch ? [`• Isolated worktree: \`${m.worktreeBranch}\` (live branch stays untouched!)`] : []),
         `• Budget: ${m.maxSteps} steps · cadence: every ${m.intervalMinutes}m (runs on first-party \`agy\` quota whenever idle)`,
         `• Respects \`/pause\` ESTOP instantly. Track with \`/mission status ${m.id}\`.`,
       ].join("\n"),
     };
+  }
+
+  if (sub === "diff") {
+    if (!rest) return { ok: false, message: "Usage: `/mission diff <id>`" };
+    const d = getMissionWorktreeDiff(rest, dir);
+    return d.ok ? { ok: true, message: d.summary } : { ok: false, message: `⚠ ${d.error}` };
+  }
+
+  if (sub === "merge") {
+    if (!rest) return { ok: false, message: "Usage: `/mission merge <id>`" };
+    const r = mergeMissionWorktree(rest, dir);
+    return r.ok ? { ok: true, mutated: true, message: r.message } : { ok: false, message: `⚠ ${r.error}` };
+  }
+
+  if (sub === "discard") {
+    if (!rest) return { ok: false, message: "Usage: `/mission discard <id>`" };
+    const r = discardMissionWorktree(rest, dir);
+    return r.ok ? { ok: true, mutated: true, message: r.message } : { ok: false, message: `⚠ ${r.error}` };
   }
 
   if (sub === "status" || sub === "show" || sub === "inspect") {

@@ -302,6 +302,22 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/flow",
+    usage: "[list|add <name> on <trigger> -> <action>|toggle <id>|history|rm <id>]",
+    desc: "Zero-token event-driven automation flows (watch/webhook/mission -> actions)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/quota",
+    usage: "[status|floor <pct>|warn <pct>|autopivot on|off|on|off]",
+    desc: "Smart first-party agy quota floor & pool-pivot autopilot settings",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/memory",
     usage: "[show|dream|audit|threads|undo|remember <fact>]",
     desc: "Inspect MEMORY.md, run dream consolidation, audit auto-writes, or undo last dream",

@@ -33,6 +33,7 @@ import {
 import { applyMissionCommand } from "./missions.js";
 import { applyJournalCommand } from "./journal.js";
 import { applyPeopleCommand } from "./people.js";
+import { applyFlowCommand } from "./flows.js";
 import { runBrowserAction, type BrowserInteractStep } from "./browserCdp.js";
 import {
   buildBriefingCardHtml,
@@ -704,6 +705,20 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         edges: { type: "array", items: { type: "object" }, description: "Structured diagram edges." },
         badges: { type: "array", items: { type: "string" }, description: "Optional badge pills for kind='card'." },
         sections: { type: "array", items: { type: "object" }, description: "Sections ({ heading, items }) for kind='card'." },
+      },
+    },
+  },
+  {
+    name: "aeolus_flow",
+    description:
+      "Manage event-driven automation flows (/flow): list, add, toggle, view history, or remove trigger->action pipelines.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        args: {
+          type: "string",
+          description: "Flow command arguments (e.g. 'list', 'history', or 'add prod on watch_fail -> notify {{source}}').",
+        },
       },
     },
   },
@@ -2314,6 +2329,12 @@ export async function callAeolusMcpTool(
           `To send inline to Telegram/Discord/PWA, emit: <aeolus-send-file path="${rendered.path}" />`,
         ].join("\n"),
       );
+    }
+    case "aeolus_flow": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const args = typeof rawArgs.args === "string" ? rawArgs.args : "list";
+      const out = applyFlowCommand(args, { dir });
+      return makeTextResult(out.message, !out.ok);
     }
     case "aeolus_vault_status":
       return makeTextResult(

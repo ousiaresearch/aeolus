@@ -152,6 +152,8 @@ export interface ParsedCliArgs {
     | "mission"
     | "journal"
     | "people"
+    | "flow"
+    | "quota"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -197,12 +199,16 @@ export interface ParsedCliArgs {
     tunnelUrl?: string;
     tunnelToken?: string;
     withTelegram: boolean;
+    withDiscord: boolean;
     withWeb: boolean;
     noQr: boolean;
     daemonChild: boolean;
     detach: boolean;
     setToken?: string;
+    setDiscordToken?: string;
     allowUsers: string[];
+    allowDiscordUsers: string[];
+    allowDiscordGuilds: string[];
   };
 }
 
@@ -414,11 +420,14 @@ export function parseCliArgs(
   const remote: ParsedCliArgs["remote"] = {
     action: "run",
     withTelegram: false,
+    withDiscord: false,
     withWeb: false,
     noQr: false,
     daemonChild: false,
     detach: false,
     allowUsers: [],
+    allowDiscordUsers: [],
+    allowDiscordGuilds: [],
   };
 
   const makeResult = (): ParsedCliArgs => ({
@@ -531,6 +540,18 @@ export function parseCliArgs(
       remote.action = effectiveArgv[1].toLowerCase() as RemoteDaemonAction;
       startIdx = 2;
     }
+  } else if (first === "discord") {
+    command = "gateway";
+    remote.withDiscord = true;
+    startIdx = 1;
+    if (
+      effectiveArgv[1] &&
+      !effectiveArgv[1].startsWith("-") &&
+      (REMOTE_DAEMON_ACTIONS as readonly string[]).includes(effectiveArgv[1].toLowerCase())
+    ) {
+      remote.action = effectiveArgv[1].toLowerCase() as RemoteDaemonAction;
+      startIdx = 2;
+    }
   } else if (first === "daemon") {
     command = "daemon";
     remote.withWeb = true;
@@ -565,6 +586,8 @@ export function parseCliArgs(
     first === "mission" ||
     first === "journal" ||
     first === "people" ||
+    first === "flow" ||
+    first === "quota" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -689,6 +712,8 @@ export function parseCliArgs(
       command === "mission" ||
       command === "journal" ||
       command === "people" ||
+      command === "flow" ||
+      command === "quota" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||
@@ -738,6 +763,8 @@ export function parseCliArgs(
         remote.tunnelMode = "none";
       } else if (a === "--telegram") {
         remote.withTelegram = true;
+      } else if (a === "--discord") {
+        remote.withDiscord = true;
       } else if (a === "--web") {
         remote.withWeb = true;
       } else if (a === "--no-qr") {
@@ -748,10 +775,22 @@ export function parseCliArgs(
         remote.detach = true;
       } else if (name === "--set-token" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
         remote.setToken = inlineVal ?? effectiveArgv[++i];
+      } else if (name === "--set-discord-token" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        remote.setDiscordToken = inlineVal ?? effectiveArgv[++i];
       } else if (name === "--allow-user" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
         for (const id of (inlineVal ?? effectiveArgv[++i])!.split(",")) {
           const t = id.trim();
           if (t) remote.allowUsers.push(t);
+        }
+      } else if (name === "--allow-discord-user" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        for (const id of (inlineVal ?? effectiveArgv[++i])!.split(",")) {
+          const t = id.trim();
+          if (t) remote.allowDiscordUsers.push(t);
+        }
+      } else if (name === "--allow-discord-guild" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+        for (const id of (inlineVal ?? effectiveArgv[++i])!.split(",")) {
+          const t = id.trim();
+          if (t) remote.allowDiscordGuilds.push(t);
         }
       }
     }

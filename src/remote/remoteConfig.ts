@@ -14,6 +14,7 @@ import { AEOLUS_DIR } from "../store/discovery.js";
 
 export const REMOTE_CONFIG_PATH = join(AEOLUS_DIR, "remote.json");
 export const TELEGRAM_TOKEN_PATH = join(AEOLUS_DIR, "telegram.token");
+export const DISCORD_TOKEN_PATH = join(AEOLUS_DIR, "discord.token");
 export const ESTOP_PATH = join(AEOLUS_DIR, "ESTOP");
 export const REMOTE_DAEMON_STATE_PATH = join(AEOLUS_DIR, "remote-daemon.json");
 export const REMOTE_DAEMON_PID_PATH = join(AEOLUS_DIR, "remote-daemon.pid");
@@ -70,6 +71,16 @@ export interface RemoteConfig {
   discordWebhookUrl?: string;
   /** Optional outgoing Slack webhook URL for proactive schedule/goal/webhook alerts. */
   slackWebhookUrl?: string;
+  /** Native Discord bot DM allowlist (string snowflake user IDs; fail-closed when empty). */
+  discordAllowedUsers?: string[];
+  /** Native Discord bot guild allowlist (string snowflake guild IDs; fail-closed when empty). */
+  discordAllowedGuilds?: string[];
+  /** Optional channel-scoped allowlist inside allowed guilds (empty = any channel in allowed guild). */
+  discordAllowedChannels?: string[];
+  /** Require @bot mention or reply-to-bot in Discord guild channels (default: true). */
+  discordRequireMention?: boolean;
+  /** How unauthorized Discord DMs are handled: ignore (default), pair, or decline. */
+  discordUnauthorizedDmBehavior?: UnauthorizedDmBehavior;
   redactRemoteOutputs: boolean;
 }
 
@@ -262,6 +273,77 @@ export function saveTelegramBotToken(token: string, tokenPath = TELEGRAM_TOKEN_P
   } catch {
     // ignore
   }
+}
+
+export function loadDiscordBotToken(
+  tokenPath = DISCORD_TOKEN_PATH,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const envTok = env.AEOLUS_DISCORD_BOT_TOKEN?.trim();
+  if (envTok) return envTok;
+  if (!existsSync(tokenPath)) return null;
+  try {
+    const raw = readFileSync(tokenPath, "utf8").trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDiscordBotToken(token: string, tokenPath = DISCORD_TOKEN_PATH): void {
+  mkdirSync(dirname(tokenPath), { recursive: true });
+  writeFileSync(tokenPath, token.trim() + "\n", { encoding: "utf8", mode: 0o600 });
+  try {
+    chmodSync(tokenPath, 0o600);
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveDiscordAllowedUsers(
+  configPath = REMOTE_CONFIG_PATH,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const set = new Set<string>();
+  const cfg = loadRemoteConfig(configPath);
+  for (const id of cfg.discordAllowedUsers ?? []) {
+    if (id.trim()) set.add(id.trim());
+  }
+  for (const part of (env.AEOLUS_DISCORD_ALLOWED_USERS ?? "").split(",")) {
+    const t = part.trim();
+    if (t) set.add(t);
+  }
+  return [...set];
+}
+
+export interface DiscordGuildPolicy {
+  allowedGuilds: string[];
+  allowedChannels: string[];
+  requireMention: boolean;
+  unauthorizedDmBehavior: UnauthorizedDmBehavior;
+}
+
+export function resolveDiscordGuildPolicy(
+  configPath = REMOTE_CONFIG_PATH,
+  env: Record<string, string | undefined> = process.env,
+): DiscordGuildPolicy {
+  const cfg = loadRemoteConfig(configPath);
+  const guilds = new Set<string>(cfg.discordAllowedGuilds ?? []);
+  for (const part of (env.AEOLUS_DISCORD_ALLOWED_GUILDS ?? "").split(",")) {
+    const t = part.trim();
+    if (t) guilds.add(t);
+  }
+  const channels = new Set<string>(cfg.discordAllowedChannels ?? []);
+  for (const part of (env.AEOLUS_DISCORD_ALLOWED_CHANNELS ?? "").split(",")) {
+    const t = part.trim();
+    if (t) channels.add(t);
+  }
+  return {
+    allowedGuilds: [...guilds],
+    allowedChannels: [...channels],
+    requireMention: cfg.discordRequireMention !== false,
+    unauthorizedDmBehavior: cfg.discordUnauthorizedDmBehavior ?? "ignore",
+  };
 }
 
 /**

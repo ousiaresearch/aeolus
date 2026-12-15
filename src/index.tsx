@@ -71,6 +71,8 @@ import { applyRecallCommand } from "./store/deepRecall.js";
 import { applyMissionCommand, executeMissionStep, formatMissionTelegramCard } from "./store/missions.js";
 import { applyJournalCommand } from "./store/journal.js";
 import { applyPeopleCommand } from "./store/people.js";
+import { applyFlowCommand } from "./store/flows.js";
+import { applyQuotaAutopilotCommand } from "./store/quotaAutopilot.js";
 import { defaultCommandRunner } from "./setup/preflight.js";
 import { runInitWizard } from "./setup/initWizard.js";
 import {
@@ -758,6 +760,20 @@ async function main() {
 
   if (opts.command === "people") {
     const res = applyPeopleCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "flow") {
+    const res = applyFlowCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "quota") {
+    const res = applyQuotaAutopilotCommand(opts.subArgs.join(" "));
     console.log(res.message);
     if (!res.ok) process.exit(1);
     return;

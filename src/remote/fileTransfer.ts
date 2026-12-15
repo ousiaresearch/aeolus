@@ -74,6 +74,7 @@ export function guessMimeType(filename: string): string {
 const BLOCKED_SECRET_PATTERNS: readonly RegExp[] = [
   /(?:^|\/)\.env(?:\.[^/]+)?$/i,
   /(?:^|\/)telegram\.token$/i,
+  /(?:^|\/)discord\.token$/i,
   /(?:^|\/)remote\.json$/i,
   /(?:^|\/)webhooks\.json$/i,
   /(?:^|\/)auth\.json$/i,

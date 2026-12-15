@@ -47,6 +47,8 @@ import { applyRecallCommand } from "../store/deepRecall.js";
 import { applyMissionCommand } from "../store/missions.js";
 import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
+import { applyFlowCommand } from "../store/flows.js";
+import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -377,6 +379,19 @@ export async function dispatchSlashCommand(
     const res = applyPeopleCommand(arg);
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("People graph updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/flow" || lower === "/flows") {
+    const eff = lower === "/flows" && !arg.trim() ? "list" : arg;
+    const res = applyFlowCommand(eff);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Flows updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/quota") {
+    const res = applyQuotaAutopilotCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Quota autopilot updated", "success");
     return { handled: true };
   }
   if (lower === "/connect") {

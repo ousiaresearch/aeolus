@@ -83,13 +83,18 @@ import { applyRecallCommand } from "../store/deepRecall.js";
 import {
   applyMissionCommand,
   cancelMission,
+  discardMissionWorktree,
   executeMissionStep,
   formatMissionTelegramCard,
+  getMissionWorktreeDiff,
+  mergeMissionWorktree,
   pauseMission,
   resumeMission,
   type MissionCheckpoint,
   type MissionRecord,
 } from "../store/missions.js";
+import { applyFlowCommand } from "../store/flows.js";
+import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
 import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
@@ -393,6 +398,8 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "mission", description: "Autonomous background missions (start/status/pause/reply)" },
   { command: "journal", description: "Companion journal, voice-to-vault & habit streaks" },
   { command: "people", description: "People cards & open commitments continuity graph" },
+  { command: "flow", description: "Event-driven automation flows (watch/webhook/mission -> actions)" },
+  { command: "quota", description: "Smart first-party agy quota floor & pool autopilot" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -1769,7 +1776,14 @@ export class TelegramGateway {
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
         } else if (mission.status === "paused" || mission.status === "paused_estop") {
           buttons.push({ text: "▶ Resume", callback_data: reg("resume") });
+          if (mission.worktreePath) {
+            buttons.push({ text: "📄 Diff", callback_data: reg("diff") });
+          }
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
+        } else if (mission.status === "completed" && mission.worktreePath) {
+          buttons.push({ text: "✅ Merge", callback_data: reg("merge") });
+          buttons.push({ text: "📄 Diff", callback_data: reg("diff") });
+          buttons.push({ text: "🗑 Discard", callback_data: reg("discard") });
         } else if (mission.status === "waiting_input") {
           buttons.push({ text: "🛑 Cancel", callback_data: reg("cancel") });
         }
@@ -3714,6 +3728,33 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/flow" || cmd === "/flows") {
+      const dir = this.getProfileDir();
+      const eff = cmd === "/flows" && !arg.trim() ? "list" : arg;
+      const sub = (eff.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !eff.trim() || sub === "list" || sub === "ls" || sub === "history" || sub === "audit" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Modifying event flows is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyFlowCommand(eff, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/quota") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "status" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Changing Quota Autopilot settings is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyQuotaAutopilotCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
     if (cmd === "/mission" || cmd === "/missions") {
       const dir = this.getProfileDir();
       const snap = this.opts.bridge.getSnapshot();
@@ -5405,6 +5446,30 @@ export class TelegramGateway {
             );
             return;
           }
+          if (op === "diff") {
+            const res = getMissionWorktreeDiff(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Diff ready" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.summary : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
+          if (op === "merge") {
+            const res = mergeMissionWorktree(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Merged" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.message : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
+          if (op === "discard") {
+            const res = discardMissionWorktree(misId, dir);
+            await this.answerCallbackSafe(cb.id, res.ok ? "Discarded" : "Error");
+            await this.sendTextSafe(rec.chatId, this.scrub(res.ok ? res.message : `⚠ ${res.error}`), {
+              threadId: rec.threadId,
+            });
+            return;
+          }
           const res = cancelMission(misId, dir);
           await this.answerCallbackSafe(cb.id, res.ok ? "Cancelled" : "Not found");
           await this.sendTextSafe(
@@ -5412,6 +5477,12 @@ export class TelegramGateway {
             res.ok ? `🛑 Cancelled mission [\`${res.mission.id}\`].` : `⚠ ${res.error}`,
             { threadId: rec.threadId },
           );
+          return;
+        }
+        case "quota_pivot": {
+          const res = await this.opts.bridge.pivotModel();
+          await this.answerCallbackSafe(cb.id, res.ok ? "Pivoted" : "Unchanged");
+          await this.sendTextSafe(rec.chatId, this.scrub(res.message), { threadId: rec.threadId });
           return;
         }
         case "voice_action": {

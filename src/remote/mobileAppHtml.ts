@@ -301,6 +301,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-sheet="recall">🧠 recall</button>
     <button class="chip" data-sheet="missions">🚀 missions</button>
     <button class="chip" data-sheet="journal">📓 journal</button>
+    <button class="chip" data-sheet="flows">⚡ flows</button>
     <button class="chip" data-action="voice">/voice</button>
     <button class="chip" data-sheet="fleet">🛰 fleet</button>
     <button class="chip" data-sheet="packs">📦 packs</button>
@@ -1102,6 +1103,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "journal") {
       sc.innerHTML = "<h3>📓 Journal &amp; Habits</h3><p style='color:var(--muted);font-size:12px'>Loading journal…</p>";
       loadJournalSheet(sc);
+    } else if (kind === "flows") {
+      sc.innerHTML = "<h3>⚡ Event Flows &amp; Quota Autopilot</h3><p style='color:var(--muted);font-size:12px'>Loading flows…</p>";
+      loadFlowsSheet(sc);
     } else if (kind === "fleet") {
       sc.innerHTML = "<h3>🛰 Aeolus Fleet &amp; Relay</h3><p style='color:var(--muted);font-size:12px'>Loading fleet profiles…</p>";
       loadFleetSheet(sc);
@@ -1110,6 +1114,48 @@ export function buildMobileAppHtml(): string {
       loadPacksSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
+  }
+
+  async function loadFlowsSheet(sc) {
+    try {
+      const res = await fetch("/api/flows", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>⚡ Flows</h3><p style='color:var(--err)'>Failed to load flows.</p>"; return; }
+      const data = await res.json();
+      const flows = data.flows || [];
+      const ap = data.quotaAutopilot || { enabled: true, reserveFloorPct: 15 };
+      sc.innerHTML = "<h3>⚡ Event Flows (" + flows.length + ") · Quota Floor " + ap.reserveFloorPct + "%</h3>";
+      const addBtn = document.createElement("button");
+      addBtn.className = "btn";
+      addBtn.style.marginBottom = "10px";
+      addBtn.textContent = "+ Add Flow";
+      addBtn.onclick = async () => {
+        const spec = prompt("Flow spec (e.g. prod on watch_fail -> notify Alert: {{source}}):");
+        if (!spec || !spec.trim()) return;
+        await sendAction({ type: "flow_cmd", args: "add " + spec.trim() });
+        loadFlowsSheet(sc);
+      };
+      sc.appendChild(addBtn);
+      if (!flows.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No flows configured yet.</p>";
+        return;
+      }
+      for (const f of flows) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.innerHTML = "<div><b>" + escHtml(f.name) + "</b> <span style='font-size:11px;color:var(--muted)'>on " + escHtml(f.trigger) + " (" + f.runCount + " runs)</span></div>";
+        const tog = document.createElement("button");
+        tog.className = "btn";
+        tog.textContent = f.enabled ? "Pause" : "Enable";
+        tog.onclick = async () => {
+          await sendAction({ type: "flow_cmd", args: "toggle " + f.id });
+          loadFlowsSheet(sc);
+        };
+        row.appendChild(tog);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>⚡ Flows</h3><p style='color:var(--err)'>Failed to load flows.</p>";
+    }
   }
 
   async function loadJournalSheet(sc) {
