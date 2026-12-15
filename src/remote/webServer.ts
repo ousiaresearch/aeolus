@@ -3,6 +3,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import {
+  commitPendingHatch,
+  getLatestPendingHatch,
+  isOnboardingActive,
+  skipOnboarding,
+  startConversationalOnboarding,
+} from "../store/onboarding.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -328,6 +335,29 @@ async function dispatchRemoteAction(
         typeof payload.note === "string" ? payload.note : undefined,
       );
     }
+    case "onboard_start": {
+      const started = startConversationalOnboarding(undefined, {
+        agentType: typeof payload.agentType === "string" ? payload.agentType : undefined,
+        surface: "pwa",
+      });
+      await bridge.newSession();
+      return { ok: true, message: `First-Breath onboarding armed (${started.agentType})` };
+    }
+    case "hatch_approve": {
+      const hatchId =
+        typeof payload.hatchId === "string" && payload.hatchId.trim()
+          ? payload.hatchId.trim()
+          : getLatestPendingHatch()?.id ?? "";
+      if (!hatchId) return { ok: false, message: "No staged Hatch Card found" };
+      const res = commitPendingHatch(hatchId, { surface: "pwa" });
+      if (res.ok) await bridge.newSession();
+      return { ok: res.ok, message: res.message };
+    }
+    case "hatch_skip": {
+      skipOnboarding(undefined, { surface: "pwa" });
+      await bridge.newSession();
+      return { ok: true, message: "Onboarding skipped and BOOTSTRAP.md archived" };
+    }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
   }
@@ -558,7 +588,14 @@ export function createMobileWebFetchHandler(opts: {
       }
       return wrap(
         Response.json(
-          { ok: true, snapshot: opts.bridge.getSnapshot() },
+          {
+            ok: true,
+            snapshot: opts.bridge.getSnapshot(),
+            onboarding: {
+              active: isOnboardingActive(),
+              pendingHatch: getLatestPendingHatch(),
+            },
+          },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );

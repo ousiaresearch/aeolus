@@ -405,12 +405,12 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
   checks.push({
     id: "identity_budget",
     category: "Identity",
-    label: "SOUL / USER / MEMORY Budget",
+    label: "IDENTITY / SOUL / USER / MEMORY Budget",
     severity: truncatedIdentity.length > 0 ? "warn" : "pass",
     detail:
       identity.filesLoaded.length === 0
         ? "Blank slate (0 extra cached tokens)"
-        : `${identity.filesLoaded.map((f) => f.name).join(", ")} · ~${identity.totalTokens} tok (${identity.totalBytes}B)${truncatedIdentity.length > 0 ? ` — ${truncatedIdentity.length} truncated` : ""}`,
+        : `${identity.filesLoaded.map((f) => f.name).join(", ")} · ~${identity.totalTokens} tok (${identity.totalBytes}B)${identity.onboardingActive ? " · First-Breath active" : ""}${truncatedIdentity.length > 0 ? ` — ${truncatedIdentity.length} truncated` : ""}`,
     fixHint: truncatedIdentity.length > 0 ? "Trim oversized identity file to stay cache-frugal" : undefined,
   });
 

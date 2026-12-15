@@ -133,6 +133,7 @@ export interface ParsedCliArgs {
   command:
     | "run"
     | "setup"
+    | "onboard"
     | "remote"
     | "gateway"
     | "daemon"
@@ -526,6 +527,7 @@ export function parseCliArgs(
       startIdx = 2;
     }
   } else if (
+    first === "onboard" ||
     first === "search" ||
     first === "insights" ||
     first === "schedule" ||
@@ -630,6 +632,7 @@ export function parseCliArgs(
     } else if (name === "--add-dir" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
       extraAcpArgs.push("--add-dir", resolve((inlineVal ?? effectiveArgv[++i])!));
     } else if (
+      command === "onboard" ||
       command === "search" ||
       command === "insights" ||
       command === "schedule" ||

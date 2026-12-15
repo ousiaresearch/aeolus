@@ -628,6 +628,7 @@ export function sanitizeStreamingMarkdown(raw: string): string {
   let out = raw
     .replace(/<aeolus-choices[\s\S]*$/i, "")
     .replace(/<aeolus-send-file[\s\S]*$/i, "")
+    .replace(/<aeolus-hatch[\s\S]*$/i, "")
     .trimEnd();
   if (!out) return "";
 

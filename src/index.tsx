@@ -32,7 +32,16 @@ import {
   runScheduledAutomation,
   type KanbanStatus,
 } from "./store/orchestration.js";
+import { listAgentTypes, resolveAgentTypeForDir } from "./store/agentTypes.js";
 import { loadTuiConfig } from "./store/discovery.js";
+import { buildIdentitySystemPromptAppend } from "./store/memory.js";
+import {
+  getLatestPendingHatch,
+  isOnboardingActive,
+  readOnboardingState,
+  skipOnboarding,
+  startConversationalOnboarding,
+} from "./store/onboarding.js";
 import { applyProfileEnv, parseProfileName } from "./store/profile.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
@@ -48,6 +57,7 @@ function printHelp() {
 Usage:
   aeolus [options]
   aeolus setup [section] [setup-options]
+  aeolus onboard [status|reset|skip] [--type <agent>] Start or manage First-Breath chat onboarding
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
@@ -348,6 +358,62 @@ async function main() {
       process.exit(1);
     }
     opts.cwd = created.path;
+  }
+
+  if (opts.command === "onboard") {
+    const action = (opts.subArgs[0] ?? "start").toLowerCase();
+    let requestedType: string | undefined;
+    for (let i = 0; i < opts.subArgs.length; i++) {
+      const a = opts.subArgs[i]!;
+      if ((a === "--type" || a === "--agent-type") && opts.subArgs[i + 1]) {
+        requestedType = opts.subArgs[i + 1];
+      } else if (a.startsWith("--type=")) {
+        requestedType = a.slice("--type=".length);
+      } else if (a.startsWith("--agent-type=")) {
+        requestedType = a.slice("--agent-type=".length);
+      }
+    }
+
+    if (action === "status") {
+      const state = readOnboardingState();
+      const active = isOnboardingActive();
+      const spec = resolveAgentTypeForDir();
+      const identity = buildIdentitySystemPromptAppend();
+      const pending = getLatestPendingHatch();
+      console.log(`Aeolus Onboarding Status`);
+      console.log(`  Profile: ${opts.profile ?? "default"}`);
+      console.log(`  Agent type: ${spec.id} (${spec.label})`);
+      console.log(`  State: ${active ? "active (BOOTSTRAP.md armed)" : state?.status ?? "unseeded"}`);
+      console.log(
+        `  Core files: ${identity.filesLoaded.length > 0 ? identity.filesLoaded.map((f) => `${f.name} (${f.bytes}B)`).join(", ") : "(none yet)"}`,
+      );
+      if (pending) {
+        console.log(`  Pending Hatch Card: ${pending.id} (${pending.files.map((f) => f.name).join(", ")})`);
+      }
+      console.log(`  Available agent types: ${listAgentTypes().map((t) => t.id).join(", ")}`);
+      return;
+    }
+
+    if (action === "skip") {
+      skipOnboarding(undefined, { surface: "cli" });
+      console.log("✓ Onboarding skipped and BOOTSTRAP.md archived (0 extra tokens).");
+      return;
+    }
+
+    const res = startConversationalOnboarding(undefined, {
+      agentType: requestedType,
+      surface: "cli",
+    });
+    console.log(
+      `🌬 First-Breath onboarding armed (${res.agentType}) -> ${res.bootstrapPath}`,
+    );
+    if (res.hadExistingIdentity) {
+      console.log(
+        "  Existing core files stay intact until you approve the new Hatch Card.",
+      );
+    }
+    console.log("  Open Aeolus (TUI, Telegram, or PWA) and say hello to hatch.");
+    return;
   }
 
   if (opts.command === "remote" || opts.command === "gateway" || opts.command === "daemon") {

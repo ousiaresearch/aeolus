@@ -32,6 +32,10 @@ export type CallbackActionKind =
   | "choice_toggle"
   | "choice_submit"
   | "choice_other"
+  | "hatch_approve"
+  | "hatch_view"
+  | "hatch_tweak"
+  | "hatch_skip"
   | "menu_close";
 
 export interface CallbackRecord {

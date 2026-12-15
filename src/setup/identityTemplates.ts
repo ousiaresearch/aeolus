@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { DEFAULT_AGENT_TYPE_ID, DEFAULT_BOOTSTRAP_TEMPLATE } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "./configBackup.js";
 
-export type IdentityPresetId = "ousia-editorial" | "minimal-technical" | "blank";
+export type IdentityPresetId = "conversational" | "ousia-editorial" | "minimal-technical" | "blank";
 
 export const IDENTITY_FILE_NAMES = ["SOUL.md", "USER.md", "MEMORY.md"] as const;
 export type IdentityFileName = (typeof IDENTITY_FILE_NAMES)[number];
+export type AppliedIdentityFileName = IdentityFileName | "IDENTITY.md" | "BOOTSTRAP.md";
 
 export interface IdentityFileStatus {
   name: IdentityFileName;
@@ -33,7 +35,7 @@ export interface IdentityPresetSummary {
 }
 
 export interface ApplyIdentityFileResult {
-  name: IdentityFileName;
+  name: AppliedIdentityFileName;
   path: string;
   status: "created" | "updated" | "kept" | "skipped";
   backupPath: string | null;
@@ -49,6 +51,11 @@ const PRESET_CONTENTS: Record<
   IdentityPresetId,
   { label: string; description: string; files: Partial<Record<IdentityFileName, string>> }
 > = {
+  conversational: {
+    label: "Conversational Hatch (Recommended)",
+    description: "Seeds BOOTSTRAP.md — co-create IDENTITY/SOUL/USER/MEMORY in your first chat",
+    files: {},
+  },
   "ousia-editorial": {
     label: "Ousia Editorial",
     description: "Concise craft-forward persona, strict verification, warm precision",
@@ -100,6 +107,7 @@ const PRESET_CONTENTS: Record<
 };
 
 export const IDENTITY_PRESET_IDS: IdentityPresetId[] = [
+  "conversational",
   "ousia-editorial",
   "minimal-technical",
   "blank",
@@ -169,6 +177,64 @@ export function applyIdentityPreset(
   const dir = opts?.dir ?? AEOLUS_DIR;
   const overwrite = Boolean(opts?.overwrite);
   const backupsDir = opts?.backupsDir ?? AEOLUS_BACKUPS_DIR;
+
+  if (presetId === "conversational") {
+    const targetPath = join(dir, "BOOTSTRAP.md");
+    const onboardingStatePath = join(dir, "onboarding.json");
+    const alreadyExists = existsSync(targetPath);
+    if (alreadyExists && !overwrite) {
+      writeTextAtomic(
+        onboardingStatePath,
+        `${JSON.stringify(
+          {
+            version: 1,
+            agentType: DEFAULT_AGENT_TYPE_ID,
+            status: "pending",
+            seededAt: new Date().toISOString(),
+            surface: "cli",
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      return [
+        {
+          name: "BOOTSTRAP.md",
+          path: targetPath,
+          status: "kept",
+          backupPath: null,
+          tokens: estimateTokens(DEFAULT_BOOTSTRAP_TEMPLATE),
+        },
+      ];
+    }
+    const { backupPath } = writeTextAtomic(targetPath, DEFAULT_BOOTSTRAP_TEMPLATE, {
+      backupReason: alreadyExists ? "pre-identity-overwrite" : undefined,
+      backupsDir,
+    });
+    writeTextAtomic(
+      onboardingStatePath,
+      `${JSON.stringify(
+        {
+          version: 1,
+          agentType: DEFAULT_AGENT_TYPE_ID,
+          status: "pending",
+          seededAt: new Date().toISOString(),
+          surface: "cli",
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    return [
+      {
+        name: "BOOTSTRAP.md",
+        path: targetPath,
+        status: alreadyExists ? "updated" : "created",
+        backupPath,
+        tokens: estimateTokens(DEFAULT_BOOTSTRAP_TEMPLATE),
+      },
+    ];
+  }
 
   if (presetId === "blank") {
     return IDENTITY_FILE_NAMES.map((name) => {

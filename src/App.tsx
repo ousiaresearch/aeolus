@@ -62,6 +62,12 @@ import {
 } from "./store/discovery.js";
 import type { ApprovalGuardianMode } from "./store/guardian.js";
 import { augmentCompactPromptWithAnchors } from "./store/memory.js";
+import {
+  formatHatchPreviewCard,
+  parseHatchDirectives,
+  skipOnboarding,
+  stagePendingHatch,
+} from "./store/onboarding.js";
 import { KanbanStore, type KanbanTask } from "./store/orchestration.js";
 import { fetchFirstPartyQuota } from "./store/quota.js";
 import { SessionIndexDb, type SessionInsightsReport } from "./store/sessionIndex.js";
@@ -772,6 +778,29 @@ export function App({
               void handleSubmitPrompt(retryPrompt);
             }, 120);
             return;
+          }
+        }
+
+        // Detect `<aeolus-hatch>` onboarding proposal on assistant turn completion
+        const latestAssistant = [...messagesRef.current].reverse().find((m) => m.role === "assistant");
+        if (latestAssistant?.content && latestAssistant.content.includes("<aeolus-hatch")) {
+          const parsedHatch = parseHatchDirectives(latestAssistant.content);
+          if (parsedHatch.skipRequested) {
+            skipOnboarding(undefined, { surface: "tui" });
+            await acp.startNewSession();
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: "✓ Onboarding skipped and BOOTSTRAP.md archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+            });
+          } else if (parsedHatch.files.length > 0) {
+            const staged = stagePendingHatch(parsedHatch, { surface: "tui" });
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text:
+                `${formatHatchPreviewCard(staged)}\n\n` +
+                "Run `/onboard approve` to hatch & activate, `/onboard view` to inspect full files, `/onboard skip` to cancel, or reply to tweak.",
+            });
+            showToast("Hatch Card ready — run /onboard approve or /onboard view", "success");
           }
         }
 

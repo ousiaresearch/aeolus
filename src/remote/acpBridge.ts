@@ -22,6 +22,7 @@ import {
   type ArtifactStoreOptions,
   type ArtifactSummary,
 } from "../store/artifacts.js";
+import { ensureBootstrapSeeded } from "../store/onboarding.js";
 import {
   createInitialCacheClock,
   getCacheWarmth,
@@ -601,6 +602,10 @@ export class RemoteAcpBridge {
     this.state.agentInfo = init.agentInfo
       ? `${init.agentInfo.name || "Antigravity ACP"} ${init.agentInfo.version || ""}`.trim()
       : "Antigravity ACP";
+
+    if (!this.opts.systemPromptAppend && !this.opts.createClient && this.opts.channel !== "cron") {
+      ensureBootstrapSeeded(undefined, { surface: this.opts.channel ?? "telegram" });
+    }
 
     const appendPrompt =
       this.opts.systemPromptAppend ??

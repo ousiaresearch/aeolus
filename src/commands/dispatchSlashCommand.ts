@@ -33,6 +33,7 @@ import {
   saveTuiConfig,
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
+import { resolveAgentTypeForDir } from "../store/agentTypes.js";
 import {
   appendMemoryFact,
   augmentCompactPromptWithAnchors,
@@ -41,6 +42,18 @@ import {
   readIdentityFileText,
   writeSessionHandoff,
 } from "../store/memory.js";
+import {
+  buildFirstBreathGreeting,
+  commitPendingHatch,
+  formatHatchFullFiles,
+  getLatestPendingHatch,
+  getPendingHatch,
+  isOnboardingActive,
+  readOnboardingState,
+  skipOnboarding,
+  startConversationalOnboarding,
+} from "../store/onboarding.js";
+import { getActiveProfile } from "../store/profile.js";
 import { resolveAuxiliaryModel } from "../store/quota.js";
 import {
   addSchedule,
@@ -286,8 +299,83 @@ export async function dispatchSlashCommand(
       type: "PUSH_SYSTEM_NOTICE",
       text: soul
         ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
-        : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/setup identity` to seed one.",
+        : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/onboard` (chat hatch) or `/setup identity` to create one.",
     });
+    return { handled: true };
+  }
+  if (lower === "/onboard" || lower === "/hatch") {
+    const [subRaw, subArg] = arg.split(/\s+/);
+    const sub = (subRaw || "start").toLowerCase();
+
+    if (sub === "status") {
+      const stateInfo = readOnboardingState();
+      const active = isOnboardingActive();
+      const spec = resolveAgentTypeForDir();
+      const idSummary = buildIdentitySystemPromptAppend();
+      const pending = getLatestPendingHatch();
+      const lines = [
+        `Aeolus Onboarding (${spec.id} · ${active ? "active / BOOTSTRAP.md armed" : stateInfo?.status ?? "unseeded"})`,
+        `Core files: ${idSummary.filesLoaded.length > 0 ? idSummary.filesLoaded.map((f) => `${f.name} (${f.bytes}B)`).join(", ") : "(none yet)"}`,
+      ];
+      if (pending) {
+        lines.push(`Pending Hatch Card: ${pending.id} — run /onboard view or /onboard approve`);
+      }
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: lines.join("\n") });
+      return { handled: true };
+    }
+
+    if (sub === "view") {
+      const pending = subArg ? getPendingHatch(subArg) : getLatestPendingHatch();
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: pending
+          ? formatHatchFullFiles(pending)
+          : "No staged Hatch Card waiting right now. Run `/onboard` to start.",
+      });
+      return { handled: true };
+    }
+
+    if (sub === "approve" || sub === "activate") {
+      const pending = subArg ? getPendingHatch(subArg) : getLatestPendingHatch();
+      if (!pending) {
+        showToast("No staged Hatch Card waiting to activate", "info");
+        return { handled: true };
+      }
+      const res = commitPendingHatch(pending.id, { surface: "tui" });
+      if (res.ok) {
+        await startNewSession();
+      }
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      showToast(res.ok ? "Hatched & activated" : res.message, res.ok ? "success" : "warning");
+      return { handled: true };
+    }
+
+    if (sub === "skip") {
+      skipOnboarding(undefined, { surface: "tui" });
+      await startNewSession();
+      showToast("Onboarding skipped (BOOTSTRAP.md archived)", "info");
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: "✓ Onboarding skipped and BOOTSTRAP.md archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+      });
+      return { handled: true };
+    }
+
+    const agentType = sub === "start" || sub === "reset" ? subArg : sub;
+    const started = startConversationalOnboarding(undefined, {
+      agentType: agentType || undefined,
+      surface: "tui",
+    });
+    await startNewSession();
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text:
+        buildFirstBreathGreeting({ profile: getActiveProfile(), agentType: started.agentType }) +
+        (started.hadExistingIdentity
+          ? "\n\n(Your existing identity files stay untouched until you approve the new Hatch Card.)"
+          : ""),
+    });
+    showToast("First-Breath onboarding armed", "success");
     return { handled: true };
   }
   if (lower === "/handoff") {

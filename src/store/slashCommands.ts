@@ -222,6 +222,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/onboard",
+    usage: "[start|status|approve|view|skip]",
+    desc: "Start, review, or activate First-Breath conversational identity onboarding",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/handoff",
     usage: "[note]",
     desc: "Write a secret-redacted .agy/handoffs/ checkpoint for seamless continuation",

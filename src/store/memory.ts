@@ -3,15 +3,28 @@ import { join, relative, resolve } from "node:path";
 import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
 import { estimateTokens } from "../setup/identityTemplates.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
+import {
+  MAX_BOOTSTRAP_BYTES,
+  MAX_IDENTITY_BYTES,
+  MAX_MEMORY_BYTES,
+  MAX_SOUL_BYTES,
+  MAX_USER_BYTES,
+  resolveAgentTypeForDir,
+} from "./agentTypes.js";
 import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
+import { getActiveProfile } from "./profile.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
 
-export const MAX_SOUL_BYTES = 2048;
-export const MAX_USER_BYTES = 1536;
-export const MAX_MEMORY_BYTES = 2048;
-/** Total UTF-8 byte ceiling for the assembled `systemPromptAppend` (identity + platform hint). */
-export const MAX_SYSTEM_PROMPT_APPEND_BYTES = 6600;
+export {
+  MAX_BOOTSTRAP_BYTES,
+  MAX_IDENTITY_BYTES,
+  MAX_MEMORY_BYTES,
+  MAX_SOUL_BYTES,
+  MAX_USER_BYTES,
+};
+/** Total UTF-8 byte ceiling for the assembled `systemPromptAppend` (identity + runtime + platform hint). */
+export const MAX_SYSTEM_PROMPT_APPEND_BYTES = 7600;
 /** Byte ceiling for bundled `plugins/aeolus-guard/rules/AGENTS.md`. */
 export const MAX_RULES_AGENTS_BYTES = 1600;
 
@@ -131,6 +144,8 @@ export interface IdentityLoadResult {
   totalTokens: number;
   channel?: PromptChannel;
   warnings: string[];
+  agentType: string;
+  onboardingActive: boolean;
 }
 
 export interface BuildIdentityOptions {
@@ -139,11 +154,37 @@ export interface BuildIdentityOptions {
   cwd?: string;
 }
 
-const IDENTITY_BUDGETS: Array<{ name: "SOUL.md" | "USER.md" | "MEMORY.md"; maxBytes: number }> = [
-  { name: "SOUL.md", maxBytes: MAX_SOUL_BYTES },
-  { name: "USER.md", maxBytes: MAX_USER_BYTES },
-  { name: "MEMORY.md", maxBytes: MAX_MEMORY_BYTES },
-];
+function isBootstrapPendingForDir(dir: string): boolean {
+  const onboardingPath = join(dir, "onboarding.json");
+  if (!existsSync(onboardingPath)) return true;
+  try {
+    const parsed = JSON.parse(readFileSync(onboardingPath, "utf8")) as { status?: unknown };
+    return parsed.status !== "completed" && parsed.status !== "skipped";
+  } catch {
+    return true;
+  }
+}
+
+function buildAeolusRuntimeBlock(opts: {
+  agentType: string;
+  channel?: PromptChannel;
+  onboardingActive: boolean;
+}): string {
+  const profile = getActiveProfile();
+  const attrs = [
+    `harness="aeolus"`,
+    `agent_type="${opts.agentType}"`,
+    profile ? `profile="${profile}"` : null,
+    opts.channel ? `channel="${opts.channel}"` : null,
+    opts.onboardingActive ? `onboarding="active"` : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const note = opts.onboardingActive
+    ? "Running inside an un-hatched Aeolus instance. Follow <BOOTSTRAP.md> to co-create identity through conversation and emit <aeolus-hatch> for confirmation."
+    : "Running inside Aeolus, a first-party Antigravity (agy) autonomous harness.";
+  return `<AEOLUS_RUNTIME ${attrs}>\n${note}\n</AEOLUS_RUNTIME>`;
+}
 
 function trimToUtf8Bytes(text: string, maxBytes: number): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
@@ -157,10 +198,11 @@ function trimToUtf8Bytes(text: string, maxBytes: number): { text: string; trunca
 }
 
 /**
- * Loads `~/.gemini/aeolus/{SOUL.md,USER.md,MEMORY.md}` under strict byte/token ceilings,
+ * Loads active agent-type core files (`IDENTITY.md`, `SOUL.md`, `USER.md`, `MEMORY.md`,
+ * plus transient `BOOTSTRAP.md` while un-hatched) under strict byte/token ceilings,
  * enforces symlink containment and prompt-injection/Unicode-TAG scanning (warn+load for user
- * identity files; hard-skip symlink escapes), and optionally appends an immutable channel
- * `platformHints` block suitable for ACP `session/new` `systemPromptAppend`.
+ * identity files; hard-skip symlink escapes), and optionally appends immutable `<AEOLUS_RUNTIME>`
+ * and `<PLATFORM_HINT>` blocks suitable for ACP `session/new` `systemPromptAppend`.
  */
 export function buildIdentitySystemPromptAppend(
   dir = AEOLUS_DIR,
@@ -171,7 +213,9 @@ export function buildIdentitySystemPromptAppend(
   const warnings: string[] = [];
   let totalBytes = 0;
 
-  for (const spec of IDENTITY_BUDGETS) {
+  const agentTypeSpec = resolveAgentTypeForDir(dir);
+
+  for (const spec of agentTypeSpec.coreFiles) {
     const filePath = join(dir, spec.name);
     if (!existsSync(filePath)) continue;
 
@@ -203,6 +247,38 @@ export function buildIdentitySystemPromptAppend(
     totalBytes += bytes;
     filesLoaded.push({ name: spec.name, bytes, tokens, truncated });
     sections.push(`<${spec.name}>\n${text}\n</${spec.name}>`);
+  }
+
+  // Transient First-Breath onboarding file (`BOOTSTRAP.md`) — only loaded while onboarding is active
+  let onboardingActive = false;
+  const bootstrapPath = join(dir, "BOOTSTRAP.md");
+  if (existsSync(bootstrapPath) && isBootstrapPendingForDir(dir)) {
+    const containment = isContainedInDir(bootstrapPath, dir);
+    if (!containment.ok) {
+      warnings.push(`Blocked BOOTSTRAP.md: ${containment.reason ?? "outside identity directory"}`);
+    } else {
+      try {
+        const raw = readFileSync(bootstrapPath, "utf8").trim();
+        if (raw) {
+          const scan = scanPromptSecurity(raw);
+          if (!scan.safe) {
+            warnings.push(`BOOTSTRAP.md triggered security warning (${scan.findings.join(", ")})`);
+          }
+          const cleanRaw = scan.cleanedText.trim();
+          if (cleanRaw) {
+            const { text, truncated } = trimToUtf8Bytes(cleanRaw, MAX_BOOTSTRAP_BYTES);
+            const bytes = Buffer.byteLength(text, "utf8");
+            const tokens = estimateTokens(text);
+            totalBytes += bytes;
+            filesLoaded.push({ name: "BOOTSTRAP.md", bytes, tokens, truncated });
+            sections.push(`<BOOTSTRAP.md>\n${text}\n</BOOTSTRAP.md>`);
+            onboardingActive = true;
+          }
+        }
+      } catch {
+        // skip unreadable BOOTSTRAP.md
+      }
+    }
   }
 
   // Optional project-scoped memory (`.aeolus/memory/MEMORY.md`) & `CLAUDE.md` discovery
@@ -249,10 +325,18 @@ export function buildIdentitySystemPromptAppend(
       totalTokens: 0,
       channel,
       warnings,
+      agentType: agentTypeSpec.id,
+      onboardingActive: false,
     };
   }
 
-  const parts: string[] = [];
+  const runtimeBlock = buildAeolusRuntimeBlock({
+    agentType: agentTypeSpec.id,
+    channel,
+    onboardingActive,
+  });
+
+  const parts: string[] = [runtimeBlock];
   if (sections.length > 0) {
     parts.push(
       "Persistent operator identity & memory (loaded from ~/.gemini/aeolus/):\n\n" +
@@ -273,6 +357,8 @@ export function buildIdentitySystemPromptAppend(
     totalTokens: estimateTokens(append),
     channel,
     warnings,
+    agentType: agentTypeSpec.id,
+    onboardingActive,
   };
 }
 
@@ -327,7 +413,7 @@ export function appendMemoryFact(
 }
 
 export function readIdentityFileText(
-  name: "SOUL.md" | "USER.md" | "MEMORY.md",
+  name: "IDENTITY.md" | "SOUL.md" | "USER.md" | "MEMORY.md" | "BOOTSTRAP.md" | string,
   dir = AEOLUS_DIR,
 ): string | null {
   const filePath = join(dir, name);

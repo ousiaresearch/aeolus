@@ -11,6 +11,7 @@ import {
   type TokenGuardConfig,
 } from "../store/tokenGuardConfig.js";
 import type { SetupMode, SetupSectionId } from "./cliArgs.js";
+import { ensureBootstrapSeeded } from "../store/onboarding.js";
 import {
   AEOLUS_BACKUPS_DIR,
   CURRENT_CONFIG_VERSION,
@@ -145,7 +146,7 @@ export function createInitialSetupDraft(report: PreflightReport, reset = false):
     defaultMode: baseCfg.defaultMode ?? "default",
     pivotPreference: baseCfg.pivotPreference ?? "auto",
     pinPreset: reset ? "balanced" : report.plugin.configExists ? inferPinPreset(report.currentTokenGuard) : "balanced",
-    identityPreset: existingIdentity && !reset ? "blank" : "ousia-editorial",
+    identityPreset: existingIdentity && !reset ? "blank" : "conversational",
     overwriteIdentity: false,
     applyIdentity: false,
     importSources: reset ? [] : (baseCfg.importSources ?? detectedForeign),
@@ -275,6 +276,12 @@ export function commitSetupDraft(
         backupsDir,
       })
     : [];
+
+  // Always seed conversational First-Breath onboarding (`BOOTSTRAP.md`) on fresh instances
+  // unless the user explicitly chose the Blank Slate preset or already has core identity files.
+  if (draft.identityPreset !== "blank") {
+    ensureBootstrapSeeded(identityDir, { surface: "cli", now });
+  }
 
   return {
     config: nextConfig,

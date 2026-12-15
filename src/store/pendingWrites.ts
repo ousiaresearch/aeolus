@@ -31,7 +31,9 @@ export function classifyStagedWriteKind(targetPath: string): PendingWriteKind {
   const base = basename(targetPath).toUpperCase();
   if (base === "MEMORY.MD") return "memory";
   if (base === "SKILL.MD") return "skill";
-  if (base === "SOUL.MD" || base === "USER.MD") return "identity";
+  if (base === "IDENTITY.MD" || base === "SOUL.MD" || base === "USER.MD" || base === "BOOTSTRAP.MD") {
+    return "identity";
+  }
   return "other";
 }
 
@@ -81,10 +83,10 @@ export function listPendingWrites(
   if (!existsSync(dir)) return [];
   const entries: PendingWriteRecord[] = [];
   for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".json")) continue;
+    if (!name.startsWith("pw_") || !name.endsWith(".json")) continue;
     try {
       const parsed = JSON.parse(readFileSync(join(dir, name), "utf8")) as PendingWriteRecord;
-      if (!parsed || typeof parsed.id !== "string") continue;
+      if (!parsed || typeof parsed.id !== "string" || typeof parsed.targetPath !== "string") continue;
       if (!opts?.includeResolved && parsed.status !== "pending") continue;
       entries.push(parsed);
     } catch {
@@ -160,7 +162,7 @@ export function clearResolvedPendingWrites(pendingDir = PENDING_WRITES_DIR): num
   if (!existsSync(pendingDir)) return 0;
   let removed = 0;
   for (const name of readdirSync(pendingDir)) {
-    if (!name.endsWith(".json")) continue;
+    if (!name.startsWith("pw_") || !name.endsWith(".json")) continue;
     const p = join(pendingDir, name);
     try {
       const parsed = JSON.parse(readFileSync(p, "utf8")) as PendingWriteRecord;

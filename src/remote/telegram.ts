@@ -37,8 +37,28 @@ import {
   type GoalContract,
   type LoopState,
 } from "../store/autonomy.js";
+import { resolveAgentTypeForDir } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
+import { buildIdentitySystemPromptAppend } from "../store/memory.js";
+import {
+  buildFirstBreathGreeting,
+  commitPendingHatch,
+  formatHatchFullFiles,
+  formatHatchPreviewCard,
+  getLatestPendingHatch,
+  getPendingHatch,
+  isOnboardingActive,
+  parseHatchDirectives,
+  readOnboardingState,
+  skipOnboarding,
+  stagePendingHatch,
+  startConversationalOnboarding,
+  updatePendingHatchStatus,
+  type ParsedHatchResult,
+  type PendingHatchRecord,
+} from "../store/onboarding.js";
+import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
 import { buildPlanWorkflowPrompt, runColdBtwQuestion } from "../store/workflows.js";
@@ -283,6 +303,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "rollback", description: "List or restore shadow-git checkpoints" },
   { command: "memory", description: "View/save MEMORY.md or review pending writes" },
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
+  { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -2350,6 +2371,29 @@ export class TelegramGateway {
     const cmd = cmdToken.toLowerCase().split("@")[0];
     const arg = rest.join(" ").trim();
 
+    if (cmd === "/start" && isOnboardingActive()) {
+      const skipToken = this.callbackStore.register({
+        action: "hatch_skip",
+        payload: { hatchId: "" },
+        ownerUserId: senderUserId,
+        chatId,
+        threadId,
+        groupId: `onboard-start-${Date.now()}`,
+        oneShot: true,
+      });
+      await this.sendTextSafe(
+        chatId,
+        buildFirstBreathGreeting({ profile: getActiveProfile() }),
+        {
+          ...threadOpt,
+          reply_markup: {
+            inline_keyboard: [[{ text: "✕ Skip onboarding", callback_data: skipToken }]],
+          },
+        },
+      );
+      return;
+    }
+
     if (cmd === "/start" || cmd === "/help") {
       await this.sendTextSafe(
         chatId,
@@ -2373,7 +2417,7 @@ export class TelegramGateway {
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
           "- `/plan [task]` · `/artifact [name]` · `/sendfile <path>` · `/diff` · `/pr` · `/ci` · `/lsp`",
           "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
-          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>`",
+          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>` · `/onboard`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
           "",
           "**Cockpit & Daemon Ops**",
@@ -3215,6 +3259,108 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/onboard" || cmd === "/hatch") {
+      const [subRaw, subArg] = arg.split(/\s+/);
+      const sub = (subRaw || "start").toLowerCase();
+
+      if (sub === "status") {
+        const state = readOnboardingState();
+        const active = isOnboardingActive();
+        const spec = resolveAgentTypeForDir();
+        const identity = buildIdentitySystemPromptAppend();
+        const pending = getLatestPendingHatch();
+        const lines = [
+          "🌬 **Aeolus Onboarding Status**",
+          `- Agent type: \`${spec.id}\` (${spec.label})`,
+          `- State: \`${active ? "active (BOOTSTRAP.md armed)" : state?.status ?? "unseeded"}\``,
+          `- Core files: ${identity.filesLoaded.length > 0 ? identity.filesLoaded.map((f) => `\`${f.name}\` (${f.bytes}B)`).join(", ") : "_(none yet)_"}`,
+        ];
+        if (pending) {
+          lines.push(`- Pending Hatch Card: \`${pending.id}\` — run \`/onboard view\` or \`/onboard approve\``);
+        }
+        await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+        return;
+      }
+
+      if (sub === "view") {
+        const pending = subArg ? getPendingHatch(subArg) : getLatestPendingHatch();
+        if (!pending) {
+          await this.sendTextSafe(chatId, "No staged Hatch Card waiting right now. Run `/onboard` to start.", threadOpt);
+          return;
+        }
+        await this.sendTextSafe(chatId, this.scrub(formatHatchFullFiles(pending)), threadOpt);
+        return;
+      }
+
+      if (sub === "approve" || sub === "activate") {
+        const pending = subArg ? getPendingHatch(subArg) : getLatestPendingHatch();
+        if (!pending) {
+          await this.sendTextSafe(chatId, "No staged Hatch Card waiting to activate.", threadOpt);
+          return;
+        }
+        const commitRes = commitPendingHatch(pending.id, { surface: "telegram" });
+        if (commitRes.ok) {
+          const rot = await this.opts.bridge.newSession();
+          if (rot.ok) {
+            const sid = this.opts.bridge.getSnapshot().sessionId;
+            if (sid) this.setRouteSession(route.key, sid);
+          }
+        }
+        await this.sendTextSafe(chatId, commitRes.message, threadOpt);
+        return;
+      }
+
+      if (sub === "skip") {
+        skipOnboarding(undefined, { surface: "telegram" });
+        const rot = await this.opts.bridge.newSession();
+        if (rot.ok) {
+          const sid = this.opts.bridge.getSnapshot().sessionId;
+          if (sid) this.setRouteSession(route.key, sid);
+        }
+        await this.sendTextSafe(
+          chatId,
+          "✓ Onboarding skipped and `BOOTSTRAP.md` archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+          threadOpt,
+        );
+        return;
+      }
+
+      // Default: start / reset conversational First-Breath onboarding
+      const agentType = sub === "start" || sub === "reset" ? subArg : sub;
+      const started = startConversationalOnboarding(undefined, {
+        agentType: agentType || undefined,
+        surface: "telegram",
+      });
+      const rot = await this.opts.bridge.newSession();
+      if (rot.ok) {
+        const sid = this.opts.bridge.getSnapshot().sessionId;
+        if (sid) this.setRouteSession(route.key, sid);
+      }
+      const skipToken = this.callbackStore.register({
+        action: "hatch_skip",
+        payload: { hatchId: "" },
+        ownerUserId: senderUserId,
+        chatId,
+        threadId,
+        groupId: `onboard-cmd-${Date.now()}`,
+        oneShot: true,
+      });
+      const note = started.hadExistingIdentity
+        ? "\n\n_(Your existing identity files stay untouched until you approve the new Hatch Card.)_"
+        : "";
+      await this.sendTextSafe(
+        chatId,
+        `${buildFirstBreathGreeting({ profile: getActiveProfile(), agentType: started.agentType })}${note}`,
+        {
+          ...threadOpt,
+          reply_markup: {
+            inline_keyboard: [[{ text: "✕ Skip onboarding", callback_data: skipToken }]],
+          },
+        },
+      );
+      return;
+    }
+
     if (cmd === "/skills") {
       const snap = this.opts.bridge.getSnapshot();
       await this.sendTextSafe(chatId, this.scrub(handleSkillsSubcommand(arg, snap.cwd)), threadOpt);
@@ -3845,6 +3991,84 @@ export class TelegramGateway {
           });
           return;
         }
+        case "hatch_approve": {
+          const hatchId = String(rec.payload.hatchId ?? "");
+          const commitRes = commitPendingHatch(hatchId, { surface: "telegram" });
+          await this.answerCallbackSafe(cb.id, commitRes.ok ? "Hatched & activated" : "Unable to activate");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          if (commitRes.ok) {
+            const rot = await this.opts.bridge.newSession();
+            if (rot.ok) {
+              const sid = this.opts.bridge.getSnapshot().sessionId;
+              if (sid) this.setRouteSession(route.key, sid);
+            }
+          }
+          await this.sendTextSafe(rec.chatId, commitRes.message, {
+            threadId: rec.threadId,
+          });
+          return;
+        }
+        case "hatch_view": {
+          const hatchId = String(rec.payload.hatchId ?? "");
+          const pending = getPendingHatch(hatchId);
+          if (!pending) {
+            await this.answerCallbackSafe(cb.id, "Hatch Card expired", true);
+            return;
+          }
+          await this.answerCallbackSafe(cb.id, "Showing full files");
+          await this.sendTextSafe(rec.chatId, this.scrub(formatHatchFullFiles(pending)), {
+            threadId: rec.threadId,
+          });
+          return;
+        }
+        case "hatch_tweak": {
+          const hatchId = String(rec.payload.hatchId ?? "");
+          if (hatchId) {
+            updatePendingHatchStatus(hatchId, "tweaking");
+          }
+          await this.answerCallbackSafe(cb.id, "Tell me what to adjust");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          await this.sendTextSafe(
+            rec.chatId,
+            "✏️ Tell me what you'd like to tweak (name, vibe, preferences, or any file) and I'll propose an updated Hatch Card.",
+            { threadId: rec.threadId },
+          );
+          return;
+        }
+        case "hatch_skip": {
+          skipOnboarding(undefined, { surface: "telegram" });
+          await this.answerCallbackSafe(cb.id, "Onboarding skipped");
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          const rot = await this.opts.bridge.newSession();
+          if (rot.ok) {
+            const sid = this.opts.bridge.getSnapshot().sessionId;
+            if (sid) this.setRouteSession(route.key, sid);
+          }
+          await this.sendTextSafe(
+            rec.chatId,
+            "✓ Onboarding skipped and `BOOTSTRAP.md` archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+            { threadId: rec.threadId },
+          );
+          return;
+        }
       }
       return;
     }
@@ -4352,13 +4576,14 @@ export class TelegramGateway {
         return;
       }
 
-      // Extract optional `<aeolus-send-file path="..." />` directives & `<aeolus-choices>` card
+      // Extract optional `<aeolus-send-file>`, `<aeolus-choices>`, & `<aeolus-hatch>` directives
       const parsedFiles = parseSendFileDirectives(rawFinalText);
       const parsedChoices = parseStructuredChoices(parsedFiles.cleanText);
+      const parsedHatch = parseHatchDirectives(parsedChoices.cleanText);
       const finalText =
-        parsedChoices.cleanText ||
+        parsedHatch.cleanText ||
         parsedChoices.choices?.question ||
-        (parsedFiles.files.length > 0 ? "" : rawFinalText);
+        (parsedFiles.files.length > 0 || parsedHatch.found ? "" : rawFinalText);
       const scrubbed = this.scrub(finalText);
       const chunks = scrubbed ? chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN) : [];
 
@@ -4417,6 +4642,7 @@ export class TelegramGateway {
               });
             }
           }
+          await this.handleParsedHatchDirective(route, parsedHatch, this.activeOwnerUserId);
           this.resetStreamState();
           return;
         }
@@ -4519,6 +4745,9 @@ export class TelegramGateway {
         }
       }
 
+      // Handle `<aeolus-hatch>` onboarding proposals via staged confirmation card
+      await this.handleParsedHatchDirective(route, parsedHatch, this.activeOwnerUserId);
+
       if (pendingMultiState && finalMsgId !== null) {
         pendingMultiState.messageId = finalMsgId;
         this.multiChoices.set(pendingMultiState.groupId, pendingMultiState);
@@ -4545,6 +4774,95 @@ export class TelegramGateway {
         });
       }
     }
+  }
+
+  private async handleParsedHatchDirective(
+    route: TelegramRoute,
+    parsedHatch: ParsedHatchResult,
+    ownerUserId?: string,
+  ): Promise<void> {
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
+    if (parsedHatch.skipRequested) {
+      skipOnboarding(undefined, { surface: "telegram" });
+      const rot = await this.opts.bridge.newSession();
+      if (rot.ok) {
+        const sid = this.opts.bridge.getSnapshot().sessionId;
+        if (sid) this.setRouteSession(route.key, sid);
+      }
+      await this.sendTextSafe(
+        chatId,
+        "✓ Onboarding skipped and `BOOTSTRAP.md` archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+        threadOpt,
+      );
+      return;
+    }
+    if (parsedHatch.files.length > 0) {
+      const staged = stagePendingHatch(parsedHatch, { surface: "telegram" });
+      await this.sendHatchCard(route, staged, ownerUserId);
+    }
+  }
+
+  private async sendHatchCard(
+    route: TelegramRoute,
+    rec: PendingHatchRecord,
+    ownerUserId?: string,
+  ): Promise<void> {
+    const { chatId, threadId } = route;
+    const threadOpt = threadId !== undefined ? { threadId } : {};
+    const groupId = `hatch-${rec.id}`;
+    const approveToken = this.callbackStore.register({
+      action: "hatch_approve",
+      payload: { hatchId: rec.id },
+      ownerUserId,
+      chatId,
+      threadId,
+      groupId,
+      oneShot: true,
+    });
+    const viewToken = this.callbackStore.register({
+      action: "hatch_view",
+      payload: { hatchId: rec.id },
+      ownerUserId,
+      chatId,
+      threadId,
+      groupId,
+      oneShot: false,
+    });
+    const tweakToken = this.callbackStore.register({
+      action: "hatch_tweak",
+      payload: { hatchId: rec.id },
+      ownerUserId,
+      chatId,
+      threadId,
+      groupId,
+      oneShot: true,
+    });
+    const skipToken = this.callbackStore.register({
+      action: "hatch_skip",
+      payload: { hatchId: rec.id },
+      ownerUserId,
+      chatId,
+      threadId,
+      groupId,
+      oneShot: true,
+    });
+
+    await this.sendTextSafe(chatId, this.scrub(formatHatchPreviewCard(rec)), {
+      ...threadOpt,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "✓ Hatch & Activate", callback_data: approveToken },
+            { text: "👁 View Full Files", callback_data: viewToken },
+          ],
+          [
+            { text: "✏ Tweak", callback_data: tweakToken },
+            { text: "✕ Skip", callback_data: skipToken },
+          ],
+        ],
+      },
+    });
   }
 
   private async sendApprovalCard(route: TelegramRoute, approval: PendingApproval): Promise<void> {

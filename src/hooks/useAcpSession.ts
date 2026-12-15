@@ -17,6 +17,7 @@ import {
   type GuardianVerdict,
 } from "../store/guardian.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
+import { ensureBootstrapSeeded } from "../store/onboarding.js";
 import { suggestPivotModel } from "../store/quota.js";
 import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
 import type { ToastLevel } from "../ui/ToastHost.js";
@@ -222,6 +223,7 @@ export function useAcpSession({
           sess = await client.resumeSession(resumeSessionId, cwd);
         } else {
           dispatch({ type: "SET_ACTIVITY", activity: "connecting", note: "Opening session..." });
+          ensureBootstrapSeeded(undefined, { surface: "tui" });
           const identity = buildIdentitySystemPromptAppend(undefined, { channel: "tui" });
           sess = await client.newSession(cwd, identity.append);
         }
