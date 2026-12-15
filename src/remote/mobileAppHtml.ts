@@ -141,11 +141,27 @@ export function buildMobileAppHtml(): string {
     margin: 0 12px 8px; padding: 12px; border-radius: 12px;
     background: #1f170b; border: 1.5px solid var(--warn); flex-shrink: 0;
   }
-  .approval-title { font-weight: 700; color: var(--accent); margin-bottom: 6px; font-size: 13.5px; }
+  .approval-card.sev-high { background: #261014; border-color: var(--err); }
+  .approval-card.sev-low { background: #0e1d26; border-color: var(--ok); }
+  .approval-title { font-weight: 700; color: var(--accent); margin-bottom: 5px; font-size: 13.5px; }
+  .blast-line {
+    font-weight: 700; font-size: 13px; padding: 6px 9px; border-radius: 8px;
+    margin-bottom: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border);
+    line-height: 1.35;
+  }
+  .blast-line.sev-high { color: var(--err); border-color: var(--err); }
+  .blast-line.sev-medium { color: var(--warn); border-color: var(--warn); }
+  .blast-line.sev-low { color: var(--ok); border-color: var(--ok); }
+  .approval-guardian { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  details.approval-details { margin-bottom: 10px; }
+  details.approval-details summary {
+    cursor: pointer; font-size: 12.5px; color: var(--primary); font-weight: 600;
+    user-select: none; margin-bottom: 5px;
+  }
   .approval-payload {
-    max-height: 140px; overflow: auto; background: #090d16; border: 1px solid var(--border);
+    max-height: 180px; overflow: auto; background: #090d16; border: 1px solid var(--border);
     border-radius: 8px; padding: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px; white-space: pre-wrap; margin-bottom: 10px; user-select: text; -webkit-user-select: text;
+    font-size: 12px; white-space: pre-wrap; user-select: text; -webkit-user-select: text;
   }
   .approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .hatch-card {
@@ -627,13 +643,42 @@ export function buildMobileAppHtml(): string {
       ah.innerHTML = "";
       if (s.pendingApproval) {
         const ap = s.pendingApproval;
+        const br = ap.blastRadius || null;
+        const sev = br && br.severity ? br.severity : "medium";
         const card = document.createElement("div");
-        card.className = "approval-card";
-        const payloadText = typeof ap.rawInput === "string" ? ap.rawInput : JSON.stringify(ap.rawInput || {}, null, 2);
-        card.innerHTML = "<div class='approval-title'>⚠ Permission Required: " + esc(ap.title) + "</div><div class='approval-payload'>" + esc(payloadText) + "</div>";
+        card.className = "approval-card sev-" + sev;
+        const detail = ap.detailPreview || null;
+        const payloadText = detail && detail.body
+          ? detail.body
+          : (typeof ap.rawInput === "string" ? ap.rawInput : JSON.stringify(ap.rawInput || {}, null, 2));
+        let cardHtml = "<div class='approval-title'>⚠ Permission Required: " + esc(ap.title) + "</div>";
+        if (br && br.oneLine) {
+          cardHtml += "<div class='blast-line sev-" + esc(sev) + "'>" + esc(br.oneLine) + "</div>";
+        }
+        if (ap.guardianVerdict) {
+          const gv = ap.guardianVerdict;
+          cardHtml += "<div class='approval-guardian'>🛡 Guardian (" + esc(gv.decision) + " · " + esc(gv.risk) + "): " + esc(gv.reason || "") + "</div>";
+        }
+        if (payloadText) {
+          const summaryLabel = detail && detail.isPatch
+            ? ("👁 View Patch (" + esc(detail.headline || "diff") + ")")
+            : ("👁 View Details (" + esc((detail && detail.headline) || "payload") + ")");
+          const openAttr = (!detail || !detail.isPatch) && payloadText.length <= 100 && payloadText.indexOf("\\n") === -1 ? " open" : "";
+          const formattedBody = detail && detail.filetype === "diff"
+            ? payloadText.split("\\n").map((ln) => {
+                if (ln.startsWith("+") && !ln.startsWith("+++")) return "<span class='diff-add'>" + esc(ln) + "</span>";
+                if (ln.startsWith("-") && !ln.startsWith("---")) return "<span class='diff-del'>" + esc(ln) + "</span>";
+                return esc(ln);
+              }).join("\\n")
+            : esc(payloadText);
+          cardHtml += "<details class='approval-details'" + openAttr + "><summary>" + summaryLabel + "</summary><div class='approval-payload'>" + formattedBody + "</div></details>";
+        }
+        card.innerHTML = cardHtml;
         const actions = document.createElement("div");
         actions.className = "approval-actions";
+        let hasAlways = false;
         for (const opt of (ap.options || [])) {
+          if (opt.kind === "allow_always" || String(opt.optionId || "").toLowerCase().includes("always")) hasAlways = true;
           const b = document.createElement("button");
           const isDeny = opt.kind.includes("reject");
           b.className = "btn " + (isDeny ? "deny" : "ok");
@@ -641,6 +686,14 @@ export function buildMobileAppHtml(): string {
           b.textContent = opt.name;
           b.onclick = () => sendAction({ type: "permission", approvalId: ap.approvalId, optionId: opt.optionId });
           actions.appendChild(b);
+        }
+        if (!hasAlways && (ap.options || []).length > 0) {
+          const ab = document.createElement("button");
+          ab.className = "btn primary";
+          ab.type = "button";
+          ab.textContent = "✓ Always";
+          ab.onclick = () => sendAction({ type: "permission_always", approvalId: ap.approvalId });
+          actions.appendChild(ab);
         }
         card.appendChild(actions);
         ah.appendChild(card);

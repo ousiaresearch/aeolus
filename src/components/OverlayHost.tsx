@@ -137,6 +137,7 @@ export function OverlayHost({
     return (
       <PermissionModal
         request={state.pendingPermission}
+        cwd={cwd}
         theme={theme}
         syntaxStyle={syntaxStyle}
         terminalWidth={width}

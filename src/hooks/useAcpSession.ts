@@ -145,8 +145,10 @@ export function useAcpSession({
           client.respondPermission(req.rpcId, null);
           return;
         }
-        const denyRules = loadTokenGuardConfig().denyRules;
-        const staticHit = staticScreenPermission(req, { denyRules });
+        const tgCfg = loadTokenGuardConfig();
+        const denyRules = tgCfg.denyRules;
+        const allowRules = tgCfg.allowRules;
+        const staticHit = staticScreenPermission(req, { denyRules, allowRules, cwd });
         if (staticHit?.decision === "deny") {
           const denyOpt = req.options.find(
             (o) => o.kind?.includes("reject") || o.optionId.includes("reject"),
@@ -163,7 +165,7 @@ export function useAcpSession({
           return;
         }
         void (async () => {
-          const verdict = await evaluatePermissionGuardian(req, gMode, cwd, { denyRules });
+          const verdict = await evaluatePermissionGuardian(req, gMode, cwd, { denyRules, allowRules });
           if (cancelled) return;
           if (gMode === "smart" && verdict) {
             if (verdict.decision === "allow" && verdict.risk === "low") {

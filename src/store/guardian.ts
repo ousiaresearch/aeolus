@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AcpPermissionRequest } from "../acp/types.js";
+import { classifyBlastRadius, type BlastRadiusAssessment } from "./blastRadius.js";
 import { loadTuiConfig } from "./discovery.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 
@@ -11,6 +12,12 @@ export interface GuardianVerdict {
   risk: "low" | "medium" | "high";
   reason: string;
   source: "static" | "llm";
+  /** Deterministic blast-radius assessment attached when cwd is available. */
+  blastRadius?: BlastRadiusAssessment;
+  /** True when explicitly allowed by a user/repo declarative allowRule. */
+  matchedAllowRule?: boolean;
+  /** True when a static ask rule (e.g. Bash promptvars) must block even YOLO / Always auto-approval. */
+  blocksYolo?: boolean;
 }
 
 const GUARDIAN_SCHEMA = JSON.stringify({
@@ -437,13 +444,14 @@ export function staticScreenPermission(
     }
   }
 
-  // 5. Bash promptvars (${name@P} / PS4=) always require explicit human approval
+  // 5. Bash promptvars (${name@P} / PS4=) always require explicit human approval (even in YOLO)
   if (isShellCommand && BASH_PROMPTVARS_RE.test(sanitizedBody)) {
     return {
       decision: "ask",
       risk: "high",
       reason: "Bash promptvars (${...@P} / PS4) expansion requires explicit manual approval",
       source: "static",
+      blocksYolo: true,
     };
   }
 
@@ -456,33 +464,85 @@ export function staticScreenPermission(
         risk: "low",
         reason: `Matched declarative allow rule: ${allowedBy}`,
         source: "static",
+        matchedAllowRule: true,
       };
     }
   }
 
+  const blastRadius = options?.cwd ? classifyBlastRadius(request, options.cwd) : undefined;
+
   const kind = `${request.toolCall.title ?? ""} ${request.toolCall.kind ?? ""}`.toLowerCase();
   if (/(read_file|view_file|list_dir|find_by_name|grep_search)/.test(kind)) {
+    if (blastRadius && (blastRadius.touchesCredentials || blastRadius.boundary === "outside_workspace")) {
+      return {
+        decision: "ask",
+        risk: blastRadius.severity === "high" ? "high" : "medium",
+        reason: `Blast radius: ${blastRadius.askReason ?? "outside workspace or touches credentials"}`,
+        source: "static",
+        blastRadius,
+      };
+    }
     return {
       decision: "allow",
       risk: "low",
       reason: "Read-only workspace inspection tool",
       source: "static",
+      ...(blastRadius ? { blastRadius } : {}),
     };
   }
 
   if (isShellCommand) {
     const cmd = sanitizedBody.trim();
     if (cmd && !/[;&|`$<>\n]/.test(cmd) && SAFE_READ_CMD_RE.test(cmd)) {
+      if (blastRadius && (blastRadius.touchesCredentials || blastRadius.boundary === "outside_workspace")) {
+        return {
+          decision: "ask",
+          risk: blastRadius.severity === "high" ? "high" : "medium",
+          reason: `Blast radius: ${blastRadius.askReason ?? "outside workspace or touches credentials"}`,
+          source: "static",
+          blastRadius,
+        };
+      }
       return {
         decision: "allow",
         risk: "low",
         reason: "Read-only or local test/typecheck command without shell chaining",
         source: "static",
+        ...(blastRadius ? { blastRadius } : {}),
       };
     }
   }
 
   return null;
+}
+
+/**
+ * Enforces the blast-radius safety invariant on an evaluated verdict:
+ * if reversibility is unknown/irreversible, or the call leaves the workspace or touches credentials,
+ * `smart` mode defaults to `ask` rather than auto-approving (unless explicitly matched by user allowRules).
+ */
+export function applyBlastRadiusPolicy(
+  verdict: GuardianVerdict,
+  blastRadius: BlastRadiusAssessment,
+  mode: ApprovalGuardianMode,
+): GuardianVerdict {
+  const withBlast: GuardianVerdict = { ...verdict, blastRadius };
+  if (
+    mode === "smart" &&
+    verdict.decision === "allow" &&
+    !verdict.matchedAllowRule &&
+    blastRadius.requiresManualAsk
+  ) {
+    return {
+      ...withBlast,
+      decision: "ask",
+      risk: blastRadius.severity === "high" ? "high" : "medium",
+      reason: blastRadius.askReason
+        ? `Blast radius: ${blastRadius.askReason}`
+        : "Blast radius uncertain — defaulting to ask",
+    };
+  }
+  return withBlast;
 }
 
 /**
@@ -505,20 +565,27 @@ export async function evaluatePermissionGuardian(
 ): Promise<GuardianVerdict | null> {
   if (mode === "off") return null;
 
+  const blastRadius = classifyBlastRadius(request, cwd);
   const staticHit = staticScreenPermission(request, {
     denyRules: options?.denyRules,
     allowRules: options?.allowRules,
     cwd,
     supervisedDaemon: options?.supervisedDaemon,
   });
-  if (staticHit) return staticHit;
+  if (staticHit) return applyBlastRadiusPolicy(staticHit, blastRadius, mode);
   if (options?.skipLlm) {
-    return {
-      decision: "ask",
-      risk: "medium",
-      reason: "Manual review recommended",
-      source: "static",
-    };
+    return applyBlastRadiusPolicy(
+      {
+        decision: "ask",
+        risk: blastRadius.severity,
+        reason: blastRadius.askReason
+          ? `Blast radius: ${blastRadius.askReason}`
+          : "Manual review recommended",
+        source: "static",
+      },
+      blastRadius,
+      mode,
+    );
   }
 
   const prompt = buildGuardianPrompt(request, cwd);
@@ -594,13 +661,18 @@ export async function evaluatePermissionGuardian(
         ? parsed.reason.trim().slice(0, 180)
         : "Evaluated by Gemini 4 Hydrogen guardian";
 
-    return { decision, risk, reason, source: "llm" };
+    return applyBlastRadiusPolicy(
+      { decision, risk, reason, source: "llm" },
+      blastRadius,
+      mode,
+    );
   } catch {
     return {
       decision: "ask",
-      risk: "medium",
+      risk: blastRadius.severity === "high" ? "high" : "medium",
       reason: "Guardian timed out — manual approval required",
       source: "static",
+      blastRadius,
     };
   }
 }

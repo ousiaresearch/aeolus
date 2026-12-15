@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { pathToFiletype, type SelectOption, type SyntaxStyle } from "@opentui/core";
+import { type SelectOption, type SyntaxStyle } from "@opentui/core";
 import { useKeyboard } from "@opentui/react";
 import type { AcpPermissionRequest } from "../acp/types.js";
+import { buildApprovalDetailPreview, classifyBlastRadius } from "../store/blastRadius.js";
 import type { GuardianVerdict } from "../store/guardian.js";
 import type { AgyTheme } from "../themes/types.js";
 import { ModalFrame } from "../ui/ModalFrame.js";
@@ -10,6 +11,7 @@ const STEER_OPTION_ID = "__steer_tell_agy__";
 
 interface PermissionModalProps {
   request: AcpPermissionRequest;
+  cwd?: string;
   theme: AgyTheme;
   syntaxStyle?: SyntaxStyle | null;
   terminalWidth?: number;
@@ -18,62 +20,20 @@ interface PermissionModalProps {
   onSteer?: (instruction: string) => void;
 }
 
-function classifyRisk(title?: string, kind?: string): {
-  level: "high" | "medium" | "low";
-  label: string;
-} {
+function classifyActionBadge(title?: string, kind?: string): string {
   const hay = `${title ?? ""} ${kind ?? ""}`.toLowerCase();
   if (/(exec|command|shell|bash|run_|delete|remove|kill|sudo|rm\b)/.test(hay)) {
-    return { level: "high", label: "EXECUTE" };
+    return "EXECUTE";
   }
   if (/(write|edit|patch|create|modify|save|install)/.test(hay)) {
-    return { level: "medium", label: "WRITE" };
+    return "WRITE";
   }
-  return { level: "low", label: "TOOL" };
-}
-
-function formatPermissionPayload(rawInput: unknown): {
-  headline?: string;
-  body: string;
-  filetype: string;
-} {
-  if (!rawInput) return { body: "", filetype: "json" };
-  if (typeof rawInput === "object" && rawInput !== null) {
-    const obj = rawInput as Record<string, unknown>;
-    const cmd = obj.CommandLine ?? obj.command ?? obj.cmd;
-    if (typeof cmd === "string" && cmd.trim()) {
-      const rest = Object.entries(obj).filter(
-        ([k]) => k !== "CommandLine" && k !== "command" && k !== "cmd",
-      );
-      const meta =
-        rest.length > 0
-          ? "\n# " + rest.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join("  ")
-          : "";
-      return {
-        headline: "Command Preview (full, scrollable):",
-        body: `${cmd}${meta}`,
-        filetype: "bash",
-      };
-    }
-    const targetPath = obj.Path ?? obj.path ?? obj.TargetFile ?? obj.filePath;
-    const codeText = obj.Replacement ?? obj.Content ?? obj.content;
-    if (typeof targetPath === "string" && typeof codeText === "string" && codeText.trim()) {
-      return {
-        headline: `File Preview: ${targetPath}`,
-        body: codeText,
-        filetype: pathToFiletype(targetPath) ?? "text",
-      };
-    }
-    return {
-      body: JSON.stringify(rawInput, null, 2),
-      filetype: "json",
-    };
-  }
-  return { body: String(rawInput), filetype: "bash" };
+  return "TOOL";
 }
 
 export function PermissionModal({
   request,
+  cwd = process.cwd(),
   theme,
   syntaxStyle = null,
   terminalWidth = 100,
@@ -84,6 +44,7 @@ export function PermissionModal({
   const p = theme.palette;
   const [steeringMode, setSteeringMode] = useState(false);
   const [steerText, setSteerText] = useState("");
+  const [showDetails, setShowDetails] = useState(true);
 
   const opts =
     request.options.length > 0
@@ -128,6 +89,10 @@ export function PermissionModal({
       setSteeringMode(true);
       return;
     }
+    if (key.name === "d") {
+      setShowDetails((v) => !v);
+      return;
+    }
     if (key.name === "y") {
       const allow =
         opts.find((o) => o.kind?.includes("allow") || o.optionId.includes("allow")) ?? opts[0];
@@ -158,11 +123,18 @@ export function PermissionModal({
     });
   }
 
-  const risk = classifyRisk(request.toolCall.title, request.toolCall.kind);
+  const blast = guardianVerdict?.blastRadius ?? classifyBlastRadius(request, cwd);
+  const actionBadge = classifyActionBadge(request.toolCall.title, request.toolCall.kind);
+  const riskLevel =
+    guardianVerdict?.risk === "high" || blast.severity === "high"
+      ? "high"
+      : guardianVerdict?.risk === "medium" || blast.severity === "medium"
+        ? "medium"
+        : "low";
   const borderColor =
-    risk.level === "high" ? p.error : risk.level === "medium" ? p.warning : p.info;
-  const payload = formatPermissionPayload(request.toolCall.rawInput);
-  const modalW = Math.min(76, Math.max(50, terminalWidth - 8));
+    riskLevel === "high" ? p.error : riskLevel === "medium" ? p.warning : p.success;
+  const payload = buildApprovalDetailPreview(request.toolCall.rawInput, cwd);
+  const modalW = Math.min(80, Math.max(54, terminalWidth - 8));
 
   const guardianColor =
     guardianVerdict?.risk === "high"
@@ -181,23 +153,41 @@ export function PermissionModal({
       bottomTitle={
         steeringMode
           ? " STEER MODE · Enter send instruction · Esc back to options "
-          : ` ${risk.label} · 1-${selectOptions.length} pick · y allow${hasAlways ? " · a always" : ""}${canSteer ? " · t tell AGY" : ""} · n/Esc deny `
+          : ` ${actionBadge} · 1-${selectOptions.length} pick · y allow${hasAlways ? " · a always" : ""}${canSteer ? " · t tell AGY" : ""} · d ${showDetails ? "hide" : "show"} patch · n/Esc deny `
       }
     >
-      <box flexDirection="row" justifyContent="space-between" width="100%">
-        <text>
-          <span fg={p.textBright}>
-            <strong>{request.toolCall.title || request.toolCall.kind || "Agent Tool Call"}</strong>
-          </span>
-          {request.toolCall.kind ? (
-            <span fg={p.accent}>{` [${request.toolCall.kind}]`}</span>
-          ) : null}
-        </text>
-        <text wrapMode="none">
-          <span fg={borderColor}>
-            <strong>{`[${risk.label}]`}</strong>
-          </span>
-        </text>
+      <box flexDirection="column" width="100%" gap={0} flexShrink={0}>
+        <box flexDirection="row" justifyContent="space-between" width="100%" flexShrink={0}>
+          <text>
+            <span fg={p.textBright}>
+              <strong>{request.toolCall.title || request.toolCall.kind || "Agent Tool Call"}</strong>
+            </span>
+            {request.toolCall.kind ? (
+              <span fg={p.accent}>{` [${request.toolCall.kind}]`}</span>
+            ) : null}
+          </text>
+          <text wrapMode="none">
+            <span fg={borderColor}>
+              <strong>{`[${actionBadge}]`}</strong>
+            </span>
+          </text>
+        </box>
+
+        {/* Primary 1-line Blast Radius summary — read first under approval fatigue */}
+        <box
+          flexDirection="row"
+          width="100%"
+          backgroundColor={p.bgElement}
+          paddingLeft={1}
+          paddingRight={1}
+          flexShrink={0}
+        >
+          <text wrapMode="none">
+            <span fg={borderColor}>
+              <strong>{blast.oneLine}</strong>
+            </span>
+          </text>
+        </box>
       </box>
 
       {guardianVerdict ? (
@@ -218,8 +208,8 @@ export function PermissionModal({
         </box>
       ) : null}
 
-      {/* Full, scrollable payload — never silently truncates risky tail args */}
-      {payload.body ? (
+      {/* Full, scrollable patch/command payload — toggleable with `d` */}
+      {payload.body && showDetails ? (
         <box
           flexDirection="column"
           backgroundColor={p.bg}
@@ -229,7 +219,7 @@ export function PermissionModal({
           paddingLeft={1}
           paddingRight={1}
           maxHeight={11}
-          title={payload.headline ? ` ${payload.headline} ` : " Arguments (scrollable) "}
+          title={payload.headline ? ` ${payload.headline} (d to hide) ` : " Arguments (scrollable) "}
           titleColor={p.textMuted}
         >
           <scrollbox maxHeight={9} backgroundColor={p.bg}>
@@ -243,11 +233,16 @@ export function PermissionModal({
             ) : (
               payload.body.split("\n").map((line, i) => {
                 const isComment = line.trimStart().startsWith("#");
-                const color = isComment
-                  ? p.syntaxComment
-                  : payload.filetype === "bash"
-                    ? p.textBright
-                    : p.text;
+                const color =
+                  payload.filetype === "diff" && line.startsWith("+")
+                    ? p.success
+                    : payload.filetype === "diff" && line.startsWith("-")
+                      ? p.error
+                      : isComment
+                        ? p.syntaxComment
+                        : payload.filetype === "bash"
+                          ? p.textBright
+                          : p.text;
                 return (
                   <text key={i}>
                     <span fg={color}>{line}</span>
@@ -257,6 +252,10 @@ export function PermissionModal({
             )}
           </scrollbox>
         </box>
+      ) : payload.body ? (
+        <text>
+          <span fg={p.textMuted}>{`▸ ${payload.headline} hidden — press d to inspect`}</span>
+        </text>
       ) : null}
 
       {steeringMode ? (
@@ -292,7 +291,7 @@ export function PermissionModal({
         </box>
       ) : (
         <box
-          height={Math.min(12, selectOptions.length * 2 + 2)}
+          height={Math.min(10, selectOptions.length * 2)}
           flexShrink={0}
           backgroundColor={p.bgPanel}
         >

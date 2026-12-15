@@ -3859,6 +3859,35 @@ export class TelegramGateway {
           await this.answerCallbackSafe(cb.id, res.message);
           return;
         }
+        case "approval_details": {
+          const approvalId = String(rec.payload.approvalId ?? "");
+          const pending = this.opts.bridge.getSnapshot().pendingApproval;
+          if (!pending || pending.approvalId !== approvalId) {
+            await this.answerCallbackSafe(cb.id, "Already resolved or expired");
+            return;
+          }
+          await this.answerCallbackSafe(cb.id, "Sending full details…");
+          const detail = pending.detailPreview;
+          const fullBody = this.scrub(
+            detail?.body ||
+              (typeof pending.rawInput === "string"
+                ? pending.rawInput
+                : JSON.stringify(pending.rawInput ?? {}, null, 2)),
+          ).trim();
+          const lang = detail?.filetype === "diff" ? "diff" : detail?.filetype === "bash" ? "bash" : "json";
+          const header = `🔍 **${detail?.headline ?? pending.title}**`;
+          const maxBody = 3200;
+          const clipped =
+            fullBody.length > maxBody
+              ? `${fullBody.slice(0, maxBody).trimEnd()}\n… (+${fullBody.length - maxBody} chars)`
+              : fullBody;
+          await this.sendTextSafe(
+            rec.chatId,
+            `${header}\n\`\`\`${lang}\n${clipped || "(empty)"}\n\`\`\``,
+            { threadId: rec.threadId },
+          );
+          return;
+        }
         case "deny_steer": {
           const approvalId = String(rec.payload.approvalId ?? "");
           const title = String(rec.payload.title ?? "tool");
@@ -4881,9 +4910,12 @@ export class TelegramGateway {
   private async sendApprovalCard(route: TelegramRoute, approval: PendingApproval): Promise<void> {
     const { chatId, threadId } = route;
     const threadOpt = threadId !== undefined ? { threadId } : {};
-    let fenceLang = "json";
+    const detail = approval.detailPreview;
+    let fenceLang = detail?.filetype === "diff" ? "diff" : detail?.filetype === "bash" ? "bash" : "json";
     let rawPayload: string;
-    if (typeof approval.rawInput === "string") {
+    if (detail?.body) {
+      rawPayload = detail.body;
+    } else if (typeof approval.rawInput === "string") {
       fenceLang = "bash";
       rawPayload = approval.rawInput;
     } else if (approval.rawInput && typeof approval.rawInput === "object") {
@@ -4914,9 +4946,20 @@ export class TelegramGateway {
       preview = `${preview}\n… (+${omitted} chars)`;
     }
 
+    const headerLines: string[] = [`**Permission Required** · \`${approval.title}\``];
+    if (approval.blastRadius?.oneLine) {
+      headerLines.push(`**${this.scrub(approval.blastRadius.oneLine)}**`);
+    }
+    if (approval.guardianVerdict) {
+      const gv = approval.guardianVerdict;
+      headerLines.push(
+        `🛡 Guardian (\`${gv.decision}\` · \`${gv.risk}\`): ${this.scrub(gv.reason)}`,
+      );
+    }
+
     const cardText = preview
-      ? `**Permission Required** · \`${approval.title}\`\n\`\`\`${fenceLang}\n${preview}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`
-      : `**Permission Required** · \`${approval.title}\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
+      ? `${headerLines.join("\n")}\n\`\`\`${fenceLang}\n${preview}\n\`\`\`\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`
+      : `${headerLines.join("\n")}\n_Tap a button or reply \`y\` / \`always\` / \`n\`._`;
 
     const row: Array<{ text: string; callback_data: string }> = approval.options.map((opt, idx) => ({
       text: opt.name.slice(0, 24),
@@ -4947,6 +4990,19 @@ export class TelegramGateway {
     }
     if (row.length === 0) {
       row.push({ text: "Deny", callback_data: `ap:${approval.approvalId}:deny` });
+    }
+    if (truncated || detail?.isPatch) {
+      row.push({
+        text: detail?.isPatch ? "👁 View Patch" : "👁 Full Details",
+        callback_data: this.callbackStore.register({
+          action: "approval_details",
+          payload: { approvalId: approval.approvalId },
+          chatId,
+          threadId,
+          oneShot: false,
+          ttlMs: 10 * 60_000,
+        }),
+      });
     }
     row.push({
       text: "💬 Deny & Steer…",

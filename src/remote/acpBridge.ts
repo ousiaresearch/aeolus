@@ -41,6 +41,12 @@ import {
   type CacheWarmthSnapshot,
   type PromptCacheClockState,
 } from "../store/cacheClock.js";
+import {
+  buildApprovalDetailPreview,
+  classifyBlastRadius,
+  type ApprovalDetailPreview,
+  type BlastRadiusAssessment,
+} from "../store/blastRadius.js";
 import { loadTuiConfig, saveTuiConfig } from "../store/discovery.js";
 import {
   evaluatePermissionGuardian,
@@ -88,6 +94,8 @@ export interface PendingApproval {
   rawInput?: unknown;
   options: Array<{ optionId: string; name: string; kind: string }>;
   guardianVerdict?: GuardianVerdict | null;
+  blastRadius?: BlastRadiusAssessment;
+  detailPreview?: ApprovalDetailPreview;
   createdAt: number;
 }
 
@@ -937,6 +945,14 @@ export class RemoteAcpBridge {
     }
   }
 
+  private resolveAllowRules(): string[] {
+    try {
+      return loadTokenGuardConfig().allowRules ?? [];
+    } catch {
+      return [];
+    }
+  }
+
   private presentPermissionRequest(
     req: AcpPermissionRequest,
     guardianVerdict: GuardianVerdict | null = null,
@@ -946,6 +962,19 @@ export class RemoteAcpBridge {
     const scrubbedInput = this.opts.redactOutputs
       ? redactUnknownSecrets(req.toolCall.rawInput)
       : req.toolCall.rawInput;
+    const rawBlast = guardianVerdict?.blastRadius ?? classifyBlastRadius(req, this.opts.cwd);
+    const blastRadius: BlastRadiusAssessment = {
+      ...rawBlast,
+      what: this.scrub(rawBlast.what),
+      oneLine: this.scrub(rawBlast.oneLine),
+      ...(rawBlast.askReason ? { askReason: this.scrub(rawBlast.askReason) } : {}),
+    };
+    const rawDetail = buildApprovalDetailPreview(scrubbedInput, this.opts.cwd);
+    const detailPreview: ApprovalDetailPreview = {
+      ...rawDetail,
+      headline: this.scrub(rawDetail.headline),
+      body: this.scrub(rawDetail.body),
+    };
     const approval: PendingApproval = {
       approvalId,
       rpcId: req.rpcId,
@@ -958,6 +987,8 @@ export class RemoteAcpBridge {
         kind: o.kind ?? "allow_once",
       })),
       guardianVerdict,
+      blastRadius,
+      detailPreview,
       createdAt: Date.now(),
     };
     this.state.pendingApproval = approval;
@@ -987,11 +1018,17 @@ export class RemoteAcpBridge {
     }
 
     const denyRules = this.resolveDenyRules();
+    const allowRules = this.resolveAllowRules();
     const supervisedDaemon = this.opts.supervisedDaemon;
 
     // 2. Always-on 0ms static hard-deny floor + user denyRules + supervised-daemon self-kill guard
     //    (cannot be bypassed even if guardianMode is "off" or session "always" is set).
-    const staticHit = staticScreenPermission(req, { denyRules, supervisedDaemon });
+    const staticHit = staticScreenPermission(req, {
+      denyRules,
+      allowRules,
+      cwd: this.opts.cwd,
+      supervisedDaemon,
+    });
     if (staticHit?.decision === "deny") {
       this.client?.respondPermission(req.rpcId, null);
       this.emit({
@@ -1002,9 +1039,9 @@ export class RemoteAcpBridge {
       return;
     }
 
-    // 2.4 Private-DM YOLO mode: auto-approve non-blocked tool calls
-    //     (never overrides ESTOP, hard-deny floor, user denyRules, supervised-daemon guard, or promptvars `ask`).
-    if (this.state.yolo && staticHit?.decision !== "ask") {
+    // 2.4 Private-DM YOLO mode: pure YOLO auto-approval for non-blocked tool calls
+    //     (only blocked by ESTOP, hard-deny floor, user denyRules, supervised-daemon guard, and promptvars).
+    if (this.state.yolo && !staticHit?.blocksYolo) {
       const allowOpt =
         req.options.find((o) => o.kind === "allow_once" || Boolean(o.kind?.includes("allow"))) ??
         req.options[0];
@@ -1019,8 +1056,8 @@ export class RemoteAcpBridge {
       }
     }
 
-    // 2.5 Session-scoped "Always" allowlist (never overrides hard-deny, ESTOP, promptvars `ask`, or subshells)
-    if (staticHit?.decision !== "ask" && this.alwaysAllowedKeys.size > 0) {
+    // 2.5 Session-scoped "Always" allowlist (never overrides hard-deny, ESTOP, promptvars, or subshells)
+    if (!staticHit?.blocksYolo && this.alwaysAllowedKeys.size > 0) {
       const derived = deriveAlwaysAllowKeys({
         title: req.toolCall.title,
         kind: req.toolCall.kind,
@@ -1050,7 +1087,7 @@ export class RemoteAcpBridge {
     // 3. Smart guardian mode: auto-allow verified low-risk calls or escalate/deny via LLM classifier
     if (this.opts.guardianMode === "smart") {
       const evaluator = this.opts.evaluateGuardian ?? evaluatePermissionGuardian;
-      void evaluator(req, "smart", this.opts.cwd, { denyRules, supervisedDaemon })
+      void evaluator(req, "smart", this.opts.cwd, { denyRules, allowRules, supervisedDaemon })
         .then((verdict) => {
           if (this.closed) return;
           if (isEstopActive(this.opts.estopPath)) {

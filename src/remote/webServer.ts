@@ -292,6 +292,8 @@ async function dispatchRemoteAction(
         String(payload.approvalId ?? ""),
         payload.optionId ? String(payload.optionId) : null,
       );
+    case "permission_always":
+      return bridge.approveAlways(String(payload.approvalId ?? ""));
     case "model":
       return bridge.setModel(String(payload.modelId ?? ""));
     case "mode":

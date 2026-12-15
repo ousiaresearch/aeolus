@@ -27,6 +27,7 @@ export type CallbackActionKind =
   | "status_action"
   | "daemon_restart"
   | "approval_always"
+  | "approval_details"
   | "deny_steer"
   | "choice_select"
   | "choice_toggle"
