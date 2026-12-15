@@ -33,6 +33,7 @@ import { AgentsDockModal } from "./AgentsDockModal.js";
 import { ArtifactReviewModal } from "./ArtifactReviewModal.js";
 import { CommandPalette } from "./CommandPalette.js";
 import { CuratorModal } from "./CuratorModal.js";
+import { FleetPacksModal } from "./FleetPacksModal.js";
 import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { DiffDrawer } from "./DiffDrawer.js";
 import { DoctorModal } from "./DoctorModal.js";
@@ -442,6 +443,20 @@ export function OverlayHost({
           onStopAllFanOut={() => {
             void onStopAllFanOut();
           }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "fleet":
+    case "packs":
+      return (
+        <FleetPacksModal
+          theme={theme}
+          terminalWidth={width}
+          cwd={cwd}
+          initialTab={state.activeOverlay === "packs" ? "packs" : "fleet"}
+          showToast={showToast}
+          onPushNotice={(text) => dispatch({ type: "PUSH_SYSTEM_NOTICE", text })}
+          onInsertPromptDraft={onInsertPromptDraft}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />
       );

@@ -17,12 +17,22 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
+import {
+  listFleetProfiles,
+  setFleetAgentPaused,
+  spawnFleetAgent,
+} from "../store/fleet.js";
 import {
   formatFleetRelayHistory,
   readFleetRelayAudit,
   runFleetRelay,
 } from "../store/fleetRelay.js";
-import { applyPackCommand } from "../store/packs.js";
+import {
+  applyPackCommand,
+  listInstalledPacks,
+  scanSpecialistPack,
+} from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
@@ -495,6 +505,28 @@ async function dispatchRemoteAction(
       const limit = typeof payload.limit === "number" ? payload.limit : 15;
       return { ok: true, message: formatFleetRelayHistory(readFleetRelayAudit(dir, limit)) };
     }
+    case "fleet_pause": {
+      const profile = typeof payload.profile === "string" ? payload.profile.trim() : "";
+      const paused = Boolean(payload.paused);
+      if (!profile) return { ok: false, message: "Usage: fleet_pause requires `profile`." };
+      return setFleetAgentPaused(profile, paused);
+    }
+    case "fleet_spawn": {
+      const snap = bridge.getSnapshot();
+      const packSource = typeof payload.packSource === "string" ? payload.packSource.trim() : "";
+      const agentType = typeof payload.agentType === "string" ? payload.agentType.trim() : "";
+      const name = typeof payload.name === "string" ? payload.name.trim() : undefined;
+      if (!packSource && !agentType) {
+        return { ok: false, message: "Usage: fleet_spawn requires `packSource` or `agentType`." };
+      }
+      const res = await spawnFleetAgent({
+        agentType: packSource ? "" : agentType,
+        name,
+        packSource: packSource || undefined,
+        cwd: snap.cwd,
+      });
+      return { ok: res.ok, message: res.message };
+    }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
   }
@@ -762,6 +794,72 @@ export function createMobileWebFetchHandler(opts: {
       return wrap(
         Response.json(
           { ok: true, artifacts },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/fleet" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const profiles = listFleetProfiles({ cwd: snap.cwd });
+      const relays = readFleetRelayAudit(dir, 15);
+      return wrap(
+        Response.json(
+          { ok: true, profiles, relays },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/packs" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const installed = listInstalledPacks();
+      const installedIds = new Set(installed.map((i) => i.manifest.id));
+      const builtinIds = new Set(BUILTIN_STARTER_PACKS.map((b) => b.id));
+      const manifests = [
+        ...BUILTIN_STARTER_PACKS.map((m) => ({ manifest: m, builtin: true })),
+        ...installed
+          .filter((i) => !builtinIds.has(i.manifest.id))
+          .map((i) => ({ manifest: i.manifest, builtin: false })),
+      ];
+      const packs = manifests.map(({ manifest, builtin }) => {
+        const report = scanSpecialistPack(manifest, { profileDir: dir, cwd: snap.cwd });
+        const domainFile = manifest.agent.coreFiles
+          .map((f) => f.name)
+          .find((n) => !["IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"].includes(n));
+        return {
+          id: manifest.id,
+          version: manifest.version,
+          name: manifest.name,
+          icon: manifest.icon,
+          tagline: manifest.tagline,
+          builtin,
+          installed: installedIds.has(manifest.id),
+          domainFile: domainFile ?? null,
+          verdict: report.verdict,
+          tools: report.tools,
+          suggestedProfile: manifest.agent.defaults?.suggestedProfile ?? manifest.id,
+        };
+      });
+      return wrap(
+        Response.json(
+          { ok: true, packs },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );

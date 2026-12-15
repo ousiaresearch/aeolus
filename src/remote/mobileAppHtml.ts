@@ -295,6 +295,8 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="onboard">/onboard</button>
     <button class="chip" data-action="presence">/presence</button>
     <button class="chip" data-action="voice">/voice</button>
+    <button class="chip" data-sheet="fleet">🛰 fleet</button>
+    <button class="chip" data-sheet="packs">📦 packs</button>
     <button class="chip" data-sheet="models">models</button>
     <button class="chip" data-sheet="sessions">sessions</button>
     <button class="chip" data-sheet="artifacts">artifacts</button>
@@ -1045,8 +1047,143 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "artifacts") {
       sc.innerHTML = "<h3>Session Artifacts (/artifact)</h3><p style='color:var(--muted);font-size:12px'>Loading artifacts…</p>";
       loadArtifactsSheet(sc);
+    } else if (kind === "fleet") {
+      sc.innerHTML = "<h3>🛰 Aeolus Fleet &amp; Relay</h3><p style='color:var(--muted);font-size:12px'>Loading fleet profiles…</p>";
+      loadFleetSheet(sc);
+    } else if (kind === "packs") {
+      sc.innerHTML = "<h3>📦 Specialist Packs</h3><p style='color:var(--muted);font-size:12px'>Loading starter &amp; installed packs…</p>";
+      loadPacksSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
+  }
+
+  async function loadFleetSheet(sc) {
+    try {
+      const res = await fetch("/api/fleet", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>🛰 Fleet</h3><p style='color:var(--err)'>Failed to load fleet.</p>"; return; }
+      const data = await res.json();
+      const profiles = data.profiles || [];
+      const relays = data.relays || [];
+      sc.innerHTML = "<h3>🛰 Aeolus Fleet (" + profiles.length + ")</h3>";
+      if (!profiles.length) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No profiles found yet. Open 📦 Packs to spawn a specialist.</p>";
+      } else {
+        for (const p of profiles) {
+          const row = document.createElement("div");
+          row.className = "sheet-row";
+          row.style.flexDirection = "column";
+          row.style.alignItems = "stretch";
+          row.style.gap = "6px";
+          const dot = p.estopActive ? "⏸" : p.daemonAlive ? "●" : "○";
+          const title = p.identityName ? (p.identityName + " (" + p.profile + ")") : p.profile;
+          const status = p.estopActive ? "PAUSED" : p.daemonAlive ? ("LIVE :" + p.webPort) : ("IDLE :" + p.webPort);
+          const top = document.createElement("div");
+          top.style.display = "flex";
+          top.style.justifyContent = "space-between";
+          top.style.alignItems = "center";
+          top.innerHTML = "<span><strong>" + esc(dot + " " + title) + "</strong> <span style='color:var(--muted);font-size:11.5px'>" + esc(p.agentTypeIcon + " " + p.agentType) + "</span></span><span style='color:var(--muted);font-size:11.5px'>" + esc(status) + "</span>";
+          row.appendChild(top);
+          const acts = document.createElement("div");
+          acts.style.display = "flex";
+          acts.style.gap = "6px";
+          const pauseBtn = document.createElement("button");
+          pauseBtn.className = "btn";
+          pauseBtn.style.fontSize = "11.5px";
+          pauseBtn.textContent = p.estopActive ? "▶ Unpause" : "⏸ Pause";
+          pauseBtn.onclick = async (ev) => {
+            ev.stopPropagation();
+            await sendAction({ type: "fleet_pause", profile: p.profile, paused: !p.estopActive });
+            loadFleetSheet(sc);
+          };
+          acts.appendChild(pauseBtn);
+          if (!p.isCurrentProfile) {
+            const askBtn = document.createElement("button");
+            askBtn.className = "btn primary";
+            askBtn.style.fontSize = "11.5px";
+            askBtn.textContent = "🔗 Ask";
+            askBtn.onclick = async (ev) => {
+              ev.stopPropagation();
+              const q = window.prompt("Delegate question/task to " + p.profile + ":");
+              if (!q || !q.trim()) return;
+              closeSheet();
+              await sendAction({ type: "fleet_ask", profile: p.profile, task: q.trim() });
+            };
+            acts.appendChild(askBtn);
+          }
+          row.appendChild(acts);
+          sc.appendChild(row);
+        }
+      }
+      if (relays.length) {
+        const rh = document.createElement("h3");
+        rh.style.marginTop = "14px";
+        rh.textContent = "🔗 Recent Relays (" + relays.length + ")";
+        sc.appendChild(rh);
+        for (const r of relays.slice(0, 6)) {
+          const rr = document.createElement("div");
+          rr.className = "sheet-row";
+          rr.style.flexDirection = "column";
+          rr.style.alignItems = "flex-start";
+          rr.innerHTML = "<div style='font-size:12px'><strong>" + esc((r.status === "ok" ? "✅ " : "🛑 ") + r.from + " → " + r.to) + "</strong> <span style='color:var(--muted)'>hop " + r.hop + "/" + r.maxHops + "</span></div><div style='font-size:11.5px;color:var(--muted)'>" + esc(r.taskPreview || "") + "</div>";
+          sc.appendChild(rr);
+        }
+      }
+    } catch {
+      sc.innerHTML = "<h3>🛰 Fleet</h3><p style='color:var(--err)'>Failed to load fleet.</p>";
+    }
+  }
+
+  async function loadPacksSheet(sc) {
+    try {
+      const res = await fetch("/api/packs", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>📦 Packs</h3><p style='color:var(--err)'>Failed to load packs.</p>"; return; }
+      const data = await res.json();
+      const packs = data.packs || [];
+      sc.innerHTML = "<h3>📦 Specialist Packs (" + packs.length + ")</h3><div style='font-size:12px;color:var(--muted);margin-bottom:10px'>All reasoning runs 100% on first-party agy quota. Optional /tools unlock extra sensors.</div>";
+      for (const pk of packs) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.style.flexDirection = "column";
+        row.style.alignItems = "stretch";
+        row.style.gap = "6px";
+        const toolsHtml = (pk.tools && pk.tools.length)
+          ? pk.tools.map((t) => (t.configured ? "✓ " : "○ ") + t.alias).join(" · ")
+          : "zero-key";
+        row.innerHTML =
+          "<div style='display:flex;justify-content:space-between;align-items:center'><strong>" + esc(pk.icon + " " + pk.name) + "</strong><span style='color:var(--muted);font-size:11px'>" + esc((pk.installed ? "✓ installed · " : "") + (pk.domainFile || pk.id)) + "</span></div>" +
+          "<div style='font-size:12px;color:var(--muted)'>" + esc(pk.tagline) + "</div>" +
+          "<div style='font-size:11px;color:var(--muted)'>Tools: " + esc(toolsHtml) + "</div>";
+        const acts = document.createElement("div");
+        acts.style.display = "flex";
+        acts.style.gap = "6px";
+        const instBtn = document.createElement("button");
+        instBtn.className = "btn";
+        instBtn.style.fontSize = "11.5px";
+        instBtn.textContent = pk.installed ? "↻ Reinstall" : "⬇ Install";
+        instBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          await sendAction({ type: "pack_command", args: "install " + pk.id + (pk.installed ? " --force" : "") });
+          loadPacksSheet(sc);
+        };
+        const spawnBtn = document.createElement("button");
+        spawnBtn.className = "btn primary";
+        spawnBtn.style.fontSize = "11.5px";
+        spawnBtn.textContent = "⚡ Spawn";
+        spawnBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          const name = window.prompt("New profile name for " + pk.name + ":", pk.suggestedProfile || pk.id);
+          if (!name || !name.trim()) return;
+          closeSheet();
+          await sendAction({ type: "fleet_spawn", packSource: pk.id, name: name.trim() });
+        };
+        acts.appendChild(instBtn);
+        acts.appendChild(spawnBtn);
+        row.appendChild(acts);
+        sc.appendChild(row);
+      }
+    } catch {
+      sc.innerHTML = "<h3>📦 Packs</h3><p style='color:var(--err)'>Failed to load packs.</p>";
+    }
   }
 
   async function loadArtifactsSheet(sc, openName) {

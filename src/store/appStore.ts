@@ -77,6 +77,8 @@ export type ActiveOverlay =
   | "insights"
   | "curator"
   | "agents"
+  | "fleet"
+  | "packs"
   | "kanban"
   | null;
 export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
