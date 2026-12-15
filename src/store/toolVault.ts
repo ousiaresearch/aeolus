@@ -504,7 +504,7 @@ export function formatToolVaultSummary(opts?: {
   }
 
   lines.push(
-    "Usage: `/tools set <alias|KEY> <value>` · `/tools unset <alias|KEY>` · `/tools keys`",
+    "Usage: `/tools set <alias|KEY> <value>` · `/tools unset <alias|KEY>` · `/tools mcp-install` · `/tools keys`",
   );
   return lines.join("\n").trim();
 }
@@ -515,6 +515,7 @@ export interface ToolsCommandOutcome {
   /** True when the raw command contained a secret value (callers like Telegram should delete the message). */
   containedSecret?: boolean;
   mutated?: boolean;
+  mcpAction?: "install" | "remove";
 }
 
 export function applyToolsCommand(
@@ -547,6 +548,8 @@ export function applyToolsCommand(
         "• `/tools set <alias|KEY> <value>` — store an optional BYO tooling key (`0o600` vault)",
         "• `/tools unset <alias|KEY>` — remove a key from this profile's vault",
         "• `/tools keys` — list active vault/env keys (masked)",
+        "• `/tools mcp-install` — register built-in `aeolus-tools` MCP server with `agy` (search, scrape, calendar, email, linear, fleet)",
+        "• `/tools mcp-remove` — unregister `aeolus-tools` MCP server from `agy`",
         "",
         "Aliases: `elevenlabs`, `openai`, `exa`, `tavily`, `firecrawl`, `brave`, `calendar`, `resend`, `linear`, `github`.",
       ].join("\n"),
@@ -568,6 +571,22 @@ export function applyToolsCommand(
     return { ok: true, message: lines.join("\n") };
   }
 
+  if (sub === "mcp-install" || sub === "install-mcp" || sub === "mcp") {
+    return {
+      ok: true,
+      mcpAction: "install",
+      message: "Installing `aeolus-tools` MCP server into `agy`…",
+    };
+  }
+
+  if (sub === "mcp-remove" || sub === "remove-mcp" || sub === "mcp-uninstall") {
+    return {
+      ok: true,
+      mcpAction: "remove",
+      message: "Removing `aeolus-tools` MCP server from `agy`…",
+    };
+  }
+
   if (sub === "set") {
     const match = trimmed.match(/^set\s+(\S+)\s+([\s\S]+)$/i);
     const rawKey = match?.[1] ?? "";
@@ -582,11 +601,15 @@ export function applyToolsCommand(
     if (!res.ok) {
       return { ok: false, message: `⚠ ${res.error}`, containedSecret: true };
     }
+    const isVoiceKey = res.key === "ELEVENLABS_API_KEY" || res.key === "OPENAI_API_KEY";
+    const tip = isVoiceKey
+      ? " Try `/voice mirror` + `/voice test`."
+      : " Run `/tools mcp-install` once so `agy` can call this tool live.";
     return {
       ok: true,
       mutated: true,
       containedSecret: true,
-      message: `✓ Saved \`${res.key}\` (\`${res.masked}\`) into profile vault (\`0o600\`, shielded by \`aeolus-guard\`).`,
+      message: `✓ Saved \`${res.key}\` (\`${res.masked}\`) into profile vault (\`0o600\`, shielded by \`aeolus-guard\`).${tip}`,
     };
   }
 

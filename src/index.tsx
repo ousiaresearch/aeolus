@@ -25,6 +25,11 @@ import { needsFirstRunSetup } from "./setup/configBackup.js";
 import { installBundledTokenGuard, runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
 import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardConfig.js";
+import {
+  installAeolusMcpToolsServer,
+  removeAeolusMcpToolsServer,
+  runAeolusMcpToolsServer,
+} from "./store/mcpToolsServer.js";
 import { applyToolsCommand } from "./store/toolVault.js";
 import { applyVoiceCommand, synthesizeSpeech } from "./store/voice.js";
 import { checkForAeolusUpdate, formatUpdateCheckSummary } from "./store/updateCheck.js";
@@ -721,8 +726,27 @@ async function main() {
     return;
   }
 
+  if (opts.command === "mcp-tools") {
+    await runAeolusMcpToolsServer({ cwd: opts.cwd });
+    return;
+  }
+
   if (opts.command === "tools") {
     const outcome = applyToolsCommand(opts.subArgs.join(" "));
+    if (outcome.mcpAction === "install") {
+      const res = await installAeolusMcpToolsServer({
+        scriptPath: `${import.meta.dir}/index.tsx`,
+      });
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+    if (outcome.mcpAction === "remove") {
+      const res = await removeAeolusMcpToolsServer();
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
+      return;
+    }
     console.log(outcome.message);
     if (!outcome.ok) process.exit(1);
     return;

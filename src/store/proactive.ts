@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { writeTextAtomic } from "../setup/configBackup.js";
 import { getAgentTypeSpec } from "./agentTypes.js";
 import { AEOLUS_DIR } from "./discovery.js";
+import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
+import { getToolSecret } from "./toolVault.js";
 import {
   computeConversationFingerprint,
   readActiveOpenThreads,
@@ -851,7 +853,7 @@ function formatIdleDuration(minutes: number | null): string {
 export function buildProactivePulsePrompt(
   file: ProactivePresenceFile,
   decision: ProactiveGateDecision,
-  opts?: { force?: boolean; dir?: string; openThreads?: string[] },
+  opts?: { force?: boolean; dir?: string; openThreads?: string[]; calendarAgenda?: string },
 ): string {
   const { config, runtime } = file;
   const deliveredToday = runtime.deliveredDay === decision.localDate ? runtime.deliveredToday : 0;
@@ -901,11 +903,16 @@ export function buildProactivePulsePrompt(
       ? `\n\nActive open threads from MEMORY.md (weave naturally if timely, never force):\n${openThreads.map((t) => `- ${t}`).join("\n")}`
       : "";
 
+  const calendarBlock =
+    opts?.calendarAgenda && opts.calendarAgenda.trim()
+      ? `\n\nUpcoming calendar context (mention ONLY if timely/helpful):\n${opts.calendarAgenda.trim()}`
+      : "";
+
   const guidance = config.customGuidance
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${threadsBlock}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${calendarBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(
@@ -1014,7 +1021,21 @@ export async function runProactivePresenceTick(opts: {
     };
   }
 
-  const pulsePrompt = buildProactivePulsePrompt(file, decision, { force: opts.force, dir });
+  let calendarAgenda: string | undefined;
+  if (getToolSecret("CALENDAR_ICS_URL", { dir })) {
+    const cal = await fetchUpcomingCalendarAgenda({ dir, daysAhead: 2, maxEvents: 6 }).catch(
+      () => null,
+    );
+    if (cal?.ok && cal.events.length > 0) {
+      calendarAgenda = cal.formatted;
+    }
+  }
+
+  const pulsePrompt = buildProactivePulsePrompt(file, decision, {
+    force: opts.force,
+    dir,
+    calendarAgenda,
+  });
   try {
     const res = await opts.invokeCheckIn(pulsePrompt);
     if (!res.ok) {

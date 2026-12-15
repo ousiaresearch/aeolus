@@ -34,6 +34,10 @@ import {
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
 import { applyToolsCommand } from "../store/toolVault.js";
+import {
+  installAeolusMcpToolsServer,
+  removeAeolusMcpToolsServer,
+} from "../store/mcpToolsServer.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import {
   formatAgentTypeCatalogLine,
@@ -393,6 +397,19 @@ export async function dispatchSlashCommand(
   }
   if (lower === "/tools") {
     const outcome = applyToolsCommand(arg);
+    if (outcome.mcpAction === "install") {
+      showToast("🧰 Registering aeolus-tools MCP server…", "info");
+      const res = await installAeolusMcpToolsServer({
+        scriptPath: join(import.meta.dir, "..", "index.tsx"),
+      });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      return { handled: true };
+    }
+    if (outcome.mcpAction === "remove") {
+      const res = await removeAeolusMcpToolsServer();
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      return { handled: true };
+    }
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
     return { handled: true };
   }

@@ -54,6 +54,10 @@ import {
 } from "../store/fleet.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import {
+  installAeolusMcpToolsServer,
+  removeAeolusMcpToolsServer,
+} from "../store/mcpToolsServer.js";
+import {
   applyVoiceCommand,
   loadVoiceConfig,
   shouldSpeakReply,
@@ -3448,7 +3452,17 @@ export class TelegramGateway {
       const dir = this.getProfileDir();
       const sub = (arg.trim().split(/\s+/)[0] ?? "list").toLowerCase();
       const isMutating =
-        sub === "set" || sub === "unset" || sub === "rm" || sub === "remove" || sub === "delete";
+        sub === "set" ||
+        sub === "unset" ||
+        sub === "rm" ||
+        sub === "remove" ||
+        sub === "delete" ||
+        sub === "mcp-install" ||
+        sub === "install-mcp" ||
+        sub === "mcp" ||
+        sub === "mcp-remove" ||
+        sub === "remove-mcp" ||
+        sub === "mcp-uninstall";
       if (isMutating && !route.isPrivate) {
         if (sourceMessageId !== undefined) {
           await this.deleteMessageSafe(chatId, sourceMessageId);
@@ -3461,6 +3475,18 @@ export class TelegramGateway {
         return;
       }
       const outcome = applyToolsCommand(arg, { dir });
+      if (outcome.mcpAction === "install") {
+        const res = await installAeolusMcpToolsServer({
+          scriptPath: join(import.meta.dir, "..", "index.tsx"),
+        });
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+        return;
+      }
+      if (outcome.mcpAction === "remove") {
+        const res = await removeAeolusMcpToolsServer();
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+        return;
+      }
       let replyMsg = outcome.message;
       if (outcome.containedSecret && sourceMessageId !== undefined) {
         await this.deleteMessageSafe(chatId, sourceMessageId);
