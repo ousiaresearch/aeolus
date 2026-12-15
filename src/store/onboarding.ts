@@ -65,7 +65,7 @@ export interface ParsedHatchResult {
   warnings: string[];
 }
 
-export type PendingHatchStatus = "pending" | "approved" | "tweaking" | "skipped";
+export type PendingHatchStatus = "pending" | "approved" | "tweaking" | "skipped" | "superseded";
 
 export interface PendingHatchRecord {
   id: string;
@@ -342,12 +342,13 @@ export function skipOnboarding(
     opts?.backupsDir ?? join(dir, "backups"),
     now,
   );
-  // Mark any pending hatch records skipped
+  // Mark any pending hatch records skipped and prune old resolved records
   for (const rec of listPendingHatches(dir)) {
     if (rec.status === "pending" || rec.status === "tweaking") {
       updatePendingHatchStatus(rec.id, "skipped", dir, now);
     }
   }
+  pruneResolvedPendingHatches(dir);
   const state = writeOnboardingState(
     {
       version: 1,
@@ -384,6 +385,20 @@ function findAllowedFileSpec(spec: AgentTypeSpec, rawName: string): CoreFileSpec
     return undefined;
   }
   return spec.coreFiles.find((f) => f.name.toLowerCase() === cleanBase.toLowerCase());
+}
+
+/**
+ * Strips closed `<aeolus-hatch ...>...</aeolus-hatch>` / `<aeolus-hatch ... />` blocks
+ * as well as in-flight unclosed `<aeolus-hatch...` streaming tails so raw XML never renders in UI.
+ */
+export function stripHatchXmlForDisplay(rawText: string): string {
+  if (!rawText || !rawText.includes("<aeolus-hatch")) return rawText;
+  let cleaned = rawText.replace(/<aeolus-hatch\b[^>]*?(?:\/>|>[\s\S]*?<\/aeolus-hatch>)/gi, "");
+  const openIdx = cleaned.search(/<aeolus-hatch\b/i);
+  if (openIdx >= 0) {
+    cleaned = cleaned.slice(0, openIdx);
+  }
+  return cleaned.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /**
@@ -517,6 +532,14 @@ export function stagePendingHatch(
   const pendingDir = getPendingHatchDir(dir);
   mkdirSync(pendingDir, { recursive: true });
   const now = opts?.now ?? new Date();
+
+  // Supersede any older open hatch cards so only the newest proposal stays active
+  for (const existing of listPendingHatches(dir)) {
+    if (existing.status === "pending" || existing.status === "tweaking") {
+      updatePendingHatchStatus(existing.id, "superseded", dir, now);
+    }
+  }
+
   const id = `hatch_${now.getTime().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
   const record: PendingHatchRecord = {
@@ -531,7 +554,35 @@ export function stagePendingHatch(
   };
 
   writeTextAtomic(join(pendingDir, `${id}.json`), `${JSON.stringify(record, null, 2)}\n`);
+  pruneResolvedPendingHatches(dir);
   return record;
+}
+
+/**
+ * Deletes older resolved (`approved`, `superseded`, `skipped`) pending-hatch records,
+ * retaining all active (`pending`, `tweaking`) records plus the `keepRecent` newest resolved ones.
+ */
+export function pruneResolvedPendingHatches(dir = AEOLUS_DIR, keepRecent = 5): number {
+  const pendingDir = getPendingHatchDir(dir);
+  if (!existsSync(pendingDir)) return 0;
+  const resolved = listPendingHatches(dir).filter(
+    (r) => r.status !== "pending" && r.status !== "tweaking",
+  );
+  const maxKeep = Math.max(0, Math.floor(keepRecent));
+  if (resolved.length <= maxKeep) return 0;
+  let removed = 0;
+  for (const rec of resolved.slice(maxKeep)) {
+    try {
+      const target = join(pendingDir, `${rec.id}.json`);
+      if (existsSync(target) && isSafeChildPath(target, pendingDir)) {
+        unlinkSync(target);
+        removed++;
+      }
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+  return removed;
 }
 
 export function getPendingHatch(id: string, dir = AEOLUS_DIR): PendingHatchRecord | null {
@@ -674,6 +725,7 @@ export function commitPendingHatch(
   );
 
   const approvedRec = updatePendingHatchStatus(rec.id, "approved", dir, now) ?? rec;
+  pruneResolvedPendingHatches(dir);
 
   const label = approvedRec.summary.agentName
     ? `${approvedRec.summary.agentName}${approvedRec.summary.sigil ? ` ${approvedRec.summary.sigil}` : ""}`

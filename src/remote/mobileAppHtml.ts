@@ -148,6 +148,33 @@ export function buildMobileAppHtml(): string {
     font-size: 12px; white-space: pre-wrap; margin-bottom: 10px; user-select: text; -webkit-user-select: text;
   }
   .approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .hatch-card {
+    margin: 0 12px 8px; padding: 12px; border-radius: 12px;
+    background: #0e1d2f; border: 1.5px solid var(--primary); flex-shrink: 0;
+  }
+  .hatch-title { font-weight: 700; color: var(--primary); margin-bottom: 4px; font-size: 14px; }
+  .hatch-meta { font-size: 12.5px; color: var(--text); margin-bottom: 8px; line-height: 1.4; }
+  .hatch-files {
+    background: #090d16; border: 1px solid var(--border); border-radius: 8px;
+    padding: 7px 9px; margin-bottom: 10px; font-size: 12px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    display: flex; flex-direction: column; gap: 4px;
+  }
+  .hatch-file-row { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hatch-file-row b { color: var(--bright); }
+  .hatch-warn { font-size: 12px; color: var(--warn); margin-bottom: 8px; }
+  .hatch-banner {
+    margin: 0 12px 6px; padding: 7px 11px; border-radius: 10px;
+    background: #0e1d2f; border: 1px solid var(--border); flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 12.5px; color: var(--text);
+  }
+  .first-breath-card {
+    border: 1px solid var(--primary); background: #0e1d2f; border-radius: 12px;
+    padding: 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .first-breath-card .fb-title { font-weight: 700; color: var(--primary); font-size: 15px; }
+  .first-breath-card .fb-body { font-size: 13.5px; color: var(--text); line-height: 1.45; }
   .btn {
     border: 1px solid var(--border); background: var(--elevated); color: var(--bright);
     padding: 9px 13px; border-radius: 9px; font-size: 13.5px; font-weight: 600; cursor: pointer;
@@ -242,12 +269,14 @@ export function buildMobileAppHtml(): string {
 
   <main id="messages"></main>
 
+  <div id="onboardingHost"></div>
   <div id="approvalHost"></div>
 
   <div class="chips">
     <button class="chip" data-action="pivot">/pivot</button>
     <button class="chip" data-prompt="/compact">/compact</button>
     <button class="chip" data-action="new">/new</button>
+    <button class="chip" data-action="onboard">/onboard</button>
     <button class="chip" data-sheet="models">models</button>
     <button class="chip" data-sheet="sessions">sessions</button>
     <button class="chip" data-sheet="artifacts">artifacts</button>
@@ -281,6 +310,16 @@ export function buildMobileAppHtml(): string {
   let emptyPlaceholder = null;
   const msgNodes = new Map();
   let renderedApprovalId = null;
+  let renderedOnboardingKey = null;
+  let onboardingState = { active: false, pendingHatch: null };
+
+  function stripHatchXml(raw) {
+    if (!raw || raw.indexOf("<aeolus-hatch") === -1) return raw || "";
+    let out = raw.replace(/<aeolus-hatch\\b[^>]*?(?:\\/>|>[\\s\\S]*?<\\/aeolus-hatch>)/gi, "");
+    const openIdx = out.search(/<aeolus-hatch\\b/i);
+    if (openIdx >= 0) out = out.slice(0, openIdx);
+    return out.replace(/\\n{3,}/g, "\\n\\n").trim();
+  }
 
   const $ = (id) => document.getElementById(id);
   const messagesEl = $("messages");
@@ -443,7 +482,7 @@ export function buildMobileAppHtml(): string {
       }
     }
 
-    const contentText = m.content || "";
+    const contentText = m.role === "assistant" ? stripHatchXml(m.content || "") : (m.content || "");
     if (entry.lastContent !== contentText) {
       entry.lastContent = contentText;
       entry.copyBtn.style.display = contentText ? "" : "none";
@@ -526,6 +565,8 @@ export function buildMobileAppHtml(): string {
     sendBtn.textContent = busy ? "Stop" : "Send";
     sendBtn.className = busy ? "stop" : "";
 
+    if (s.onboarding) onboardingState = s.onboarding;
+
     const atBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
     const list = s.messages || [];
     if (list.length === 0) {
@@ -533,10 +574,26 @@ export function buildMobileAppHtml(): string {
       msgNodes.clear();
       if (!emptyPlaceholder) {
         emptyPlaceholder = document.createElement("div");
-        emptyPlaceholder.className = "msg system";
         messagesEl.appendChild(emptyPlaceholder);
       }
-      emptyPlaceholder.textContent = "Connected to " + (s.agentInfo || "Antigravity ACP") + " in " + s.cwd + ". Send a prompt below.";
+      if (onboardingState && onboardingState.active && !onboardingState.pendingHatch) {
+        emptyPlaceholder.className = "first-breath-card";
+        emptyPlaceholder.innerHTML =
+          "<div class='fb-title'>🌬 First Breath — Aeolus</div>" +
+          "<div class='fb-body'>The winds are still. A fresh Aeolus instance just woke up — no name, no preset persona, no assumptions yet.<br><br>Just reply naturally to shape who we are to each other: what would you like to call me, what vibe fits you best, and what should I call you?</div>";
+        const fbActions = document.createElement("div");
+        fbActions.className = "approval-actions";
+        const skipBtn = document.createElement("button");
+        skipBtn.className = "btn";
+        skipBtn.type = "button";
+        skipBtn.textContent = "✕ Skip onboarding";
+        skipBtn.onclick = () => sendAction({ type: "hatch_skip" });
+        fbActions.appendChild(skipBtn);
+        emptyPlaceholder.appendChild(fbActions);
+      } else {
+        emptyPlaceholder.className = "msg system";
+        emptyPlaceholder.textContent = "Connected to " + (s.agentInfo || "Antigravity ACP") + " in " + s.cwd + ". Send a prompt below.";
+      }
     } else {
       if (emptyPlaceholder) {
         emptyPlaceholder.remove();
@@ -560,6 +617,8 @@ export function buildMobileAppHtml(): string {
       }
     }
     if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+
+    renderOnboardingHost(onboardingState, list.length);
 
     const ah = $("approvalHost");
     const nextApprovalId = s.pendingApproval ? s.pendingApproval.approvalId : null;
@@ -586,6 +645,124 @@ export function buildMobileAppHtml(): string {
         card.appendChild(actions);
         ah.appendChild(card);
       }
+    }
+  }
+
+  function openHatchFilesSheet(rec) {
+    const sc = $("sheetContent");
+    sc.innerHTML = "<h3>🌬 Staged Hatch Files (" + esc(rec.agentType || "default") + ")</h3>";
+    for (const f of (rec.files || [])) {
+      const box = document.createElement("div");
+      box.style.marginBottom = "12px";
+      box.innerHTML =
+        "<div style='font-weight:700;color:var(--primary);font-size:13px;margin-bottom:4px'>" +
+        esc(f.name) + " <span style='color:var(--muted);font-weight:400'>(" + f.bytes + "B · ~" + f.tokens + " tok)</span></div>" +
+        "<pre class='code' style='max-height:220px;white-space:pre-wrap'>" + esc((f.content || "").trimEnd()) + "</pre>";
+      sc.appendChild(box);
+    }
+    const actions = document.createElement("div");
+    actions.className = "approval-actions";
+    const approveBtn = document.createElement("button");
+    approveBtn.className = "btn ok";
+    approveBtn.type = "button";
+    approveBtn.textContent = "✓ Hatch & Activate";
+    approveBtn.onclick = () => { sendAction({ type: "hatch_approve", hatchId: rec.id }); closeSheet(); };
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "btn";
+    closeBtn.type = "button";
+    closeBtn.textContent = "Close";
+    closeBtn.onclick = closeSheet;
+    actions.appendChild(approveBtn);
+    actions.appendChild(closeBtn);
+    sc.appendChild(actions);
+    $("sheetBackdrop").classList.add("open");
+  }
+
+  function renderOnboardingHost(ob, msgCount) {
+    const host = $("onboardingHost");
+    if (!host) return;
+    const pending = ob && ob.pendingHatch ? ob.pendingHatch : null;
+    const key = pending
+      ? ("hatch:" + pending.id + ":" + pending.status)
+      : (ob && ob.active && msgCount > 0 ? "active-banner" : "none");
+    if (key === renderedOnboardingKey) return;
+    renderedOnboardingKey = key;
+    host.innerHTML = "";
+
+    if (pending) {
+      const card = document.createElement("div");
+      card.className = "hatch-card";
+      const sum = pending.summary || {};
+      const metaLines = [];
+      if (sum.agentName) metaLines.push("Name: <b>" + esc(sum.agentName) + "</b>" + (sum.sigil ? " (" + esc(sum.sigil) + ")" : ""));
+      if (sum.vibe) metaLines.push("Vibe: " + esc(sum.vibe));
+      if (sum.userName) metaLines.push("Human: <b>" + esc(sum.userName) + "</b>");
+      const totalTok = (pending.files || []).reduce((acc, f) => acc + (f.tokens || 0), 0);
+      metaLines.push("Agent type: <code>" + esc(pending.agentType || "default") + "</code> · ~" + totalTok + " tok");
+      if (pending.status === "tweaking") metaLines.push("<span style='color:var(--accent)'>✏ Waiting for your tweak message…</span>");
+
+      let html = "<div class='hatch-title'>🌬 Aeolus Hatch Card — Ready to Activate</div>";
+      html += "<div class='hatch-meta'>" + metaLines.join("<br>") + "</div>";
+      html += "<div class='hatch-files'>";
+      for (const f of (pending.files || [])) {
+        html += "<div class='hatch-file-row'><b>" + esc(f.name) + "</b> (" + f.bytes + "B · ~" + f.tokens + " tok)</div>";
+      }
+      html += "</div>";
+      if (pending.warnings && pending.warnings.length > 0) {
+        html += "<div class='hatch-warn'>⚠ " + esc(pending.warnings.slice(0, 3).join("; ")) + "</div>";
+      }
+      card.innerHTML = html;
+
+      const actions = document.createElement("div");
+      actions.className = "approval-actions";
+
+      const approveBtn = document.createElement("button");
+      approveBtn.className = "btn ok";
+      approveBtn.type = "button";
+      approveBtn.textContent = "✓ Hatch & Activate";
+      approveBtn.onclick = () => sendAction({ type: "hatch_approve", hatchId: pending.id });
+
+      const viewBtn = document.createElement("button");
+      viewBtn.className = "btn primary";
+      viewBtn.type = "button";
+      viewBtn.textContent = "👁 View Files";
+      viewBtn.onclick = () => openHatchFilesSheet(pending);
+
+      const tweakBtn = document.createElement("button");
+      tweakBtn.className = "btn";
+      tweakBtn.type = "button";
+      tweakBtn.textContent = "✏ Tweak";
+      tweakBtn.onclick = () => {
+        sendAction({ type: "hatch_tweak", hatchId: pending.id });
+        promptEl.focus();
+      };
+
+      const skipBtn = document.createElement("button");
+      skipBtn.className = "btn deny";
+      skipBtn.type = "button";
+      skipBtn.textContent = "✕ Skip";
+      skipBtn.onclick = () => sendAction({ type: "hatch_skip", hatchId: pending.id });
+
+      actions.appendChild(approveBtn);
+      actions.appendChild(viewBtn);
+      actions.appendChild(tweakBtn);
+      actions.appendChild(skipBtn);
+      card.appendChild(actions);
+      host.appendChild(card);
+      return;
+    }
+
+    if (ob && ob.active && msgCount > 0) {
+      const bar = document.createElement("div");
+      bar.className = "hatch-banner";
+      bar.innerHTML = "<span>🌬 First-Breath onboarding active — reply to shape your identity</span>";
+      const skipBtn = document.createElement("button");
+      skipBtn.className = "pill";
+      skipBtn.type = "button";
+      skipBtn.textContent = "Skip";
+      skipBtn.onclick = () => sendAction({ type: "hatch_skip" });
+      bar.appendChild(skipBtn);
+      host.appendChild(bar);
     }
   }
 
@@ -854,6 +1031,7 @@ export function buildMobileAppHtml(): string {
       }
       if (probe.ok) {
         const data = await probe.json();
+        if (data && data.onboarding) onboardingState = data.onboarding;
         if (data && data.snapshot) renderSnapshot(data.snapshot);
       }
     } catch {
@@ -988,6 +1166,7 @@ export function buildMobileAppHtml(): string {
       else if (pr) sendAction({ type: "prompt", text: pr });
       else if (act === "pivot") sendAction({ type: "pivot" });
       else if (act === "new") sendAction({ type: "new" });
+      else if (act === "onboard") sendAction({ type: "onboard_start" });
       else if (act === "copy-last") {
         const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
         if (assts.length) copyText(assts[assts.length - 1].content);

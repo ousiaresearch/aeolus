@@ -324,14 +324,24 @@ export async function dispatchSlashCommand(
       return { handled: true };
     }
 
-    if (sub === "view") {
-      const pending = subArg ? getPendingHatch(subArg) : getLatestPendingHatch();
-      dispatch({
-        type: "PUSH_SYSTEM_NOTICE",
-        text: pending
-          ? formatHatchFullFiles(pending)
-          : "No staged Hatch Card waiting right now. Run `/onboard` to start.",
-      });
+    if (sub === "view" || sub === "card") {
+      const isRaw = subArg?.toLowerCase() === "raw";
+      const pending = subArg && !isRaw ? getPendingHatch(subArg) : getLatestPendingHatch();
+      if (!pending) {
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: "No staged Hatch Card waiting right now. Run `/onboard` to start.",
+        });
+        return { handled: true };
+      }
+      if (isRaw || subArg) {
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: formatHatchFullFiles(pending),
+        });
+      } else {
+        dispatch({ type: "SET_OVERLAY", overlay: "hatch_card" });
+      }
       return { handled: true };
     }
 

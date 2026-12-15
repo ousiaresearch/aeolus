@@ -37,6 +37,7 @@ import { DiagnosticsDrawer } from "./DiagnosticsDrawer.js";
 import { DiffDrawer } from "./DiffDrawer.js";
 import { DoctorModal } from "./DoctorModal.js";
 import { EmbeddedTerminalDrawer } from "./EmbeddedTerminalDrawer.js";
+import { HatchCardModal } from "./HatchCardModal.js";
 import { HistorySearchModal } from "./HistorySearchModal.js";
 import { InsightsModal } from "./InsightsModal.js";
 import { KanbanModal } from "./KanbanModal.js";
@@ -286,6 +287,32 @@ export function OverlayHost({
                 : `Rejected staged write ${rec.id}`,
               action === "approved" ? "success" : "info",
             );
+          }}
+          onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
+        />
+      );
+    case "hatch_card":
+      return (
+        <HatchCardModal
+          theme={theme}
+          syntaxStyle={syntaxStyle}
+          terminalWidth={width}
+          terminalHeight={height}
+          onApproved={(res) => {
+            void onStartNewSession();
+            dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+            showToast("Hatched & activated", "success");
+          }}
+          onTweak={() => {
+            showToast("Reply with your tweaks to update the Hatch Card", "info");
+          }}
+          onSkipped={() => {
+            void onStartNewSession();
+            dispatch({
+              type: "PUSH_SYSTEM_NOTICE",
+              text: "✓ Onboarding skipped and BOOTSTRAP.md archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+            });
+            showToast("Onboarding skipped (BOOTSTRAP.md archived)", "info");
           }}
           onClose={() => dispatch({ type: "SET_OVERLAY", overlay: null })}
         />

@@ -4568,7 +4568,7 @@ export class TelegramGateway {
       const rawFinalText = event.hadProgressMessages
         ? (event.finalSegmentText ?? "").trim()
         : event.assistantText.trim();
-      if (!rawFinalText) {
+      if (!rawFinalText && !event.stagedHatch && !event.hatchSkipped) {
         if (this.opts.cleanupProgress && this.streamMessageId !== null && !this.streamHasProse) {
           await this.deleteMessageSafe(chatId, this.streamMessageId);
         }
@@ -4746,7 +4746,20 @@ export class TelegramGateway {
       }
 
       // Handle `<aeolus-hatch>` onboarding proposals via staged confirmation card
-      await this.handleParsedHatchDirective(route, parsedHatch, this.activeOwnerUserId);
+      // (avoid double-staging when RemoteAcpBridge already parsed & staged it)
+      if (event.stagedHatch) {
+        await this.sendHatchCard(route, event.stagedHatch, this.activeOwnerUserId);
+      } else if (event.hatchSkipped) {
+        const sid = this.opts.bridge.getSnapshot().sessionId;
+        if (sid) this.setRouteSession(route.key, sid);
+        await this.sendTextSafe(
+          chatId,
+          "✓ Onboarding skipped and `BOOTSTRAP.md` archived (0 extra tokens). Run `/onboard` anytime to hatch later.",
+          threadOpt,
+        );
+      } else if (parsedHatch.found) {
+        await this.handleParsedHatchDirective(route, parsedHatch, this.activeOwnerUserId);
+      }
 
       if (pendingMultiState && finalMsgId !== null) {
         pendingMultiState.messageId = finalMsgId;

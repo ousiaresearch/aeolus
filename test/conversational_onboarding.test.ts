@@ -2,11 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { RemoteAcpBridge, type AcpClientLike, type BridgeEvent } from "../src/remote/acpBridge.js";
+import { buildMobileAppHtml } from "../src/remote/mobileAppHtml.js";
 import { TELEGRAM_BOT_COMMANDS } from "../src/remote/telegram.js";
 import { resolveActiveSystemdUnitName } from "../src/remote/telegramCommands.js";
 import { sanitizeStreamingMarkdown } from "../src/remote/telegramFormat.js";
+import { createMobileWebFetchHandler } from "../src/remote/webServer.js";
 import { parseCliArgs } from "../src/setup/cliArgs.js";
 import { applyIdentityPreset, getIdentityPresetSummary } from "../src/setup/identityTemplates.js";
+import { appReducer, createInitialAppState } from "../src/store/appStore.js";
 import {
   DEFAULT_AGENT_TYPE_ID,
   getAgentTypeSpec,
@@ -29,11 +33,14 @@ import {
   formatHatchPreviewCard,
   getLatestPendingHatch,
   isOnboardingActive,
+  listPendingHatches,
   parseHatchDirectives,
+  pruneResolvedPendingHatches,
   readOnboardingState,
   skipOnboarding,
   stagePendingHatch,
   startConversationalOnboarding,
+  stripHatchXmlForDisplay,
 } from "../src/store/onboarding.js";
 import { classifyStagedWriteKind } from "../src/store/pendingWrites.js";
 
@@ -371,5 +378,221 @@ ALSO IGNORED
         fallback: "aeolus-remote.service",
       }),
     ).toBe("aeolus-telegram.service");
+  });
+
+  test("stripHatchXmlForDisplay removes closed and in-flight XML; stagePendingHatch supersedes & prunes old records", () => {
+    expect(
+      stripHatchXmlForDisplay(
+        'Here is your card!\n\n<aeolus-hatch><file name="IDENTITY.md"># Nova</file></aeolus-hatch>',
+      ),
+    ).toBe("Here is your card!");
+    expect(
+      stripHatchXmlForDisplay('Drafting...\n<aeolus-hatch><file name="SOUL.md">unclosed'),
+    ).toBe("Drafting...");
+    expect(stripHatchXmlForDisplay('All good.\n<aeolus-hatch skip="true" />')).toBe("All good.");
+
+    const dir = makeTempDir();
+    ensureBootstrapSeeded(dir, { surface: "tui" });
+    const parsed = parseHatchDirectives(
+      '<aeolus-hatch><file name="IDENTITY.md"># Nova\n</file></aeolus-hatch>',
+      { dir },
+    );
+
+    const stagedIds: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const rec = stagePendingHatch(parsed, {
+        dir,
+        surface: "tui",
+        now: new Date(Date.UTC(2026, 11, 15, 1, 0, i)),
+      });
+      stagedIds.push(rec.id);
+    }
+
+    const all = listPendingHatches(dir);
+    expect(all.filter((r) => r.status === "pending").map((r) => r.id)).toEqual([stagedIds[7]]);
+    expect(all.length).toBeLessThanOrEqual(6);
+
+    const pruned = pruneResolvedPendingHatches(dir, 2);
+    expect(pruned).toBeGreaterThanOrEqual(3);
+    expect(listPendingHatches(dir).length).toBe(3);
+  });
+
+  test("RemoteAcpBridge intercepts <aeolus-hatch> once, updates snapshot, and powers Web PWA onboarding actions", async () => {
+    const dir = makeTempDir();
+    ensureBootstrapSeeded(dir, { surface: "pwa" });
+
+    let sessionSeq = 0;
+    let onUpdateCb: ((sid: string, u: Record<string, unknown>) => void) | undefined;
+    let nextReply =
+      'Ready to wake up!\n\n<aeolus-hatch>\n<file name="IDENTITY.md"># IDENTITY.md\n- Name: Helios\n- Sigil: ☀\n</file>\n<file name="SOUL.md"># SOUL.md\nWarm sparring partner.\n</file>\n</aeolus-hatch>';
+
+    const fakeClientFactory = (opts: {
+      onSessionUpdate?: (sid: string, u: Record<string, unknown>) => void;
+    }): AcpClientLike => {
+      onUpdateCb = opts.onSessionUpdate;
+      return {
+        async start() {
+          return { protocolVersion: 1, agentInfo: { name: "MockAGY", version: "1.0" } };
+        },
+        async newSession() {
+          sessionSeq++;
+          return {
+            sessionId: `sess-${sessionSeq}`,
+            models: { currentModelId: "gemini-pro", availableModels: [] },
+            modes: { currentModeId: "default", availableModes: [] },
+          };
+        },
+        async listSessions() {
+          return [];
+        },
+        async resumeSession(sessionId: string) {
+          return { sessionId };
+        },
+        async setMode() {},
+        async setModel() {},
+        async prompt(sessionId: string) {
+          onUpdateCb?.(sessionId, {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: nextReply },
+          });
+          return { stopReason: "end_turn" };
+        },
+        cancel() {},
+        respondPermission() {},
+        close() {},
+      };
+    };
+
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      estopPath: join(dir, "estop"),
+      channel: "pwa",
+      onboardingDir: dir,
+      fetchQuota: async () => ({ fetchedAt: Date.now(), groups: [] }),
+      createClient: fakeClientFactory as unknown as (opts: unknown) => AcpClientLike,
+    });
+
+    const events: BridgeEvent[] = [];
+    bridge.subscribe((e) => events.push(e));
+    await bridge.start();
+    expect(bridge.getSnapshot().onboarding?.active).toBe(true);
+    expect(bridge.getSnapshot().onboarding?.pendingHatch).toBeNull();
+
+    const turnRes = await bridge.sendPrompt("Call yourself Helios");
+    expect(turnRes.ok).toBe(true);
+    expect(turnRes.assistantText).toBe("Ready to wake up!");
+    const snapAfterHatch = bridge.getSnapshot();
+    const lastMsg = snapAfterHatch.messages[snapAfterHatch.messages.length - 1];
+    expect(lastMsg?.content).toBe("Ready to wake up!");
+    expect(lastMsg?.content).not.toContain("<aeolus-hatch");
+    expect(snapAfterHatch.onboarding?.pendingHatch?.summary.agentName).toBe("Helios");
+
+    const turnDone = events.find((e) => e.type === "turn_done");
+    expect(turnDone?.type === "turn_done" && turnDone.stagedHatch?.id).toBe(
+      snapAfterHatch.onboarding?.pendingHatch?.id,
+    );
+
+    const handler = createMobileWebFetchHandler({ bridge, token: "test-secret-token" });
+    const stateResp = await handler(
+      new Request("http://127.0.0.1/api/state", {
+        headers: { Authorization: "Bearer test-secret-token" },
+      }),
+    );
+    const stateJson = (await stateResp!.json()) as {
+      ok: boolean;
+      onboarding: { active: boolean; pendingHatch: { id: string } | null };
+    };
+    expect(stateJson.ok).toBe(true);
+    expect(stateJson.onboarding.active).toBe(true);
+    expect(stateJson.onboarding.pendingHatch?.id).toBe(snapAfterHatch.onboarding?.pendingHatch?.id);
+
+    const postAction = async (payload: Record<string, unknown>) => {
+      const resp = await handler(
+        new Request("http://127.0.0.1/api/action", {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer test-secret-token",
+            Origin: "http://127.0.0.1",
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }),
+      );
+      return (await resp!.json()) as { ok: boolean; message?: string };
+    };
+
+    const tweakRes = await postAction({
+      type: "hatch_tweak",
+      hatchId: stateJson.onboarding.pendingHatch?.id,
+    });
+    expect(tweakRes.ok).toBe(true);
+    expect(bridge.getSnapshot().onboarding?.pendingHatch?.status).toBe("tweaking");
+
+    const approveRes = await postAction({
+      type: "hatch_approve",
+      hatchId: stateJson.onboarding.pendingHatch?.id,
+    });
+    expect(approveRes.ok).toBe(true);
+    expect(isOnboardingActive(dir)).toBe(false);
+    expect(existsSync(join(dir, "IDENTITY.md"))).toBe(true);
+    expect(sessionSeq).toBe(2);
+
+    const restartRes = await postAction({ type: "onboard_start" });
+    expect(restartRes.ok).toBe(true);
+    expect(isOnboardingActive(dir)).toBe(true);
+    expect(sessionSeq).toBe(3);
+
+    nextReply = 'Got it, skipping!\n<aeolus-hatch skip="true" />';
+    const skipTurn = await bridge.sendPrompt("skip please");
+    expect(skipTurn.ok).toBe(true);
+    expect(skipTurn.assistantText).toBe("Got it, skipping!");
+    expect(isOnboardingActive(dir)).toBe(false);
+    expect(sessionSeq).toBe(4);
+    expect(events.some((e) => e.type === "turn_done" && e.hatchSkipped === true)).toBe(true);
+
+    const html = buildMobileAppHtml();
+    expect(html).toContain("onboardingHost");
+    expect(html).toContain("openHatchFilesSheet");
+    expect(html).toContain("hatch_approve");
+    expect(html).toContain("hatch_tweak");
+    expect(html).toContain("hatch_skip");
+    expect(html).toContain("onboard_start");
+    expect(html).toContain("First Breath");
+    expect(html).toContain("stripHatchXml");
+  });
+
+  test("TUI appReducer supports PATCH_MESSAGE_CONTENT and hatch_card overlay", () => {
+    let st = createInitialAppState({
+      cwd: "/tmp/aeolus-test",
+      gitBranch: "main",
+      themeId: "celestial-cyan",
+      autoThemeByModel: false,
+      eikonPreset: "braille",
+      pinnedEikonId: null,
+      showSidebar: false,
+      showThoughtCloud: false,
+      soundEnabled: false,
+      customizations: { skills: [], agents: [], rules: [], hooks: [], mcpServers: [] },
+    });
+    st = appReducer(st, { type: "PUSH_USER_MESSAGE", text: "Hi" });
+    st = appReducer(st, {
+      type: "ACP_SESSION_UPDATE",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: 'Hello!\n<aeolus-hatch><file name="IDENTITY.md"># Hi</file></aeolus-hatch>' },
+      },
+    });
+    const asst = st.messages.find((m) => m.role === "assistant");
+    expect(asst).toBeDefined();
+
+    st = appReducer(st, {
+      type: "PATCH_MESSAGE_CONTENT",
+      messageId: asst!.id,
+      content: "Hello!",
+    });
+    expect(st.messages.find((m) => m.id === asst!.id)?.content).toBe("Hello!");
+
+    st = appReducer(st, { type: "SET_OVERLAY", overlay: "hatch_card" });
+    expect(st.activeOverlay).toBe("hatch_card");
   });
 });

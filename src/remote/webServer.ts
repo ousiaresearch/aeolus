@@ -9,6 +9,7 @@ import {
   isOnboardingActive,
   skipOnboarding,
   startConversationalOnboarding,
+  updatePendingHatchStatus,
 } from "../store/onboarding.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
@@ -336,7 +337,8 @@ async function dispatchRemoteAction(
       );
     }
     case "onboard_start": {
-      const started = startConversationalOnboarding(undefined, {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      const started = startConversationalOnboarding(dir, {
         agentType: typeof payload.agentType === "string" ? payload.agentType : undefined,
         surface: "pwa",
       });
@@ -344,17 +346,31 @@ async function dispatchRemoteAction(
       return { ok: true, message: `First-Breath onboarding armed (${started.agentType})` };
     }
     case "hatch_approve": {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
       const hatchId =
         typeof payload.hatchId === "string" && payload.hatchId.trim()
           ? payload.hatchId.trim()
-          : getLatestPendingHatch()?.id ?? "";
+          : getLatestPendingHatch(dir)?.id ?? "";
       if (!hatchId) return { ok: false, message: "No staged Hatch Card found" };
-      const res = commitPendingHatch(hatchId, { surface: "pwa" });
+      const res = commitPendingHatch(hatchId, { dir, surface: "pwa" });
       if (res.ok) await bridge.newSession();
+      else if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: res.ok, message: res.message };
     }
+    case "hatch_tweak": {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      const hatchId =
+        typeof payload.hatchId === "string" && payload.hatchId.trim()
+          ? payload.hatchId.trim()
+          : getLatestPendingHatch(dir)?.id ?? "";
+      if (!hatchId) return { ok: false, message: "No staged Hatch Card found" };
+      updatePendingHatchStatus(hatchId, "tweaking", dir);
+      if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
+      return { ok: true, message: "Reply with what you'd like to adjust and I'll update the Hatch Card." };
+    }
     case "hatch_skip": {
-      skipOnboarding(undefined, { surface: "pwa" });
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      skipOnboarding(dir, { surface: "pwa" });
       await bridge.newSession();
       return { ok: true, message: "Onboarding skipped and BOOTSTRAP.md archived" };
     }
@@ -586,15 +602,18 @@ export function createMobileWebFetchHandler(opts: {
       if (!constantTimeTokenEqual(provided, opts.token)) {
         return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
+      const snapshot = opts.bridge.getSnapshot();
+      const dir = typeof opts.bridge.getOnboardingDir === "function" ? opts.bridge.getOnboardingDir() : undefined;
+      const onboarding = snapshot.onboarding ?? {
+        active: isOnboardingActive(dir),
+        pendingHatch: getLatestPendingHatch(dir),
+      };
       return wrap(
         Response.json(
           {
             ok: true,
-            snapshot: opts.bridge.getSnapshot(),
-            onboarding: {
-              active: isOnboardingActive(),
-              pendingHatch: getLatestPendingHatch(),
-            },
+            snapshot,
+            onboarding,
           },
           { headers: { "Cache-Control": "no-store" } },
         ),

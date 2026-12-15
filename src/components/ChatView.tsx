@@ -12,6 +12,7 @@ import type { AcpToolCall } from "../acp/types.js";
 import type { EikonAsset } from "../eikon/types.js";
 import type { AppState, ChatDensity, ChatMessage, CockpitTab } from "../store/appStore.js";
 import type { ClipboardImageAttachment, PasteChip } from "../store/composerUtils.js";
+import { stripHatchXmlForDisplay } from "../store/onboarding.js";
 import { formatBucketSummary } from "../store/quota.js";
 import {
   COCKPIT_SLASH_COMMANDS,
@@ -69,6 +70,7 @@ interface ChatViewProps {
   eikonAsset: EikonAsset | null;
   paneWidth: number;
   showInlineWelcomeEikon: boolean;
+  onboardingActive?: boolean;
   occluded?: boolean;
   disableAnimation?: boolean;
   syntaxStyle: SyntaxStyle | null;
@@ -639,28 +641,32 @@ const MessageRow = memo(function MessageRow({
         </box>
       ) : null}
 
-      {msg.content ? (
-        syntaxStyle ? (
-          <StreamingMarkdownView
-            content={msg.content}
-            streaming={Boolean(msg.streaming)}
-            syntaxStyle={syntaxStyle}
-            theme={theme}
-            paneWidth={paneWidth}
-            cwd={cwd}
-          />
-        ) : (
+      {(() => {
+        const displayContent = stripHatchXmlForDisplay(msg.content);
+        if (displayContent) {
+          return syntaxStyle ? (
+            <StreamingMarkdownView
+              content={displayContent}
+              streaming={Boolean(msg.streaming)}
+              syntaxStyle={syntaxStyle}
+              theme={theme}
+              paneWidth={paneWidth}
+              cwd={cwd}
+            />
+          ) : (
+            <text>
+              <span fg={p.text}>{displayContent}</span>
+            </text>
+          );
+        }
+        return msg.streaming ? (
           <text>
-            <span fg={p.text}>{msg.content}</span>
+            <span fg={p.textMuted}>
+              <em>Streaming...</em>
+            </span>
           </text>
-        )
-      ) : msg.streaming ? (
-        <text>
-          <span fg={p.textMuted}>
-            <em>Streaming...</em>
-          </span>
-        </text>
-      ) : null}
+        ) : null;
+      })()}
     </box>
   );
 });
@@ -671,6 +677,7 @@ export function ChatView({
   eikonAsset,
   paneWidth,
   showInlineWelcomeEikon,
+  onboardingActive = false,
   occluded = false,
   disableAnimation = false,
   syntaxStyle,
@@ -885,6 +892,35 @@ export function ChatView({
                 </text>
               ) : null}
             </box>
+
+            {onboardingActive ? (
+              <box
+                flexDirection="column"
+                width={Math.min(76, Math.max(46, paneWidth - 6))}
+                backgroundColor={p.bgPanel}
+                border
+                borderStyle={theme.borderStyle}
+                borderColor={p.primary}
+                paddingLeft={2}
+                paddingRight={2}
+                paddingTop={0}
+                paddingBottom={0}
+                gap={0}
+                title=" 🌬 FIRST BREATH — AEOLUS "
+                titleColor={p.primary}
+              >
+                <text>
+                  <span fg={p.textBright}>
+                    The winds are still. A fresh Aeolus instance just woke up — no name, no preset persona yet.
+                  </span>
+                </text>
+                <text>
+                  <span fg={p.textMuted}>
+                    Say hi below to shape our identity & vibe together, or run /onboard skip to start blank.
+                  </span>
+                </text>
+              </box>
+            ) : null}
 
             {/* Hermes-inspired compact capability & quick-action panel */}
             <box

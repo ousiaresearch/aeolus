@@ -22,7 +22,16 @@ import {
   type ArtifactStoreOptions,
   type ArtifactSummary,
 } from "../store/artifacts.js";
-import { ensureBootstrapSeeded } from "../store/onboarding.js";
+import {
+  ensureBootstrapSeeded,
+  getLatestPendingHatch,
+  isOnboardingActive,
+  parseHatchDirectives,
+  skipOnboarding,
+  stagePendingHatch,
+  stripHatchXmlForDisplay,
+  type PendingHatchRecord,
+} from "../store/onboarding.js";
 import {
   createInitialCacheClock,
   getCacheWarmth,
@@ -102,6 +111,10 @@ export interface BridgeSnapshot {
   quota: FirstPartyQuotaSnapshot | null;
   contextUsage: { used: number; size: number };
   cacheWarmth: CacheWarmthSnapshot;
+  onboarding?: {
+    active: boolean;
+    pendingHatch: PendingHatchRecord | null;
+  };
 }
 
 export interface ToolCallDelta {
@@ -146,6 +159,8 @@ export type BridgeEvent =
       finalSegmentText?: string;
       hadProgressMessages?: boolean;
       stopReason?: string;
+      stagedHatch?: PendingHatchRecord;
+      hatchSkipped?: boolean;
     }
   | { type: "notice"; message: string; level: "info" | "success" | "warning" | "error" };
 
@@ -186,6 +201,8 @@ export interface RemoteAcpBridgeOptions {
   /** Injectable guardian evaluator for deterministic tests. */
   evaluateGuardian?: typeof evaluatePermissionGuardian;
   systemPromptAppend?: string;
+  /** Optional directory override for onboarding/identity state (defaults to AEOLUS_DIR). */
+  onboardingDir?: string;
   createClient?: (opts: AcpClientOptions) => AcpClientLike;
   fetchQuota?: () => Promise<FirstPartyQuotaSnapshot>;
   /** Automatically respawn `agy acp` with exponential backoff if it exits unexpectedly (default true). */
@@ -494,12 +511,24 @@ export class RemoteAcpBridge {
     return this.opts.redactOutputs ? redactSecrets(text) : text;
   }
 
+  getOnboardingDir(): string | undefined {
+    return this.opts.onboardingDir;
+  }
+
+  getOnboardingSnapshot(): { active: boolean; pendingHatch: PendingHatchRecord | null } {
+    return {
+      active: isOnboardingActive(this.opts.onboardingDir),
+      pendingHatch: getLatestPendingHatch(this.opts.onboardingDir),
+    };
+  }
+
   getSnapshot(): BridgeSnapshot {
     return {
       ...this.state,
       paused: isEstopActive(this.opts.estopPath),
       contextUsage: { ...this.state.contextUsage },
       cacheWarmth: getCacheWarmth(this.cacheClock),
+      onboarding: this.getOnboardingSnapshot(),
       messages: this.state.messages.map((m) => ({
         ...m,
         toolCalls: m.toolCalls.map((tc) => ({ ...tc })),
@@ -572,7 +601,7 @@ export class RemoteAcpBridge {
     };
   }
 
-  private broadcastSnapshot(): void {
+  broadcastSnapshot(): void {
     this.emit({ type: "snapshot", snapshot: this.getSnapshot() });
   }
 
@@ -604,12 +633,12 @@ export class RemoteAcpBridge {
       : "Antigravity ACP";
 
     if (!this.opts.systemPromptAppend && !this.opts.createClient && this.opts.channel !== "cron") {
-      ensureBootstrapSeeded(undefined, { surface: this.opts.channel ?? "telegram" });
+      ensureBootstrapSeeded(this.opts.onboardingDir, { surface: this.opts.channel ?? "telegram" });
     }
 
     const appendPrompt =
       this.opts.systemPromptAppend ??
-      buildIdentitySystemPromptAppend(undefined, { channel: this.opts.channel }).append;
+      buildIdentitySystemPromptAppend(this.opts.onboardingDir, { channel: this.opts.channel }).append;
 
     let sess: AcpNewSessionResult | null = null;
     if (previousSessionId) {
@@ -1286,7 +1315,7 @@ export class RemoteAcpBridge {
         last.streaming = false;
         assistantText = last.content;
       }
-      const finalSegmentText = this.turnHadProgressMessages
+      let finalSegmentText = this.turnHadProgressMessages
         ? this.turnSegmentText.trim()
         : assistantText;
       const hadProgressMessages = this.turnHadProgressMessages;
@@ -1296,13 +1325,48 @@ export class RemoteAcpBridge {
       this.promptInFlight = false;
       this.state.activity = "idle";
       this.state.statusNote = res.stopReason === "cancelled" ? "Cancelled" : "Ready";
+
+      let stagedHatch: PendingHatchRecord | undefined;
+      let hatchSkipped = false;
+      if (assistantText.includes("<aeolus-hatch")) {
+        const parsedHatch = parseHatchDirectives(assistantText, { dir: this.opts.onboardingDir });
+        if (parsedHatch.found) {
+          assistantText = parsedHatch.cleanText;
+          if (last && last.role === "assistant") {
+            last.content = assistantText;
+          }
+          finalSegmentText = hadProgressMessages
+            ? stripHatchXmlForDisplay(finalSegmentText)
+            : assistantText;
+          if (parsedHatch.skipRequested) {
+            skipOnboarding(this.opts.onboardingDir, { surface: this.opts.channel });
+            hatchSkipped = true;
+            await this.newSession();
+          } else if (parsedHatch.files.length > 0) {
+            stagedHatch = stagePendingHatch(parsedHatch, {
+              dir: this.opts.onboardingDir,
+              surface: this.opts.channel,
+            });
+          }
+        }
+      }
+
       this.emit({
         type: "turn_done",
         assistantText,
         finalSegmentText,
         hadProgressMessages,
         stopReason: res.stopReason,
+        ...(stagedHatch ? { stagedHatch } : {}),
+        ...(hatchSkipped ? { hatchSkipped: true } : {}),
       });
+      if (hatchSkipped) {
+        this.emit({
+          type: "notice",
+          level: "success",
+          message: "Onboarding skipped and BOOTSTRAP.md archived (0 extra tokens).",
+        });
+      }
       this.broadcastSnapshot();
       void this.refreshQuota();
       return { ok: true, assistantText };
@@ -1490,7 +1554,7 @@ export class RemoteAcpBridge {
     if (!this.client) return { ok: false, message: "Client not connected" };
     const append =
       this.opts.systemPromptAppend ??
-      buildIdentitySystemPromptAppend(undefined, { channel: this.opts.channel }).append;
+      buildIdentitySystemPromptAppend(this.opts.onboardingDir, { channel: this.opts.channel }).append;
     const sess = await this.client.newSession(this.opts.cwd, append);
     this.pendingCrossSurfaceHint = null;
     this.alwaysAllowedKeys.clear();

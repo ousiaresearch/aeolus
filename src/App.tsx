@@ -64,6 +64,7 @@ import type { ApprovalGuardianMode } from "./store/guardian.js";
 import { augmentCompactPromptWithAnchors } from "./store/memory.js";
 import {
   formatHatchPreviewCard,
+  isOnboardingActive,
   parseHatchDirectives,
   skipOnboarding,
   stagePendingHatch,
@@ -785,6 +786,13 @@ export function App({
         const latestAssistant = [...messagesRef.current].reverse().find((m) => m.role === "assistant");
         if (latestAssistant?.content && latestAssistant.content.includes("<aeolus-hatch")) {
           const parsedHatch = parseHatchDirectives(latestAssistant.content);
+          if (parsedHatch.found) {
+            dispatch({
+              type: "PATCH_MESSAGE_CONTENT",
+              messageId: latestAssistant.id,
+              content: parsedHatch.cleanText,
+            });
+          }
           if (parsedHatch.skipRequested) {
             skipOnboarding(undefined, { surface: "tui" });
             await acp.startNewSession();
@@ -798,9 +806,10 @@ export function App({
               type: "PUSH_SYSTEM_NOTICE",
               text:
                 `${formatHatchPreviewCard(staged)}\n\n` +
-                "Run `/onboard approve` to hatch & activate, `/onboard view` to inspect full files, `/onboard skip` to cancel, or reply to tweak.",
+                "Press `a` in the Hatch Card modal (or run `/onboard approve`) to activate, `/onboard view` to reopen, `/onboard skip` to cancel, or reply to tweak.",
             });
-            showToast("Hatch Card ready — run /onboard approve or /onboard view", "success");
+            dispatch({ type: "SET_OVERLAY", overlay: "hatch_card" });
+            showToast("Hatch Card ready — press a to activate or Esc to tweak", "success");
           }
         }
 
@@ -991,6 +1000,7 @@ export function App({
               eikonAsset={activeEikonAsset}
               paneWidth={mainPaneWidth}
               showInlineWelcomeEikon={!showRightSidebar && !state.focusMode}
+              onboardingActive={!isOffline && isOnboardingActive()}
               occluded={modalOpen}
               disableAnimation={isOffline}
               syntaxStyle={syntaxStyle}

@@ -72,6 +72,7 @@ export type ActiveOverlay =
   | "history_search"
   | "terminal"
   | "pending_writes"
+  | "hatch_card"
   | "search"
   | "insights"
   | "curator"
@@ -189,6 +190,7 @@ export type AppAction =
   | { type: "SET_CUSTOMIZATIONS"; customizations: LocalCustomizations }
   | { type: "PUSH_USER_MESSAGE"; text: string }
   | { type: "PUSH_SYSTEM_NOTICE"; text: string }
+  | { type: "PATCH_MESSAGE_CONTENT"; messageId: string; content: string }
   | { type: "ACP_SESSION_UPDATE"; update: Record<string, unknown> }
   | { type: "TURN_FINISHED"; stopReason?: string; usage?: Partial<AcpTurnUsage>; wasCompact?: boolean }
   | { type: "CONTEXT_COMPACTED"; used?: number }
@@ -533,6 +535,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
             timestamp: Date.now(),
           },
         ],
+      };
+    case "PATCH_MESSAGE_CONTENT":
+      return {
+        ...state,
+        messages: state.messages.map((m) =>
+          m.id === action.messageId ? { ...m, content: action.content } : m,
+        ),
       };
     case "CLEAR_CHAT":
       return { ...state, messages: [], activeThought: "", plan: [] };
