@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
-import { getSpecialistExtraFiles, listAgentTypes } from "../store/agentTypes.js";
+import { getSpecialistExtraFiles, listAgentTypes, resolveAgentTypeForDir } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import {
   commitPendingHatch,
@@ -12,6 +12,7 @@ import {
   startConversationalOnboarding,
   updatePendingHatchStatus,
 } from "../store/onboarding.js";
+import { applyPresenceCommand, runProactivePresenceTick } from "../store/proactive.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -376,6 +377,45 @@ async function dispatchRemoteAction(
       skipOnboarding(dir, { surface: "pwa" });
       await bridge.newSession();
       return { ok: true, message: "Onboarding skipped and BOOTSTRAP.md archived" };
+    }
+    case "presence_command": {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      const snap = bridge.getSnapshot();
+      const activeType = resolveAgentTypeForDir(dir, { cwd: snap.cwd }).id;
+      const defaultMode = activeType === "ops" ? "ops" : "companion";
+      const args = typeof payload.args === "string" ? payload.args : "status";
+      const outcome = applyPresenceCommand(args, {
+        dir,
+        defaultMode,
+        estopActive: snap.paused,
+      });
+      if (outcome.triggerPing) {
+        if (typeof bridge.runProactiveCheckIn !== "function") {
+          return { ok: false, message: "Bridge does not support live proactive check-ins" };
+        }
+        const tickRes = await runProactivePresenceTick({
+          dir,
+          force: true,
+          defaultMode,
+          estopActive: snap.paused,
+          bridgeBusy: typeof bridge.isBusy === "function" ? bridge.isBusy() : false,
+          invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+        });
+        if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
+        if (tickRes.delivered) {
+          return { ok: true, message: "Proactive check-in delivered" };
+        }
+        return {
+          ok: tickRes.status === "silent",
+          message: tickRes.error
+            ? `Proactive check-in error: ${tickRes.error}`
+            : tickRes.silent
+              ? "Agent chose to stay silent (<aeolus-silent />)"
+              : tickRes.reason,
+        };
+      }
+      if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
+      return { ok: outcome.ok, message: outcome.message };
     }
     default:
       return { ok: false, message: `Unknown action '${type}'` };

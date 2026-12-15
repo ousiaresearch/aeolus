@@ -293,6 +293,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-prompt="/compact">/compact</button>
     <button class="chip" data-action="new">/new</button>
     <button class="chip" data-action="onboard">/onboard</button>
+    <button class="chip" data-action="presence">/presence</button>
     <button class="chip" data-sheet="models">models</button>
     <button class="chip" data-sheet="sessions">sessions</button>
     <button class="chip" data-sheet="artifacts">artifacts</button>
@@ -481,7 +482,7 @@ export function buildMobileAppHtml(): string {
   }
 
   function patchMessageEntry(entry, m) {
-    const badge = m.role === "user" ? "YOU" : (m.modelBadge || m.role.toUpperCase());
+    const badge = m.role === "user" ? "YOU" : (m.proactive ? "✦ CHECK-IN · " : "") + (m.modelBadge || m.role.toUpperCase());
     if (entry.lastBadge !== badge) {
       entry.labelSpan.textContent = badge;
       entry.lastBadge = badge;
@@ -871,6 +872,36 @@ export function buildMobileAppHtml(): string {
       $("sheetBackdrop").classList.add("open");
       return;
     }
+    if (kind === "presence") {
+      const p = (snap && snap.proactive) || {};
+      const enabled = Boolean(p.enabled);
+      const qh = p.quietHours ? (p.quietHours.start + "-" + p.quietHours.end) : "off";
+      sc.innerHTML =
+        "<h3>✨ Proactive Presence</h3>" +
+        "<div style='font-size:12.5px;color:var(--muted);margin-bottom:10px'>" +
+        "State: <strong style='color:var(--bright)'>" + (enabled ? "ON" : "OFF") + "</strong>" +
+        " · Mode: <code>" + esc(p.mode || "companion") + "</code><br/>" +
+        "Quiet: <code>" + esc(qh) + "</code> (" + esc(p.timezone || "UTC") + ")" +
+        " · Today: <code>" + esc(String(p.deliveredToday || 0)) + "/" + esc(String(p.maxPerDay || 3)) + "</code>" +
+        " · Unanswered: <code>" + esc(String(p.consecutiveUnanswered || 0)) + "/" + esc(String(p.maxConsecutiveUnanswered || 2)) + "</code>" +
+        "</div>";
+      const rows = [
+        { label: enabled ? "⏸ Pause Proactive Presence" : "▶ Enable Proactive Presence", args: enabled ? "off" : "on" },
+        { label: "⚡ Ping Now (Live Check-in)", args: "ping" },
+        { label: p.quietHours ? "☀ Clear Quiet Hours" : "🌙 Set Quiet Hours (22:00-08:00)", args: p.quietHours ? "quiet off" : "quiet 22:00-08:00" },
+        { label: "✨ Switch Mode: Companion (Samantha rhythm)", args: "mode companion" },
+        { label: "🛠 Switch Mode: Ops (Runbook health sweeps)", args: "mode ops" },
+      ];
+      for (const item of rows) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.textContent = item.label;
+        row.onclick = () => { sendAction({ type: "presence_command", args: item.args }); closeSheet(); };
+        sc.appendChild(row);
+      }
+      $("sheetBackdrop").classList.add("open");
+      return;
+    }
     if (kind === "models") {
       sc.innerHTML = "<h3>Switch Model &amp; Mode</h3>";
       for (const m of (snap.models || [])) {
@@ -1247,6 +1278,7 @@ export function buildMobileAppHtml(): string {
       else if (act === "pivot") sendAction({ type: "pivot" });
       else if (act === "new") sendAction({ type: "new" });
       else if (act === "onboard") openSheet("onboard");
+      else if (act === "presence") openSheet("presence");
       else if (act === "copy-last") {
         const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
         if (assts.length) copyText(assts[assts.length - 1].content);

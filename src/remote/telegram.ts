@@ -63,6 +63,12 @@ import {
   type ParsedHatchResult,
   type PendingHatchRecord,
 } from "../store/onboarding.js";
+import {
+  applyPresenceCommand,
+  formatProactiveStatusCard,
+  loadProactivePresence,
+  runProactivePresenceTick,
+} from "../store/proactive.js";
 import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
@@ -309,6 +315,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "memory", description: "View/save MEMORY.md or review pending writes" },
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
+  { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -2517,6 +2524,11 @@ export class TelegramGateway {
         `> State: \`${snap.activity}\` — ${snap.statusNote}`,
         `> Queue: \`${this.promptQueue.length}\` · Approval: \`${snap.pendingApproval ? snap.pendingApproval.title : "none"}\``,
         `> ESTOP: ${snap.paused ? "**PAUSED**" : "normal"} · YOLO: ${snap.yolo ? "**ON**" : "off"} · Tunnel: ${webUrl ? "**online** (`/web`)" : "off"}`,
+        ...(snap.proactive?.configured
+          ? [
+              `> Presence: ${snap.proactive.enabled ? "**ON**" : "off"} (\`${snap.proactive.mode}\` · ${snap.proactive.deliveredToday}/${snap.proactive.maxPerDay} today · quiet \`${snap.proactive.quietHours ? `${snap.proactive.quietHours.start}-${snap.proactive.quietHours.end}` : "off"}\`)`,
+            ]
+          : []),
         `> Workspace: \`${snap.cwd}\``,
       ];
       const coldCheck =
@@ -3261,6 +3273,98 @@ export class TelegramGateway {
 
     if (cmd === "/memory" || cmd === "/remember") {
       await this.sendTextSafe(chatId, this.scrub(handleMemorySubcommand(arg, cmd === "/remember")), threadOpt);
+      return;
+    }
+
+    if (cmd === "/presence" || cmd === "/heartbeat") {
+      const dir = this.opts.bridge.getOnboardingDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const activeType = resolveAgentTypeForDir(dir, { cwd: snap.cwd }).id;
+      const trimmed = arg.trim();
+      const outcome = applyPresenceCommand(trimmed, {
+        dir,
+        defaultMode: activeType === "ops" ? "ops" : "companion",
+        estopActive: snap.paused,
+      });
+
+      if (outcome.triggerPing) {
+        await this.sendTextSafe(
+          chatId,
+          "✨ Running a live proactive presence check-in…",
+          threadOpt,
+        );
+        void runProactivePresenceTick({
+          dir,
+          force: true,
+          defaultMode: activeType === "ops" ? "ops" : "companion",
+          estopActive: this.opts.bridge.getSnapshot().paused,
+          bridgeBusy: this.opts.bridge.isBusy(),
+          invokeCheckIn: (pulsePrompt) =>
+            this.opts.bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+          onDeliver: async (text) => {
+            await this.sendTextSafe(chatId, this.scrub(text), threadOpt);
+          },
+        }).then(async (res) => {
+          if (!res.delivered) {
+            const msg = res.error
+              ? `⚠ Proactive check-in error: ${res.error}`
+              : res.silent
+                ? "🤫 Agent checked in silently (`<aeolus-silent />` — nothing urgent to say right now)."
+                : `⏸ Proactive check-in skipped: ${res.reason}`;
+            await this.sendTextSafe(chatId, msg, threadOpt);
+          }
+          this.opts.bridge.broadcastSnapshot();
+        });
+        return;
+      }
+
+      if (!trimmed || /^(status|show)$/i.test(trimmed)) {
+        const cur = loadProactivePresence(dir);
+        const enabled = Boolean(cur?.config.enabled);
+        const hasQuiet = Boolean(cur?.config.quietHours);
+        const groupId = `presence-${Date.now()}`;
+        const reg = (op: string) =>
+          this.callbackStore.register({
+            action: "presence_action",
+            payload: { op },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+            oneShot: true,
+          });
+        const keyboard = [
+          [
+            { text: enabled ? "⏸ Pause Presence" : "▶ Enable Presence", callback_data: reg(enabled ? "off" : "on") },
+            { text: "⚡ Ping Now", callback_data: reg("ping") },
+          ],
+          [
+            {
+              text: hasQuiet ? "☀ Quiet Hours Off" : "🌙 Quiet 22:00-08:00",
+              callback_data: reg(hasQuiet ? "quiet_off" : "quiet_default"),
+            },
+            {
+              text: "✕ Close",
+              callback_data: this.callbackStore.register({
+                action: "menu_close",
+                ownerUserId: senderUserId,
+                chatId,
+                threadId,
+                groupId,
+                oneShot: true,
+              }),
+            },
+          ],
+        ];
+        await this.sendTextSafe(chatId, this.scrub(outcome.message), {
+          ...threadOpt,
+          reply_markup: { inline_keyboard: keyboard },
+        });
+        return;
+      }
+
+      this.opts.bridge.broadcastSnapshot();
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
       return;
     }
 
@@ -4203,6 +4307,72 @@ export class TelegramGateway {
                 inline_keyboard: [[{ text: "✕ Skip onboarding", callback_data: skipToken }]],
               },
             },
+          );
+          return;
+        }
+        case "presence_action": {
+          const op = String(rec.payload.op ?? "");
+          const dir = this.opts.bridge.getOnboardingDir();
+          const snap = this.opts.bridge.getSnapshot();
+          const activeType = resolveAgentTypeForDir(dir, { cwd: snap.cwd }).id;
+          const defaultMode = activeType === "ops" ? "ops" : "companion";
+
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+
+          if (op === "ping") {
+            await this.answerCallbackSafe(cb.id, "Running live proactive check-in…");
+            void runProactivePresenceTick({
+              dir,
+              force: true,
+              defaultMode,
+              estopActive: this.opts.bridge.getSnapshot().paused,
+              bridgeBusy: this.opts.bridge.isBusy(),
+              invokeCheckIn: (pulsePrompt) =>
+                this.opts.bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+              onDeliver: async (text) => {
+                await this.sendTextSafe(rec.chatId, this.scrub(text), { threadId: rec.threadId });
+              },
+            }).then(async (res) => {
+              if (!res.delivered) {
+                const msg = res.error
+                  ? `⚠ Proactive check-in error: ${res.error}`
+                  : res.silent
+                    ? "🤫 Agent checked in silently (`<aeolus-silent />`)."
+                    : `⏸ Proactive check-in skipped: ${res.reason}`;
+                await this.sendTextSafe(rec.chatId, msg, { threadId: rec.threadId });
+              }
+              this.opts.bridge.broadcastSnapshot();
+            });
+            return;
+          }
+
+          const cmdArg =
+            op === "on"
+              ? "on"
+              : op === "off"
+                ? "off"
+                : op === "quiet_off"
+                  ? "quiet off"
+                  : op === "quiet_default"
+                    ? "quiet 22:00-08:00"
+                    : "status";
+          const outcome = applyPresenceCommand(cmdArg, {
+            dir,
+            defaultMode,
+            estopActive: snap.paused,
+          });
+          this.opts.bridge.broadcastSnapshot();
+          await this.answerCallbackSafe(cb.id, outcome.ok ? "Updated presence" : "Update failed");
+          await this.sendTextSafe(
+            rec.chatId,
+            this.scrub(`${outcome.message}\n\n${formatProactiveStatusCard(dir, { estopActive: snap.paused })}`),
+            { threadId: rec.threadId },
           );
           return;
         }

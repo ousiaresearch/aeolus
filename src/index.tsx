@@ -47,6 +47,7 @@ import {
   skipOnboarding,
   startConversationalOnboarding,
 } from "./store/onboarding.js";
+import { applyPresenceCommand } from "./store/proactive.js";
 import { applyProfileEnv, parseProfileName } from "./store/profile.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
@@ -62,7 +63,8 @@ function printHelp() {
 Usage:
   aeolus [options]
   aeolus setup [section] [setup-options]
-  aeolus onboard [status|reset|skip] [--type <agent>] Start or manage First-Breath chat onboarding
+  aeolus onboard [list|<type>|status|reset|skip] Start or manage First-Breath chat onboarding
+  aeolus presence [status|on|off|quiet|tz|interval|idle|cap|mode] Manage proactive companion/ops presence
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
@@ -551,6 +553,22 @@ async function main() {
     } finally {
       db.close();
     }
+    return;
+  }
+
+  if (opts.command === "presence") {
+    const activeType = resolveAgentTypeForDir(undefined, { cwd: opts.cwd }).id;
+    const outcome = applyPresenceCommand(opts.subArgs.join(" "), {
+      defaultMode: activeType === "ops" ? "ops" : "companion",
+    });
+    if (outcome.triggerPing) {
+      console.log(
+        "Live proactive check-in pings run inside `aeolus remote` (use Telegram `/presence ping` or Web PWA `/presence`).",
+      );
+      return;
+    }
+    console.log(outcome.message);
+    if (!outcome.ok) process.exit(1);
     return;
   }
 

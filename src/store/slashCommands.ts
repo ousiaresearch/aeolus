@@ -223,8 +223,16 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/onboard",
-    usage: "[start|status|approve|view|skip]",
+    usage: "[list|<type>|status|approve|view|skip]",
     desc: "Start, review, or activate First-Breath conversational identity onboarding",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/presence",
+    usage: "[status|on|off|quiet <HH:MM-HH:MM|off>|tz <IANA>|interval <m>|idle <m>|cap <n>|mode <companion|ops>]",
+    desc: "Configure proactive companion/ops check-ins, quiet hours & anti-spam guardrails",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

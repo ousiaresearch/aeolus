@@ -39,6 +39,7 @@ import {
   listAgentTypes,
   resolveAgentTypeForDir,
 } from "../store/agentTypes.js";
+import { applyPresenceCommand } from "../store/proactive.js";
 import {
   appendMemoryFact,
   augmentCompactPromptWithAnchors,
@@ -305,6 +306,25 @@ export async function dispatchSlashCommand(
       text: soul
         ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
         : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/onboard` (chat hatch) or `/setup identity` to create one.",
+    });
+    return { handled: true };
+  }
+  if (lower === "/presence" || lower === "/heartbeat") {
+    const activeType = resolveAgentTypeForDir(undefined, { cwd }).id;
+    const outcome = applyPresenceCommand(arg, {
+      defaultMode: activeType === "ops" ? "ops" : "companion",
+      estopActive: isEstopActive(),
+    });
+    if (outcome.triggerPing) {
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: "Proactive presence live pings run inside the always-on remote daemon (`aeolus remote` / Telegram `/presence ping`). Config saved cleanly in `~/.gemini/aeolus/proactive.json`.",
+      });
+      return { handled: true };
+    }
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text: outcome.message,
     });
     return { handled: true };
   }

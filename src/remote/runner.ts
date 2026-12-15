@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
 import { tickDueSchedules } from "../store/orchestration.js";
+import { runProactivePresenceTick } from "../store/proactive.js";
 import { getActiveProfile } from "../store/profile.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
@@ -22,6 +23,7 @@ import { renderQrHalfBlocks } from "./qr.js";
 import {
   clearRemoteDaemonState,
   ensureWebBearerToken,
+  isEstopActive,
   loadRemoteConfig,
   loadTelegramBotToken,
   readRemoteDaemonState,
@@ -291,6 +293,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   let tgGateway: TelegramGateway | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let scheduleTimer: ReturnType<typeof setInterval> | null = null;
+  let proactiveTimer: ReturnType<typeof setInterval> | null = null;
 
   console.log(`✦ Starting first-party Antigravity Remote Hub in ${opts.cwd}…`);
   const primaryChannel = wantTelegram ? "telegram" : "pwa";
@@ -308,6 +311,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       console.error(`✖ Fatal ACP disconnect (${reason}) — exiting with code 1 so supervisor restarts cleanly.`);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (scheduleTimer) clearInterval(scheduleTimer);
+      if (proactiveTimer) clearInterval(proactiveTimer);
       tgGateway?.stop();
       tunnelHandle?.stop();
       webHandle?.stop();
@@ -508,6 +512,43 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       });
   }, 60_000);
 
+  // Proactive presence ticker (60s deterministic gate; invokes live ACP session only when due)
+  let proactiveTicking = false;
+  proactiveTimer = setInterval(() => {
+    if (proactiveTicking) return;
+    proactiveTicking = true;
+    void runProactivePresenceTick({
+      dir: bridge.getOnboardingDir(),
+      estopActive: isEstopActive(),
+      bridgeBusy: bridge.isBusy(),
+      invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+      onDeliver: async (text, file) => {
+        console.log(
+          `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
+        );
+        if (tgGateway) {
+          await tgGateway.notifyOwners(text);
+        }
+        void relayProactiveNotification(text);
+      },
+    })
+      .then((res) => {
+        if (res.ran && res.silent) {
+          console.log(`[presence] silent tick (${res.reason})`);
+        } else if (res.ran && res.status === "error") {
+          console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+        }
+      })
+      .catch((err) => {
+        console.error(
+          `[presence] tick error: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      })
+      .finally(() => {
+        proactiveTicking = false;
+      });
+  }, 60_000);
+
   if (!opts.remote.daemonChild) {
     console.log("\nTip: Run `aeolus daemon install` so this runs automatically in the background.");
     console.log("Press Ctrl+C to stop cleanly.");
@@ -519,6 +560,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     hardExit.unref();
     if (heartbeatTimer) clearInterval(heartbeatTimer);
     if (scheduleTimer) clearInterval(scheduleTimer);
+    if (proactiveTimer) clearInterval(proactiveTimer);
     console.log("\nShutting down Aeolus Remote Hub…");
     tgGateway?.stop();
     tunnelHandle?.stop();

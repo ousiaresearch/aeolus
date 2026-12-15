@@ -26,6 +26,11 @@ import {
 import { AEOLUS_DIR } from "./discovery.js";
 import { scanPromptSecurity, type PromptChannel } from "./memory.js";
 import { getActiveProfile } from "./profile.js";
+import {
+  formatProactiveOneLiner,
+  getDefaultProactiveConfig,
+  seedProactivePresenceForAgent,
+} from "./proactive.js";
 
 export const BOOTSTRAP_FILE_NAME = "BOOTSTRAP.md";
 export const ONBOARDING_STATE_FILE_NAME = "onboarding.json";
@@ -94,6 +99,7 @@ export interface CommitHatchResult {
   bootstrapArchivedPath: string | null;
   record?: PendingHatchRecord;
   appliedDefaults?: AgentTypeDefaults;
+  proactiveSeeded?: boolean;
 }
 
 function isSafeChildPath(filePath: string, rootDir: string): boolean {
@@ -730,18 +736,26 @@ export function commitPendingHatch(
   const approvedRec = updatePendingHatchStatus(rec.id, "approved", dir, now) ?? rec;
   pruneResolvedPendingHatches(dir);
 
+  const proactiveSeed = seedProactivePresenceForAgent(spec.id, { dir, now });
+
   const label = approvedRec.summary.agentName
     ? `${approvedRec.summary.agentName}${approvedRec.summary.sigil ? ` ${approvedRec.summary.sigil}` : ""}`
     : "Your Aeolus instance";
 
+  const presenceNote =
+    proactiveSeed.seeded && proactiveSeed.file
+      ? `\n✨ Proactive presence armed: \`${formatProactiveOneLiner(proactiveSeed.file.config)}\` (\`/presence\` to tune or pause).`
+      : "";
+
   return {
     ok: true,
-    message: `✦ **${label} is awake.** Activated ${writtenFiles.map((f) => `\`${f}\``).join(", ")}, archived \`BOOTSTRAP.md\`, and refreshed your session.`,
+    message: `✦ **${label} is awake.** Activated ${writtenFiles.map((f) => `\`${f}\``).join(", ")}, archived \`BOOTSTRAP.md\`, and refreshed your session.${presenceNote}`,
     writtenFiles,
     backupPaths,
     bootstrapArchivedPath,
     record: approvedRec,
     ...(spec.defaults ? { appliedDefaults: spec.defaults } : {}),
+    ...(proactiveSeed.seeded ? { proactiveSeeded: true } : {}),
   };
 }
 
@@ -754,11 +768,18 @@ export function formatHatchPreviewCard(rec: PendingHatchRecord, dir = AEOLUS_DIR
   } else {
     lines.push(`- Agent type: \`${spec.id}\` (${spec.label})`);
   }
-  if (spec.defaults?.effort || spec.defaults?.guardianMode) {
+  if (spec.defaults?.effort || spec.defaults?.guardianMode || spec.defaults?.proactiveCheckIns) {
     const defParts: string[] = [];
     if (spec.defaults.effort) defParts.push(`effort=${spec.defaults.effort}`);
     if (spec.defaults.guardianMode) defParts.push(`guardian=${spec.defaults.guardianMode}`);
+    if (spec.defaults.proactiveCheckIns) defParts.push("proactive=on");
     lines.push(`- Smart defaults: \`${defParts.join(" · ")}\``);
+  }
+  if (spec.defaults?.proactiveCheckIns) {
+    const previewCfg = getDefaultProactiveConfig(spec.id, { dir, enabled: true });
+    lines.push(
+      `- Proactive presence: \`${formatProactiveOneLiner(previewCfg)}\` (\`/presence off\` to pause)`,
+    );
   }
   if (rec.summary.agentName) {
     lines.push(

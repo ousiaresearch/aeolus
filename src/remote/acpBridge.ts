@@ -64,6 +64,12 @@ import {
   buildIdentitySystemPromptAppend,
   type PromptChannel,
 } from "../store/memory.js";
+import {
+  getProactiveStatusSummary,
+  parseProactiveReply,
+  recordProactiveUserActivity,
+  type ProactiveStatusSummary,
+} from "../store/proactive.js";
 import { redactSecrets, redactUnknownSecrets } from "../store/redact.js";
 import { loadTokenGuardConfig } from "../store/tokenGuardConfig.js";
 import { buildUnifiedDiff, fmtTokens } from "../utils/format.js";
@@ -85,6 +91,7 @@ export interface BridgeMessage {
   modelBadge?: string;
   timestamp: number;
   streaming?: boolean;
+  proactive?: boolean;
 }
 
 export interface PendingApproval {
@@ -124,6 +131,7 @@ export interface BridgeSnapshot {
     active: boolean;
     pendingHatch: PendingHatchRecord | null;
   };
+  proactive?: ProactiveStatusSummary;
 }
 
 export interface ToolCallDelta {
@@ -158,6 +166,7 @@ export type BridgeEvent =
       messageId?: string;
     }
   | { type: "progress_message"; text: string; segmentIndex: number; messageId?: string }
+  | { type: "proactive_message"; message: BridgeMessage }
   | { type: "thought"; text: string; messageId?: string }
   | { type: "tool_call"; toolCall: AcpToolCall; delta?: ToolCallDelta; messageId?: string }
   | { type: "permission_request"; approval: PendingApproval }
@@ -445,6 +454,10 @@ export class RemoteAcpBridge {
   private turnHadProgressMessages = false;
   private replayingHistory = false;
   private promptInFlight = false;
+  private proactiveTurnActive = false;
+  private proactiveBufferText = "";
+  private proactiveNeedGap = false;
+  private proactiveToolCalls: AcpToolCall[] = [];
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -532,6 +545,17 @@ export class RemoteAcpBridge {
     };
   }
 
+  isBusy(): boolean {
+    return (
+      this.promptInFlight ||
+      this.proactiveTurnActive ||
+      Boolean(this.state.pendingApproval) ||
+      this.state.activity === "thinking" ||
+      this.state.activity === "working" ||
+      this.state.activity === "tool_use"
+    );
+  }
+
   getSnapshot(): BridgeSnapshot {
     return {
       ...this.state,
@@ -539,6 +563,7 @@ export class RemoteAcpBridge {
       contextUsage: { ...this.state.contextUsage },
       cacheWarmth: getCacheWarmth(this.cacheClock),
       onboarding: this.getOnboardingSnapshot(),
+      proactive: getProactiveStatusSummary(this.opts.onboardingDir),
       messages: this.state.messages.map((m) => ({
         ...m,
         toolCalls: m.toolCalls.map((tc) => ({ ...tc })),
@@ -794,7 +819,7 @@ export class RemoteAcpBridge {
   private handleSessionUpdate(update: Record<string, unknown>): void {
     const kind = String(update.sessionUpdate ?? "");
     if (kind === "agent_thought_chunk") {
-      if (this.replayingHistory) return;
+      if (this.replayingHistory || this.proactiveTurnActive) return;
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       const msg = this.ensureStreamingAssistant();
@@ -809,6 +834,14 @@ export class RemoteAcpBridge {
       if (this.replayingHistory) return;
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
+      if (this.proactiveTurnActive) {
+        if (this.proactiveBufferText.length > 0 && this.proactiveNeedGap) {
+          this.proactiveBufferText += "\n\n";
+          this.proactiveNeedGap = false;
+        }
+        this.proactiveBufferText += chunk;
+        return;
+      }
       const msg = this.ensureStreamingAssistant();
       if (msg.content.length > 0 && this.turnSegmentText.length === 0) {
         msg.content += "\n\n";
@@ -830,6 +863,37 @@ export class RemoteAcpBridge {
 
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (this.replayingHistory) return;
+      if (this.proactiveTurnActive) {
+        if (this.proactiveBufferText.trim().length > 0) {
+          this.proactiveNeedGap = true;
+        }
+        const toolCallId = String(update.toolCallId ?? `tc-${Date.now()}`);
+        const existing = this.proactiveToolCalls.find((tc) => tc.toolCallId === toolCallId);
+        const rawOut = extractText(update.content);
+        const diffText = extractDiff(update.content);
+        const nextStatus =
+          (update.status as AcpToolCall["status"]) ?? existing?.status ?? "in_progress";
+        const nextCall: AcpToolCall = {
+          toolCallId,
+          title: String(update.title ?? existing?.title ?? "Tool Call"),
+          kind: update.kind ? String(update.kind) : existing?.kind,
+          status: nextStatus,
+          rawInput: update.rawInput ?? existing?.rawInput,
+          outputText: rawOut ? this.scrub(rawOut) : existing?.outputText,
+          diffText: diffText ? this.scrub(diffText) : existing?.diffText,
+          startedAt: existing?.startedAt ?? Date.now(),
+          completedAt:
+            update.status === "completed" || update.status === "failed"
+              ? Date.now()
+              : existing?.completedAt,
+        };
+        if (!existing) {
+          this.proactiveToolCalls.push(nextCall);
+        } else {
+          Object.assign(existing, nextCall);
+        }
+        return;
+      }
       const msg = this.ensureStreamingAssistant();
       if (this.promptInFlight && this.turnSegmentText.trim().length > 0) {
         const sealedText = this.turnSegmentText.trim();
@@ -1241,11 +1305,16 @@ export class RemoteAcpBridge {
       return { ok: false, assistantText: "", error: "ACP session not ready" };
     }
     if (
+      this.proactiveTurnActive ||
       this.state.activity === "thinking" ||
       this.state.activity === "working" ||
       this.state.activity === "tool_use"
     ) {
       return { ok: false, assistantText: "", error: "Agent is already busy — send /stop to cancel" };
+    }
+
+    if (!text.startsWith("/")) {
+      recordProactiveUserActivity(this.opts.onboardingDir);
     }
 
     const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text);
@@ -1425,6 +1494,114 @@ export class RemoteAcpBridge {
       this.emit({ type: "notice", level: "error", message: msg });
       this.broadcastSnapshot();
       return { ok: false, assistantText: "", error: msg };
+    }
+  }
+
+  /**
+   * Executes a quiet proactive presence check-in through the live ACP session so the agent
+   * retains full memory + IDENTITY/PRESENCE/RUNBOOK continuity.
+   *
+   * Output is buffered until completion: if the agent emits `<aeolus-silent />` (nothing worth
+   * interrupting for), zero messages enter chat history and zero notifications are emitted.
+   */
+  async runProactiveCheckIn(
+    pulsePrompt: string,
+    opts?: { timeoutMs?: number },
+  ): Promise<{
+    ok: boolean;
+    silent: boolean;
+    text: string;
+    message?: BridgeMessage;
+    error?: string;
+  }> {
+    if (isEstopActive(this.opts.estopPath)) {
+      return { ok: false, silent: true, text: "", error: "ESTOP /pause is active" };
+    }
+    if (!this.client || !this.state.sessionId) {
+      return { ok: false, silent: true, text: "", error: "ACP session not ready" };
+    }
+    if (this.isBusy()) {
+      return { ok: false, silent: true, text: "", error: "Session is busy" };
+    }
+
+    this.proactiveTurnActive = true;
+    this.proactiveBufferText = "";
+    this.proactiveNeedGap = false;
+    this.proactiveToolCalls = [];
+    this.state.activity = "working";
+    this.state.statusNote = "Proactive check-in…";
+
+    const timeoutMs = opts?.timeoutMs ?? 90_000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    try {
+      const promptPromise = this.client.prompt(this.state.sessionId, pulsePrompt);
+      const res: AcpPromptResult =
+        timeoutMs > 0
+          ? await Promise.race([
+              promptPromise,
+              new Promise<never>((_resolve, reject) => {
+                timer = setTimeout(() => {
+                  try {
+                    if (this.client && this.state.sessionId) {
+                      this.client.cancel(this.state.sessionId);
+                    }
+                  } catch {
+                    // ignore cancel error
+                  }
+                  reject(new Error(`Proactive check-in timed out after ${Math.round(timeoutMs / 1000)}s`));
+                }, timeoutMs);
+              }),
+            ])
+          : await promptPromise;
+
+      this.cacheClock = recordTurnInCacheClock(
+        this.cacheClock,
+        res.usage,
+        this.state.currentModelId,
+      );
+      this.state.cacheWarmth = getCacheWarmth(this.cacheClock);
+
+      const raw = this.proactiveBufferText;
+      const capturedTools = this.proactiveToolCalls.map((tc) => ({ ...tc }));
+      const parsed = parseProactiveReply(raw);
+
+      this.proactiveTurnActive = false;
+      this.proactiveBufferText = "";
+      this.proactiveNeedGap = false;
+      this.proactiveToolCalls = [];
+      this.state.activity = "idle";
+      this.state.statusNote = "Ready";
+
+      if (res.stopReason === "cancelled" || parsed.silent) {
+        return { ok: true, silent: true, text: "" };
+      }
+
+      const msg: BridgeMessage = {
+        id: `proactive-${Date.now()}-${this.state.messages.length}`,
+        role: "assistant",
+        content: parsed.text,
+        toolCalls: capturedTools,
+        modelBadge: this.state.currentModelId || undefined,
+        timestamp: Date.now(),
+        streaming: false,
+        proactive: true,
+      };
+      this.state.messages.push(msg);
+      this.emit({ type: "proactive_message", message: msg });
+      this.broadcastSnapshot();
+      return { ok: true, silent: false, text: parsed.text, message: msg };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      this.proactiveTurnActive = false;
+      this.proactiveBufferText = "";
+      this.proactiveNeedGap = false;
+      this.proactiveToolCalls = [];
+      this.state.activity = "idle";
+      this.state.statusNote = "Ready";
+      return { ok: false, silent: true, text: "", error };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
