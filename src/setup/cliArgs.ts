@@ -135,6 +135,8 @@ export interface ParsedCliArgs {
     | "setup"
     | "onboard"
     | "presence"
+    | "spawn"
+    | "fleet"
     | "remote"
     | "gateway"
     | "daemon"
@@ -530,6 +532,8 @@ export function parseCliArgs(
   } else if (
     first === "onboard" ||
     first === "presence" ||
+    first === "spawn" ||
+    first === "fleet" ||
     first === "search" ||
     first === "insights" ||
     first === "schedule" ||
@@ -636,6 +640,8 @@ export function parseCliArgs(
     } else if (
       command === "onboard" ||
       command === "presence" ||
+      command === "spawn" ||
+      command === "fleet" ||
       command === "search" ||
       command === "insights" ||
       command === "schedule" ||

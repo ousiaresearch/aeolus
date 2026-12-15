@@ -2,8 +2,11 @@ import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
 import { useState } from "react";
 import { App } from "./App.js";
+import { installAndStartDaemon, readDaemonLogs, stopDaemon } from "./remote/daemon.js";
 import { PairingStore } from "./remote/pairing.js";
+import { loadRemoteConfig, loadTelegramBotToken } from "./remote/remoteConfig.js";
 import { runRemoteDaemon } from "./remote/runner.js";
+import type { TunnelMode } from "./remote/tunnel.js";
 import {
   createWebhookTrigger,
   loadWebhookTriggers,
@@ -39,6 +42,13 @@ import {
   resolveAgentTypeForDir,
 } from "./store/agentTypes.js";
 import { loadTuiConfig } from "./store/discovery.js";
+import {
+  formatFleetSummary,
+  formatSpawnUsage,
+  listFleetProfiles,
+  setFleetAgentPaused,
+  spawnFleetAgent,
+} from "./store/fleet.js";
 import { buildIdentitySystemPromptAppend } from "./store/memory.js";
 import {
   getLatestPendingHatch,
@@ -48,7 +58,7 @@ import {
   startConversationalOnboarding,
 } from "./store/onboarding.js";
 import { applyPresenceCommand } from "./store/proactive.js";
-import { applyProfileEnv, parseProfileName } from "./store/profile.js";
+import { applyProfileEnv, parseProfileName, resolveProfilePaths } from "./store/profile.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
 import { getAllThemes } from "./themes/builtins.js";
@@ -65,6 +75,8 @@ Usage:
   aeolus setup [section] [setup-options]
   aeolus onboard [list|<type>|status|reset|skip] Start or manage First-Breath chat onboarding
   aeolus presence [status|on|off|quiet|tz|interval|idle|cap|mode] Manage proactive companion/ops presence
+  aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
+  aeolus fleet [status|start|stop|pause|unpause|logs] View & control all Aeolus agent profiles
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
   aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
@@ -553,6 +565,132 @@ async function main() {
     } finally {
       db.close();
     }
+    return;
+  }
+
+  if (opts.command === "spawn") {
+    const positional: string[] = [];
+    let port: number | undefined;
+    let telegramToken: string | undefined;
+    const allowUsers: string[] = [];
+    let tunnelMode: TunnelMode | undefined;
+    let installDaemon = false;
+    let force = false;
+
+    for (let i = 0; i < opts.subArgs.length; i++) {
+      const a = opts.subArgs[i]!;
+      if ((a === "--port" || a === "-p") && opts.subArgs[i + 1]) {
+        const parsed = Number.parseInt(opts.subArgs[++i]!, 10);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+      } else if (a.startsWith("--port=")) {
+        const parsed = Number.parseInt(a.slice("--port=".length), 10);
+        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
+      } else if ((a === "--telegram-token" || a === "--token") && opts.subArgs[i + 1]) {
+        telegramToken = opts.subArgs[++i]!;
+      } else if (a.startsWith("--telegram-token=")) {
+        telegramToken = a.slice("--telegram-token=".length);
+      } else if (a === "--allow-user" && opts.subArgs[i + 1]) {
+        allowUsers.push(opts.subArgs[++i]!);
+      } else if (a.startsWith("--allow-user=")) {
+        allowUsers.push(a.slice("--allow-user=".length));
+      } else if (a === "--tunnel" && opts.subArgs[i + 1]) {
+        const tm = opts.subArgs[++i]!.toLowerCase();
+        if (
+          tm === "auto" ||
+          tm === "cloudflared-named" ||
+          tm === "cloudflared" ||
+          tm === "tailscale" ||
+          tm === "none"
+        ) {
+          tunnelMode = tm;
+        }
+      } else if (a === "--start" || a === "--daemon" || a === "--install") {
+        installDaemon = true;
+      } else if (a === "--force" || a === "-f") {
+        force = true;
+      } else if (!a.startsWith("-")) {
+        positional.push(a);
+      }
+    }
+
+    if (positional.length === 0) {
+      console.log(formatSpawnUsage(opts.cwd));
+      return;
+    }
+
+    const res = await spawnFleetAgent({
+      agentType: positional[0]!,
+      name: positional[1],
+      cwd: opts.cwd,
+      port,
+      telegramToken,
+      allowUsers: allowUsers.length > 0 ? allowUsers : undefined,
+      tunnelMode,
+      installDaemon,
+      force,
+    });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "fleet") {
+    const action = (opts.subArgs[0] ?? "status").toLowerCase();
+    const target = opts.subArgs[1]?.trim();
+
+    if (action === "status" || action === "list" || action === "ls") {
+      console.log(formatFleetSummary(listFleetProfiles({ cwd: opts.cwd }), { cwd: opts.cwd }));
+      return;
+    }
+
+    if (action === "pause" || action === "unpause") {
+      if (!target) {
+        console.error(`Usage: aeolus fleet ${action} <profile>`);
+        process.exit(1);
+      }
+      const res = setFleetAgentPaused(target, action === "pause");
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+
+    if (action === "start" || action === "stop" || action === "logs") {
+      if (!target) {
+        console.error(`Usage: aeolus fleet ${action} <profile>`);
+        process.exit(1);
+      }
+      const isDefault = target.toLowerCase() === "default";
+      const profile = isDefault ? undefined : parseProfileName(target);
+      const paths = resolveProfilePaths({ profile });
+      if (action === "logs") {
+        console.log(readDaemonLogs(50, paths.stdoutLog, paths.stderrLog));
+        return;
+      }
+      if (action === "stop") {
+        const res = await stopDaemon({ profile });
+        console.log(res.message);
+        if (!res.ok) process.exit(1);
+        return;
+      }
+      const cfg = loadRemoteConfig(paths.remoteConfigPath);
+      const hasTg = Boolean(loadTelegramBotToken(paths.telegramTokenPath));
+      const res = await installAndStartDaemon({
+        cwd: cfg.daemonCwd || opts.cwd,
+        profile,
+        port: cfg.webPort,
+        tunnelMode: cfg.tunnelMode,
+        withWeb: true,
+        withTelegram: hasTg,
+        remoteConfigPath: paths.remoteConfigPath,
+        stdoutLog: paths.stdoutLog,
+        stderrLog: paths.stderrLog,
+      });
+      console.log(res.message);
+      if (!res.ok) process.exit(1);
+      return;
+    }
+
+    console.log("Usage: aeolus fleet [status | start <name> | stop <name> | pause <name> | unpause <name> | logs <name>]");
     return;
   }
 

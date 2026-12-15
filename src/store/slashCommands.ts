@@ -246,6 +246,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/fleet",
+    usage: "[status|spawn <type> [name]|pause <name>|unpause <name>]",
+    desc: "View all Aeolus agent profiles, spawn a new specialist, or pause/unpause any agent",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/handoff",
     usage: "[note]",
     desc: "Write a secret-redacted .agy/handoffs/ checkpoint for seamless continuation",

@@ -45,6 +45,13 @@ import {
 } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
 import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
+import {
+  formatFleetSummary,
+  formatSpawnUsage,
+  listFleetProfiles,
+  setFleetAgentPaused,
+  spawnFleetAgent,
+} from "../store/fleet.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
 import {
   buildFirstBreathGreeting,
@@ -317,6 +324,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
+  { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -3298,6 +3306,63 @@ export class TelegramGateway {
         return;
       }
       await this.sendTextSafe(chatId, this.scrub(handleMemorySubcommand(arg, cmd === "/remember")), threadOpt);
+      return;
+    }
+
+    if (cmd === "/fleet" || cmd === "/spawn") {
+      const snap = this.opts.bridge.getSnapshot();
+      const tokens = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = cmd === "/spawn" ? "spawn" : (tokens[0] ?? "status").toLowerCase();
+      const rest = cmd === "/spawn" ? tokens : tokens.slice(1);
+
+      if (sub === "status" || sub === "list" || sub === "ls") {
+        const agents = listFleetProfiles({ cwd: snap.cwd });
+        await this.sendTextSafe(chatId, this.scrub(formatFleetSummary(agents, { cwd: snap.cwd })), threadOpt);
+        return;
+      }
+
+      if (!route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 `/fleet` management (`spawn`, `pause`, `unpause`) is restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+
+      if (sub === "pause" || sub === "unpause") {
+        const target = rest[0]?.trim();
+        if (!target) {
+          await this.sendTextSafe(chatId, `Usage: \`/fleet ${sub} <profile>\``, threadOpt);
+          return;
+        }
+        const res = setFleetAgentPaused(target, sub === "pause");
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+        return;
+      }
+
+      if (sub === "spawn") {
+        const typeArg = rest[0]?.trim();
+        const nameArg = rest[1]?.trim();
+        if (!typeArg) {
+          await this.sendTextSafe(chatId, this.scrub(formatSpawnUsage(snap.cwd)), threadOpt);
+          return;
+        }
+        const res = await spawnFleetAgent({
+          agentType: typeArg,
+          name: nameArg,
+          cwd: snap.cwd,
+          allowUsers: senderUserId ? [String(senderUserId)] : undefined,
+        });
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+        return;
+      }
+
+      await this.sendTextSafe(
+        chatId,
+        "Usage: `/fleet` · `/fleet spawn <type> [name]` · `/fleet pause <name>` · `/fleet unpause <name>`",
+        threadOpt,
+      );
       return;
     }
 

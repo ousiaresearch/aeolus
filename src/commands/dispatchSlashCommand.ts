@@ -45,6 +45,13 @@ import {
   runDreamConsolidation,
   undoLastDreamWrite,
 } from "../store/dream.js";
+import {
+  formatFleetSummary,
+  formatSpawnUsage,
+  listFleetProfiles,
+  setFleetAgentPaused,
+  spawnFleetAgent,
+} from "../store/fleet.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import {
   appendMemoryFact,
@@ -354,6 +361,44 @@ export async function dispatchSlashCommand(
       text: soul
         ? `SOUL.md (~${idSummary.totalTokens} total identity tok across ${idSummary.filesLoaded.map((f) => f.name).join(", ")}):\n${soul.trim()}`
         : "No ~/.gemini/aeolus/SOUL.md found yet. Run `/onboard` (chat hatch) or `/setup identity` to create one.",
+    });
+    return { handled: true };
+  }
+  if (lower === "/fleet" || lower === "/spawn") {
+    const tokens = arg.trim().split(/\s+/).filter(Boolean);
+    const sub = lower === "/spawn" ? "spawn" : (tokens[0] ?? "status").toLowerCase();
+    const rest = lower === "/spawn" ? tokens : tokens.slice(1);
+    if (sub === "status" || sub === "list" || sub === "ls") {
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatFleetSummary(listFleetProfiles({ cwd }), { cwd }),
+      });
+      return { handled: true };
+    }
+    if (sub === "pause" || sub === "unpause") {
+      const target = rest[0]?.trim();
+      if (!target) {
+        showToast(`Usage: /fleet ${sub} <profile>`, "info");
+        return { handled: true };
+      }
+      const res = setFleetAgentPaused(target, sub === "pause");
+      showToast(res.message, res.ok ? "success" : "warning");
+      return { handled: true };
+    }
+    if (sub === "spawn") {
+      const typeArg = rest[0]?.trim();
+      const nameArg = rest[1]?.trim();
+      if (!typeArg) {
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatSpawnUsage(cwd) });
+        return { handled: true };
+      }
+      const res = await spawnFleetAgent({ agentType: typeArg, name: nameArg, cwd });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+      return { handled: true };
+    }
+    dispatch({
+      type: "PUSH_SYSTEM_NOTICE",
+      text: "Usage: /fleet [status | spawn <type> [name] | pause <name> | unpause <name>]",
     });
     return { handled: true };
   }
