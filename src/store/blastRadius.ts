@@ -152,7 +152,7 @@ function shortenPathForDisplay(rawPath: string, cwd: string): string {
   const abs = expandUserPath(rawPath, cwd);
   if (!abs) return rawPath;
   if (isInsideDir(abs, cwd)) {
-    const rel = relative(safeRealpath(cwd), existsSync(abs) ? safeRealpath(abs) : abs);
+    const rel = relative(safeRealpath(cwd), safeRealpath(abs));
     return rel || ".";
   }
   const home = homedir();
