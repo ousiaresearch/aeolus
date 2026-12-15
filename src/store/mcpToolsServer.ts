@@ -1598,10 +1598,16 @@ function resolveSafeNotePath(vaultRoot: string, relPath: string): string | null 
   const cleaned = relPath.trim().replace(/^\/+/, "");
   if (!cleaned || cleaned.includes("\0") || cleaned.includes("..")) return null;
   const normalized = cleaned.endsWith(".md") || cleaned.endsWith(".txt") ? cleaned : `${cleaned}.md`;
-  const target = resolve(vaultRoot, normalized);
   const rootReal = existsSync(vaultRoot) ? realpathSync(vaultRoot) : resolve(vaultRoot);
+  const target = resolve(rootReal, normalized);
   const rel = relative(rootReal, target);
   if (!rel || rel.startsWith("..") || rel.startsWith("/")) return null;
+  if (existsSync(target)) {
+    const targetReal = realpathSync(target);
+    const realRel = relative(rootReal, targetReal);
+    if (!realRel || realRel.startsWith("..") || realRel.startsWith("/")) return null;
+    return targetReal;
+  }
   return target;
 }
 
@@ -1638,8 +1644,9 @@ function runNotesTool(
   const customRoot =
     getToolSecret("NOTES_DIR", vaultOpts)?.value ??
     getToolSecret("OBSIDIAN_VAULT", vaultOpts)?.value;
-  const vaultRoot = resolve(customRoot?.trim() || join(opts.dir ?? AEOLUS_DIR, "notes"));
-  mkdirSync(vaultRoot, { recursive: true });
+  const rawVaultRoot = resolve(customRoot?.trim() || join(opts.dir ?? AEOLUS_DIR, "notes"));
+  mkdirSync(rawVaultRoot, { recursive: true });
+  const vaultRoot = realpathSync(rawVaultRoot);
 
   const action = typeof args.action === "string" ? args.action.toLowerCase() : "list";
   const relPath = typeof args.path === "string" ? args.path : "";

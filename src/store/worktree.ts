@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 
@@ -100,15 +100,32 @@ export function removeWorktree(
   const abs = resolve(cwd);
   const existing = listWorktrees(abs);
   const needle = targetPathOrSlug.trim();
-  const match = existing.find(
-    (w) =>
-      !w.isMain &&
-      (w.path === needle ||
-        basename(w.path) === needle ||
-        w.branch === needle ||
-        w.branch === `agy/${needle}` ||
-        w.path.endsWith(`-${needle}`)),
-  );
+  const needleReal = (() => {
+    try {
+      return existsSync(needle) ? realpathSync(needle) : needle;
+    } catch {
+      return needle;
+    }
+  })();
+  const match = existing.find((w) => {
+    if (w.isMain) return false;
+    let wReal = w.path;
+    try {
+      if (existsSync(w.path)) wReal = realpathSync(w.path);
+    } catch {
+      // keep raw path
+    }
+    return (
+      w.path === needle ||
+      w.path === needleReal ||
+      wReal === needle ||
+      wReal === needleReal ||
+      basename(w.path) === needle ||
+      w.branch === needle ||
+      w.branch === `agy/${needle}` ||
+      w.path.endsWith(`-${needle}`)
+    );
+  });
   if (!match) {
     return { ok: false, error: `Worktree not found: ${targetPathOrSlug}` };
   }
