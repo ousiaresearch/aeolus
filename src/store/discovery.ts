@@ -371,6 +371,7 @@ export function discoverLocalCustomizations(cwd: string): LocalCustomizations {
   return {
     skills: [
       ...discoverSkillsIn(join(wsRoot, "skills"), "workspace"),
+      ...discoverSkillsIn(join(AEOLUS_DIR, "skills"), "global"),
       ...discoverSkillsIn(join(globalRoot, "skills"), "global"),
     ],
     agents: [

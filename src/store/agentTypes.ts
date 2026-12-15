@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
+import { BASE_AEOLUS_DIR } from "./profile.js";
 
 export const MAX_IDENTITY_BYTES = 768;
 export const MAX_SOUL_BYTES = 2048;
@@ -58,6 +59,8 @@ export interface AgentTypeSpec {
 export interface AgentTypeLookupOptions {
   /** Profile directory override (defaults to AEOLUS_DIR). */
   dir?: string;
+  /** Shared root Aeolus directory override for installed packs (defaults to BASE_AEOLUS_DIR). */
+  baseDir?: string;
   /** Optional workspace directory to also scan `<cwd>/.aeolus/agent-types/*.json`. */
   cwd?: string;
 }
@@ -450,14 +453,25 @@ function parseCustomAgentTypeJson(raw: unknown, fallbackId: string): AgentTypeSp
   if (!id || id === DEFAULT_AGENT_TYPE_ID || !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(id)) {
     return null;
   }
-  const label = typeof obj.label === "string" && obj.label.trim() ? obj.label.trim().slice(0, 48) : id;
+  const agentObj =
+    obj.agent && typeof obj.agent === "object" && !Array.isArray(obj.agent)
+      ? (obj.agent as Record<string, unknown>)
+      : obj;
+  const label =
+    typeof obj.label === "string" && obj.label.trim()
+      ? obj.label.trim().slice(0, 48)
+      : typeof obj.name === "string" && obj.name.trim()
+        ? obj.name.trim().slice(0, 48)
+        : id;
   const icon = typeof obj.icon === "string" && obj.icon.trim() ? obj.icon.trim().slice(0, 8) : "◈";
   const description =
     typeof obj.description === "string" && obj.description.trim()
       ? obj.description.trim().slice(0, 180)
-      : `Custom Aeolus agent type (${id})`;
+      : typeof obj.tagline === "string" && obj.tagline.trim()
+        ? obj.tagline.trim().slice(0, 180)
+        : `Custom Aeolus agent type (${id})`;
 
-  const rawCore = Array.isArray(obj.coreFiles) ? obj.coreFiles : [];
+  const rawCore = Array.isArray(agentObj.coreFiles) ? agentObj.coreFiles : [];
   const coreFiles: CoreFileSpec[] = [];
   const seenNames = new Set<string>();
   let totalBytes = 0;
@@ -498,13 +512,13 @@ function parseCustomAgentTypeJson(raw: unknown, fallbackId: string): AgentTypeSp
 
   const finalCoreFiles = coreFiles.length > 0 ? coreFiles : DEFAULT_CORE_FILES;
   const rawBootstrap =
-    typeof obj.bootstrapTemplate === "string" && obj.bootstrapTemplate.trim()
-      ? obj.bootstrapTemplate.replace(/[\u200b-\u200d\ufeff\u2060-\u2064]/g, "").trim()
+    typeof agentObj.bootstrapTemplate === "string" && agentObj.bootstrapTemplate.trim()
+      ? agentObj.bootstrapTemplate.replace(/[\u200b-\u200d\ufeff\u2060-\u2064]/g, "").trim()
       : DEFAULT_BOOTSTRAP_TEMPLATE;
 
   let defaults: AgentTypeDefaults | undefined;
-  if (obj.defaults && typeof obj.defaults === "object" && !Array.isArray(obj.defaults)) {
-    const d = obj.defaults as Record<string, unknown>;
+  if (agentObj.defaults && typeof agentObj.defaults === "object" && !Array.isArray(agentObj.defaults)) {
+    const d = agentObj.defaults as Record<string, unknown>;
     const parsedDefaults: AgentTypeDefaults = {};
     if (typeof d.effort === "string" && VALID_EFFORTS.has(d.effort as SuggestedEffort)) {
       parsedDefaults.effort = d.effort as SuggestedEffort;
@@ -559,12 +573,37 @@ function scanCustomAgentTypesDir(agentTypesDir: string): AgentTypeSpec[] {
   return specs;
 }
 
+function scanInstalledPacksDir(packsDir: string): AgentTypeSpec[] {
+  if (!existsSync(packsDir)) return [];
+  const specs: AgentTypeSpec[] = [];
+  try {
+    for (const entry of readdirSync(packsDir).sort()) {
+      const packJson = join(packsDir, entry, "pack.json");
+      if (!existsSync(packJson)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(packJson, "utf8"));
+        const spec = parseCustomAgentTypeJson(parsed, entry);
+        if (spec) specs.push(spec);
+      } catch {
+        // skip malformed pack.json
+      }
+    }
+  } catch {
+    // unreadable packs dir
+  }
+  return specs;
+}
+
 /**
- * Loads user-defined custom agent types from `<dir>/agent-types/*.json`
- * and optional repo-local `<cwd>/.aeolus/agent-types/*.json`.
+ * Loads user-defined custom agent types from shared `<baseDir>/packs/<id>/pack.json`,
+ * profile `<dir>/agent-types/*.json`, and optional repo-local `<cwd>/.aeolus/agent-types/*.json`.
  */
 export function loadCustomAgentTypes(opts?: AgentTypeLookupOptions): AgentTypeSpec[] {
   const byId = new Map<string, AgentTypeSpec>();
+  const packsDir = join(opts?.baseDir ?? BASE_AEOLUS_DIR, "packs");
+  for (const spec of scanInstalledPacksDir(packsDir)) {
+    byId.set(spec.id, spec);
+  }
   const globalDir = join(opts?.dir ?? AEOLUS_DIR, "agent-types");
   for (const spec of scanCustomAgentTypesDir(globalDir)) {
     byId.set(spec.id, spec);

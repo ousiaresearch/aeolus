@@ -246,6 +246,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/pack",
+    usage: "[list|inspect <id|path|url>|install <id|path|url>|apply <id>|export [file] [--include-soul]|rm <id>]",
+    desc: "Browse, inspect, install, apply & export Shareable Specialist Packs",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/fleet",
     usage: "[status|spawn <type> [name]|pause <name>|unpause <name>]",
     desc: "View all Aeolus agent profiles, spawn a new specialist, or pause/unpause any agent",

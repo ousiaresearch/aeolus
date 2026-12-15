@@ -39,6 +39,7 @@ import {
   removeAeolusMcpToolsServer,
 } from "../store/mcpToolsServer.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
+import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
   hasAgentType,
@@ -429,6 +430,11 @@ export async function dispatchSlashCommand(
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
     return { handled: true };
   }
+  if (lower === "/pack" || lower === "/packs") {
+    const outcome = await applyPackCommand(arg, { cwd, surface: "tui" });
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
+    return { handled: true };
+  }
   if (lower === "/fleet" || lower === "/spawn") {
     const tokens = arg.trim().split(/\s+/).filter(Boolean);
     const sub = lower === "/spawn" ? "spawn" : (tokens[0] ?? "status").toLowerCase();
@@ -451,19 +457,36 @@ export async function dispatchSlashCommand(
       return { handled: true };
     }
     if (sub === "spawn") {
-      const typeArg = rest[0]?.trim();
-      const nameArg = rest[1]?.trim();
-      if (!typeArg) {
+      let packSource: string | undefined;
+      const pos: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        const tok = rest[i]!;
+        if ((tok === "--from" || tok === "--pack") && rest[i + 1]) {
+          packSource = rest[++i]!;
+        } else if (tok.startsWith("--from=")) {
+          packSource = tok.slice("--from=".length);
+        } else if (tok.startsWith("--pack=")) {
+          packSource = tok.slice("--pack=".length);
+        } else if (!tok.startsWith("-")) {
+          pos.push(tok);
+        }
+      }
+      if (pos.length === 0 && !packSource) {
         dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatSpawnUsage(cwd) });
         return { handled: true };
       }
-      const res = await spawnFleetAgent({ agentType: typeArg, name: nameArg, cwd });
+      const res = await spawnFleetAgent({
+        agentType: packSource ? "" : pos[0]!,
+        name: packSource ? pos[0] : pos[1],
+        packSource,
+        cwd,
+      });
       dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
       return { handled: true };
     }
     dispatch({
       type: "PUSH_SYSTEM_NOTICE",
-      text: "Usage: /fleet [status | spawn <type> [name] | pause <name> | unpause <name>]",
+      text: "Usage: /fleet [status | spawn <type> [name] | spawn [name] --from <pack> | pause <name> | unpause <name>]",
     });
     return { handled: true };
   }

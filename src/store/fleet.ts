@@ -27,6 +27,16 @@ import {
   readOnboardingState,
   startConversationalOnboarding,
 } from "./onboarding.js";
+import {
+  applySpecialistPackToProfile,
+  formatPackSecurityCard,
+  installSpecialistPack,
+  loadSpecialistPackSource,
+  packManifestToAgentTypeSpec,
+  scanSpecialistPack,
+  type LoadedPackResult,
+  type PackSecurityReport,
+} from "./packs.js";
 import { formatQuietHours, getProactiveStatusSummary } from "./proactive.js";
 import {
   getActiveProfile,
@@ -68,6 +78,12 @@ export interface FleetAgentSummary {
 export interface SpawnFleetAgentOptions {
   agentType: string;
   name?: string;
+  /** Optional specialist pack id, file/folder path, or HTTPS/GitHub URL (`--from <pack>`). */
+  packSource?: string;
+  /** Explicitly opt in to enabling bundled watch probes on spawn (default false = paused). */
+  enableWatches?: boolean;
+  /** Explicitly opt in to enabling bundled schedules on spawn (default false = paused). */
+  enableSchedules?: boolean;
   cwd?: string;
   port?: number;
   telegramToken?: string;
@@ -77,6 +93,7 @@ export interface SpawnFleetAgentOptions {
   force?: boolean;
   homeDir?: string;
   installDaemonFn?: typeof installAndStartDaemon;
+  fetchFn?: typeof fetch;
 }
 
 export interface SpawnFleetAgentResult {
@@ -84,6 +101,8 @@ export interface SpawnFleetAgentResult {
   message: string;
   profile?: string;
   agentType?: string;
+  packId?: string;
+  packReport?: PackSecurityReport;
   aeolusDir?: string;
   webPort?: number;
   inheritedAllowUsers?: string[];
@@ -263,20 +282,51 @@ export async function spawnFleetAgent(
   opts: SpawnFleetAgentOptions,
 ): Promise<SpawnFleetAgentResult> {
   const home = opts.homeDir ?? homedir();
+  const baseAeolusDir = join(home, ".gemini", "aeolus");
   const cwd = resolve(opts.cwd ?? process.cwd());
-  const requestedType = opts.agentType.trim().toLowerCase();
 
-  if (!requestedType || !hasAgentType(requestedType, { cwd })) {
-    const valid = listAgentTypes({ cwd })
-      .map((t) => `${t.icon} \`${t.id}\``)
-      .join(", ");
-    return {
-      ok: false,
-      message: `Unknown agent type \`${opts.agentType || "(empty)"}\`. Available: ${valid}`,
-    };
+  let loadedPack: LoadedPackResult | undefined;
+  let packReport: PackSecurityReport | undefined;
+  let spec;
+
+  if (opts.packSource?.trim()) {
+    const packRes = await loadSpecialistPackSource(opts.packSource.trim(), {
+      baseDir: baseAeolusDir,
+      profileDir: baseAeolusDir,
+      cwd,
+      fetchFn: opts.fetchFn,
+    });
+    if (!packRes.ok) {
+      return { ok: false, message: packRes.error };
+    }
+    packReport = scanSpecialistPack(packRes.loaded.manifest, {
+      profileDir: baseAeolusDir,
+      cwd,
+    });
+    if (packReport.verdict === "blocked") {
+      return {
+        ok: false,
+        packId: packRes.loaded.manifest.id,
+        packReport,
+        message: `🛑 Refused to spawn from pack \`${packRes.loaded.manifest.id}\` — security gate blocked it:\n\n${formatPackSecurityCard(packRes.loaded, packReport)}`,
+      };
+    }
+    loadedPack = packRes.loaded;
+    spec = packManifestToAgentTypeSpec(loadedPack.manifest);
+  } else {
+    const requestedType = opts.agentType.trim().toLowerCase();
+    if (!requestedType || !hasAgentType(requestedType, { cwd, baseDir: baseAeolusDir })) {
+      const valid = listAgentTypes({ cwd, baseDir: baseAeolusDir })
+        .map((t) => `${t.icon} \`${t.id}\``)
+        .join(", ");
+      return {
+        ok: false,
+        message: `Unknown agent type \`${opts.agentType || "(empty)"}\`. Available: ${valid}\nTip: for starter or shareable packs, use \`aeolus spawn <name> --from <pack>\` (see \`aeolus pack list\`).`,
+      };
+    }
+    spec = getAgentTypeSpec(requestedType, { cwd, baseDir: baseAeolusDir });
   }
 
-  const spec = getAgentTypeSpec(requestedType, { cwd });
   const rawName = (opts.name?.trim() || spec.defaults?.suggestedProfile || spec.id).toLowerCase();
   let profileName: string | undefined;
   try {
@@ -348,19 +398,56 @@ export async function spawnFleetAgent(
     telegramConfigured = true;
   }
 
-  // Persist non-intrusive smart defaults into the new profile's config.json
-  const cfgPatch: Record<string, unknown> = {};
-  if (spec.defaults?.effort) cfgPatch.effort = spec.defaults.effort;
-  if (spec.defaults?.guardianMode) cfgPatch.approvalGuardianMode = spec.defaults.guardianMode;
-  if (Object.keys(cfgPatch).length > 0) {
-    saveTuiConfig(cfgPatch, join(paths.aeolusDir, "config.json"));
-  }
+  let packSummaryNote = "";
+  if (loadedPack) {
+    // Also ensure pack is registered in shared packs dir so /onboard & /agents know it
+    await installSpecialistPack(opts.packSource!.trim(), {
+      baseDir: baseAeolusDir,
+      profileDir: paths.aeolusDir,
+      cwd,
+      fetchFn: opts.fetchFn,
+      force: true,
+    });
+    const applied = applySpecialistPackToProfile(loadedPack.manifest, {
+      profileDir: paths.aeolusDir,
+      cwd,
+      surface: "cli",
+      rehatch: true,
+      enableWatches: opts.enableWatches,
+      enableSchedules: opts.enableSchedules,
+    });
+    const packExtras: string[] = [];
+    if (applied.seeded.skillsInstalled.length > 0) {
+      packExtras.push(`${applied.seeded.skillsInstalled.length} skill(s)`);
+    }
+    if (applied.seeded.watchesSeeded.length > 0) {
+      packExtras.push(
+        `${applied.seeded.watchesSeeded.length} watch(es) (${opts.enableWatches ? "enabled" : "paused"})`,
+      );
+    }
+    if (applied.seeded.schedulesSeeded.length > 0) {
+      packExtras.push(
+        `${applied.seeded.schedulesSeeded.length} schedule(s) (${opts.enableSchedules ? "enabled" : "paused"})`,
+      );
+    }
+    if (applied.seeded.voiceApplied) packExtras.push(`voice=${loadedPack.manifest.voice?.mode ?? "auto"}`);
+    if (applied.seeded.presenceApplied) packExtras.push("presence tuned");
+    packSummaryNote = `\n- Pack: \`${loadedPack.manifest.id}\` v${loadedPack.manifest.version}${packExtras.length > 0 ? ` (${packExtras.join(" · ")})` : ""}`;
+  } else {
+    // Persist non-intrusive smart defaults into the new profile's config.json
+    const cfgPatch: Record<string, unknown> = {};
+    if (spec.defaults?.effort) cfgPatch.effort = spec.defaults.effort;
+    if (spec.defaults?.guardianMode) cfgPatch.approvalGuardianMode = spec.defaults.guardianMode;
+    if (Object.keys(cfgPatch).length > 0) {
+      saveTuiConfig(cfgPatch, join(paths.aeolusDir, "config.json"));
+    }
 
-  // Arm First-Breath onboarding for the chosen specialist
-  startConversationalOnboarding(paths.aeolusDir, {
-    agentType: spec.id,
-    surface: "cli",
-  });
+    // Arm First-Breath onboarding for the chosen specialist
+    startConversationalOnboarding(paths.aeolusDir, {
+      agentType: spec.id,
+      surface: "cli",
+    });
+  }
 
   let daemonInstalled = false;
   let daemonNote = "";
@@ -410,7 +497,7 @@ export async function spawnFleetAgent(
     `${spec.icon} **Spawned \`${profileName}\`** (\`${spec.id}\` · ${spec.label})`,
     `- Profile dir: \`${paths.aeolusDir}\``,
     `- Workspace: \`${cwd}\` · Web port: \`127.0.0.1:${webPort}\` · Telegram: ${telegramConfigured ? "**configured**" : "not set"}${allowUsers.length > 0 ? ` (allowlisted: \`${allowUsers.join(", ")}\`)` : ""}`,
-    `- Onboarding: **First-Breath armed**${presenceHint}${daemonNote}`,
+    `- Onboarding: **First-Breath armed**${presenceHint}${packSummaryNote}${daemonNote}`,
     "",
     "**Next steps:**",
     ...nextSteps.map((s) => `- ${s}`),
@@ -421,6 +508,8 @@ export async function spawnFleetAgent(
     message,
     profile: profileName,
     agentType: spec.id,
+    ...(loadedPack ? { packId: loadedPack.manifest.id } : {}),
+    ...(packReport ? { packReport } : {}),
     aeolusDir: paths.aeolusDir,
     webPort,
     inheritedAllowUsers: allowUsers,
@@ -516,11 +605,13 @@ export function formatSpawnUsage(cwd?: string): string {
     "",
     "Usage:",
     "  aeolus spawn <type> [name] [--cwd <dir>] [--port <n>] [--telegram-token <tok>] [--allow-user <id>] [--tunnel <mode>] [--start]",
+    "  aeolus spawn [name] --from <pack-id|file|dir|owner/repo|https://...> [--cwd <dir>] [--start]",
     "",
     "Examples:",
     "  aeolus spawn companion samantha",
     "  aeolus spawn ops sentinel --cwd ~/infra --start",
-    "  aeolus spawn gamedev pixel --cwd ~/my-game",
+    "  aeolus spawn playtester --from game-playtester --cwd ~/my-game",
+    "  aeolus spawn chief --from chief-of-staff --start",
     "",
     "Available agent types:",
     ...types.map((t) => `  ${formatAgentTypeCatalogLine(t)}`),
