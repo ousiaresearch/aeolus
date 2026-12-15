@@ -64,6 +64,7 @@ import {
   skipOnboarding,
   startConversationalOnboarding,
 } from "./store/onboarding.js";
+import { applyPackCommand } from "./store/packs.js";
 import { applyPresenceCommand } from "./store/proactive.js";
 import { applyProfileEnv, parseProfileName, resolveProfilePaths } from "./store/profile.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "./store/watchProbes.js";
@@ -84,6 +85,8 @@ Usage:
   aeolus onboard [list|<type>|status|reset|skip] Start or manage First-Breath chat onboarding
   aeolus presence [status|on|off|quiet|tz|interval|idle|cap|mode] Manage proactive companion/ops presence
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
+  aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
+  aeolus pack [list|inspect|install|apply|export|rm] Browse, verify, install & share Specialist Packs
   aeolus fleet [status|start|stop|pause|unpause|logs] View & control all Aeolus agent profiles
   aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
@@ -585,10 +588,23 @@ async function main() {
     let tunnelMode: TunnelMode | undefined;
     let installDaemon = false;
     let force = false;
+    let packSource: string | undefined;
+    let enableWatches = false;
+    let enableSchedules = false;
 
     for (let i = 0; i < opts.subArgs.length; i++) {
       const a = opts.subArgs[i]!;
-      if ((a === "--port" || a === "-p") && opts.subArgs[i + 1]) {
+      if ((a === "--from" || a === "--pack") && opts.subArgs[i + 1]) {
+        packSource = opts.subArgs[++i]!;
+      } else if (a.startsWith("--from=")) {
+        packSource = a.slice("--from=".length);
+      } else if (a.startsWith("--pack=")) {
+        packSource = a.slice("--pack=".length);
+      } else if (a === "--enable-watches") {
+        enableWatches = true;
+      } else if (a === "--enable-schedules") {
+        enableSchedules = true;
+      } else if ((a === "--port" || a === "-p") && opts.subArgs[i + 1]) {
         const parsed = Number.parseInt(opts.subArgs[++i]!, 10);
         if (Number.isFinite(parsed) && parsed > 0 && parsed <= 65535) port = parsed;
       } else if (a.startsWith("--port=")) {
@@ -622,14 +638,17 @@ async function main() {
       }
     }
 
-    if (positional.length === 0) {
+    if (positional.length === 0 && !packSource) {
       console.log(formatSpawnUsage(opts.cwd));
       return;
     }
 
     const res = await spawnFleetAgent({
-      agentType: positional[0]!,
-      name: positional[1],
+      agentType: packSource ? "" : positional[0]!,
+      name: packSource ? positional[0] : positional[1],
+      packSource,
+      enableWatches,
+      enableSchedules,
       cwd: opts.cwd,
       port,
       telegramToken,
@@ -637,6 +656,16 @@ async function main() {
       tunnelMode,
       installDaemon,
       force,
+    });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "pack") {
+    const res = await applyPackCommand(opts.subArgs.join(" "), {
+      cwd: opts.cwd,
+      surface: "cli",
     });
     console.log(res.message);
     if (!res.ok) process.exit(1);

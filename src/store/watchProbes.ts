@@ -130,6 +130,7 @@ export function addWatchProbe(
     urgent?: boolean;
     expectStatus?: number;
     expectSubstring?: string;
+    enabled?: boolean;
   },
   dir = AEOLUS_DIR,
   now = new Date(),
@@ -173,7 +174,7 @@ export function addWatchProbe(
     kind,
     target,
     ...(input.cwd ? { cwd: input.cwd } : {}),
-    enabled: true,
+    enabled: input.enabled ?? true,
     intervalMinutes: clamp(input.intervalMinutes, 5, 1, 1440),
     failureThreshold: clamp(input.failureThreshold, 2, 1, 10),
     alertCooldownMinutes: clamp(input.alertCooldownMinutes, 30, 1, 1440),

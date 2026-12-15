@@ -52,6 +52,10 @@ import {
   setFleetAgentPaused,
   spawnFleetAgent,
 } from "../store/fleet.js";
+import {
+  applyPackCommand,
+  isPackCommandMutating,
+} from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import {
   installAeolusMcpToolsServer,
@@ -338,6 +342,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "remember", description: "Append a durable fact to MEMORY.md" },
   { command: "onboard", description: "Start, review, or skip First-Breath identity onboarding" },
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
+  { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
   { command: "tools", description: "Manage optional BYO tooling keys (voice, search, ops)" },
@@ -2536,7 +2541,7 @@ export class TelegramGateway {
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
           "- `/plan [task]` · `/artifact [name]` · `/sendfile <path>` · `/diff` · `/pr` · `/ci` · `/lsp`",
           "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
-          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>` · `/onboard`",
+          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>` · `/onboard` · `/pack`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
           "",
           "**Cockpit & Daemon Ops**",
@@ -3600,15 +3605,28 @@ export class TelegramGateway {
       }
 
       if (sub === "spawn") {
-        const typeArg = rest[0]?.trim();
-        const nameArg = rest[1]?.trim();
-        if (!typeArg) {
+        let packSource: string | undefined;
+        const pos: string[] = [];
+        for (let i = 0; i < rest.length; i++) {
+          const tok = rest[i]!;
+          if ((tok === "--from" || tok === "--pack") && rest[i + 1]) {
+            packSource = rest[++i]!;
+          } else if (tok.startsWith("--from=")) {
+            packSource = tok.slice("--from=".length);
+          } else if (tok.startsWith("--pack=")) {
+            packSource = tok.slice("--pack=".length);
+          } else if (!tok.startsWith("-")) {
+            pos.push(tok);
+          }
+        }
+        if (pos.length === 0 && !packSource) {
           await this.sendTextSafe(chatId, this.scrub(formatSpawnUsage(snap.cwd)), threadOpt);
           return;
         }
         const res = await spawnFleetAgent({
-          agentType: typeArg,
-          name: nameArg,
+          agentType: packSource ? "" : pos[0]!,
+          name: packSource ? pos[0] : pos[1],
+          packSource,
           cwd: snap.cwd,
           allowUsers: senderUserId ? [String(senderUserId)] : undefined,
         });
@@ -3618,9 +3636,29 @@ export class TelegramGateway {
 
       await this.sendTextSafe(
         chatId,
-        "Usage: `/fleet` · `/fleet spawn <type> [name]` · `/fleet pause <name>` · `/fleet unpause <name>`",
+        "Usage: `/fleet` · `/fleet spawn <type> [name]` · `/fleet spawn [name] --from <pack>` · `/fleet pause <name>` · `/fleet unpause <name>`",
         threadOpt,
       );
+      return;
+    }
+
+    if (cmd === "/pack" || cmd === "/packs") {
+      const snap = this.opts.bridge.getSnapshot();
+      const dir = this.getProfileDir();
+      if (isPackCommandMutating(arg) && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Mutating `/pack` commands (`install`, `apply`, `export`, `rm`) are restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = await applyPackCommand(arg, {
+        profileDir: dir,
+        cwd: snap.cwd,
+        surface: "telegram",
+      });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
       return;
     }
 

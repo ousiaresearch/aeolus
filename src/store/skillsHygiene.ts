@@ -235,6 +235,7 @@ export function discoverSkillDirectories(
   const roots: Array<{ dir: string; scope: "global" | "project" }> = [
     { dir: join(resolve(cwd), ".agents", "skills"), scope: "project" },
     { dir: join(resolve(cwd), ".gemini", "skills"), scope: "project" },
+    { dir: join(AEOLUS_DIR, "skills"), scope: "global" },
     { dir: join(homeDir, ".gemini", "config", "skills"), scope: "global" },
     { dir: join(homeDir, ".agents", "skills"), scope: "global" },
   ];

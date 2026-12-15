@@ -227,6 +227,7 @@ export function addSchedule(
     cwd: string;
     model?: string;
     effort?: ScheduledAutomation["effort"];
+    enabled?: boolean;
   },
   filePath = SCHEDULES_FILE_PATH,
 ): ScheduledAutomation {
@@ -242,7 +243,7 @@ export function addSchedule(
     cwd: resolve(opts.cwd),
     model: opts.model?.trim() || resolveAuxiliaryModel({ configuredModel: loadTuiConfig().auxiliaryModel }),
     effort: opts.effort ?? "low",
-    enabled: true,
+    enabled: opts.enabled ?? true,
     createdAt: new Date().toISOString(),
     lastRunAt: null,
     lastStatus: "idle",

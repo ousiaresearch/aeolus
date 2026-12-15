@@ -140,6 +140,7 @@ export interface ParsedCliArgs {
     | "watch"
     | "tools"
     | "voice"
+    | "pack"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -541,6 +542,7 @@ export function parseCliArgs(
     first === "watch" ||
     first === "tools" ||
     first === "voice" ||
+    first === "pack" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -653,6 +655,7 @@ export function parseCliArgs(
       command === "watch" ||
       command === "tools" ||
       command === "voice" ||
+      command === "pack" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

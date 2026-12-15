@@ -17,6 +17,7 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { applyPackCommand } from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
@@ -452,6 +453,19 @@ async function dispatchRemoteAction(
         typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
       const args = typeof payload.args === "string" ? payload.args : "status";
       const outcome = applyVoiceCommand(args, { dir });
+      return { ok: outcome.ok, message: outcome.message };
+    }
+    case "pack_command": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const snap = bridge.getSnapshot();
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const outcome = await applyPackCommand(args, {
+        profileDir: dir,
+        cwd: snap.cwd,
+        surface: "web",
+      });
+      if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: outcome.ok, message: outcome.message };
     }
     default:
