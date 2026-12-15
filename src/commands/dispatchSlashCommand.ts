@@ -436,11 +436,19 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/pack" || lower === "/packs") {
+    if (!arg.trim() || arg.trim().toLowerCase() === "ui" || arg.trim().toLowerCase() === "modal") {
+      dispatch({ type: "SET_OVERLAY", overlay: "packs" });
+      return { handled: true };
+    }
     const outcome = await applyPackCommand(arg, { cwd, surface: "tui" });
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
     return { handled: true };
   }
   if (lower === "/fleet" || lower === "/spawn") {
+    if (lower === "/fleet" && (!arg.trim() || arg.trim().toLowerCase() === "ui" || arg.trim().toLowerCase() === "modal")) {
+      dispatch({ type: "SET_OVERLAY", overlay: "fleet" });
+      return { handled: true };
+    }
     const tokens = arg.trim().split(/\s+/).filter(Boolean);
     const sub = lower === "/spawn" ? "spawn" : (tokens[0] ?? "status").toLowerCase();
     const rest = lower === "/spawn" ? tokens : tokens.slice(1);
