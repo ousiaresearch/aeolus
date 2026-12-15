@@ -150,6 +150,8 @@ export interface ParsedCliArgs {
     | "project"
     | "recall"
     | "mission"
+    | "journal"
+    | "people"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -561,6 +563,8 @@ export function parseCliArgs(
     first === "project" ||
     first === "recall" ||
     first === "mission" ||
+    first === "journal" ||
+    first === "people" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -683,6 +687,8 @@ export function parseCliArgs(
       command === "project" ||
       command === "recall" ||
       command === "mission" ||
+      command === "journal" ||
+      command === "people" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

@@ -31,6 +31,8 @@ import {
   syncRecallSources,
 } from "./deepRecall.js";
 import { applyMissionCommand } from "./missions.js";
+import { applyJournalCommand } from "./journal.js";
+import { applyPeopleCommand } from "./people.js";
 import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
 
 /**
@@ -573,6 +575,61 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         intervalMinutes: {
           type: "number",
           description: "Minutes between autonomous ticks (for action='start', default: 5).",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_journal",
+    description:
+      "Companion Journal & Habits tracker. Log dated reflections, review today/week entries, track daily/weekday habit streaks, or toggle voice-note auto-capture.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["today", "week", "add", "streaks", "habit_add", "habit_done", "habit_rm"],
+          description: "Journal action (default: today).",
+        },
+        text: {
+          type: "string",
+          description: "Journal entry text (for action='add') or habit name (for habit_* actions).",
+        },
+        cadence: {
+          type: "string",
+          enum: ["daily", "weekdays"],
+          description: "Habit cadence (for action='habit_add').",
+        },
+      },
+    },
+  },
+  {
+    name: "aeolus_people",
+    description:
+      "People & Commitments Continuity Graph. Track key people cards, context notes, and open promises owed by or to you.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "show", "add", "note", "promise", "waiting", "done", "rm"],
+          description: "People/commitment action (default: list).",
+        },
+        name: {
+          type: "string",
+          description: "Person name or commitment ID (for action='done').",
+        },
+        text: {
+          type: "string",
+          description: "Note or commitment text.",
+        },
+        relationship: {
+          type: "string",
+          description: "Optional relationship/role label (for action='add').",
+        },
+        dueDate: {
+          type: "string",
+          description: "Optional target date/label (for promise/waiting).",
         },
       },
     },
@@ -2070,6 +2127,40 @@ export async function callAeolusMcpTool(
         cmdArg = `${action} ${id}`.trim();
       }
       const out = applyMissionCommand(cmdArg, { dir, cwd: opts.cwd });
+      return makeTextResult(out.message, !out.ok);
+    }
+    case "aeolus_journal": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const action = typeof rawArgs.action === "string" ? rawArgs.action.trim().toLowerCase() : "today";
+      const text = typeof rawArgs.text === "string" ? rawArgs.text.trim() : "";
+      const cadence = rawArgs.cadence === "weekdays" ? "weekdays" : "daily";
+      let cmdArg = "today";
+      if (action === "week" || action === "streaks") cmdArg = action;
+      else if (action === "add") cmdArg = `add ${text}`.trim();
+      else if (action === "habit_add") cmdArg = `habit add ${text} ${cadence}`.trim();
+      else if (action === "habit_done") cmdArg = `habit done ${text}`.trim();
+      else if (action === "habit_rm") cmdArg = `habit rm ${text}`.trim();
+      const out = applyJournalCommand(cmdArg, { dir });
+      return makeTextResult(out.message, !out.ok);
+    }
+    case "aeolus_people": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const action = typeof rawArgs.action === "string" ? rawArgs.action.trim().toLowerCase() : "list";
+      const name = typeof rawArgs.name === "string" ? rawArgs.name.trim() : "";
+      const text = typeof rawArgs.text === "string" ? rawArgs.text.trim() : "";
+      const rel = typeof rawArgs.relationship === "string" ? rawArgs.relationship.trim() : "";
+      const due = typeof rawArgs.dueDate === "string" ? rawArgs.dueDate.trim() : "";
+      let cmdArg = "list";
+      if (action === "add") {
+        cmdArg = `add ${name}${rel ? ` --rel ${rel}` : ""}${text ? ` --note ${text}` : ""}`.trim();
+      } else if (action === "note") {
+        cmdArg = `note ${name} ${text}`.trim();
+      } else if (action === "promise" || action === "waiting") {
+        cmdArg = `${action} ${name} ${text}${due ? ` --by ${due}` : ""}`.trim();
+      } else if (action === "done" || action === "show" || action === "rm") {
+        cmdArg = `${action} ${name}`.trim();
+      }
+      const out = applyPeopleCommand(cmdArg, { dir });
       return makeTextResult(out.message, !out.ok);
     }
     case "aeolus_vault_status":

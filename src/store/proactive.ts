@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { writeTextAtomic } from "../setup/configBackup.js";
 import { getAgentTypeSpec } from "./agentTypes.js";
 import { AEOLUS_DIR } from "./discovery.js";
+import { buildProactiveJournalCue } from "./journal.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
 import { getToolSecret } from "./toolVault.js";
 import {
@@ -853,7 +854,7 @@ function formatIdleDuration(minutes: number | null): string {
 export function buildProactivePulsePrompt(
   file: ProactivePresenceFile,
   decision: ProactiveGateDecision,
-  opts?: { force?: boolean; dir?: string; openThreads?: string[]; calendarAgenda?: string },
+  opts?: { force?: boolean; dir?: string; openThreads?: string[]; calendarAgenda?: string; journalCue?: string },
 ): string {
   const { config, runtime } = file;
   const deliveredToday = runtime.deliveredDay === decision.localDate ? runtime.deliveredToday : 0;
@@ -908,11 +909,19 @@ export function buildProactivePulsePrompt(
       ? `\n\nUpcoming calendar context (mention ONLY if timely/helpful):\n${opts.calendarAgenda.trim()}`
       : "";
 
+  const resolvedJournalCue =
+    opts?.journalCue !== undefined
+      ? opts.journalCue
+      : buildProactiveJournalCue(opts?.dir ?? AEOLUS_DIR) ?? "";
+  const journalBlock = resolvedJournalCue.trim()
+    ? `\n\nJournal & habit rhythm (mention gently ONLY if natural, never nag):\n${resolvedJournalCue.trim()}`
+    : "";
+
   const guidance = config.customGuidance
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${threadsBlock}${calendarBlock}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${calendarBlock}${journalBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(

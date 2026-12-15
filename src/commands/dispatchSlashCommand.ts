@@ -45,6 +45,8 @@ import { applyConnectCommand } from "../store/composio.js";
 import { applyProjectCommand } from "../store/projects.js";
 import { applyRecallCommand } from "../store/deepRecall.js";
 import { applyMissionCommand } from "../store/missions.js";
+import { applyJournalCommand } from "../store/journal.js";
+import { applyPeopleCommand } from "../store/people.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -363,6 +365,18 @@ export async function dispatchSlashCommand(
     const res = applyMissionCommand(effective, { cwd });
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("Mission updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/journal") {
+    const res = applyJournalCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Journal updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/people") {
+    const res = applyPeopleCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("People graph updated", "success");
     return { handled: true };
   }
   if (lower === "/connect") {

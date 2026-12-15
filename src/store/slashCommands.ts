@@ -286,6 +286,22 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/journal",
+    usage: "[<entry>|today|week|streaks|habit add|done|rm <name>|voice on|off]",
+    desc: "Companion journal, voice-to-vault reflections & daily/weekday habit streaks",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/people",
+    usage: "[list|add <Name> [--rel <role>]|note <Name> <text>|promise|waiting <Name> <text>|done <id>]",
+    desc: "People & commitments continuity graph linked into Deep Recall and Daily Briefing",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/memory",
     usage: "[show|dream|audit|threads|undo|remember <fact>]",
     desc: "Inspect MEMORY.md, run dream consolidation, audit auto-writes, or undo last dream",

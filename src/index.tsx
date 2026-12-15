@@ -68,6 +68,8 @@ import { applyConnectCommand } from "./store/composio.js";
 import { applyProjectCommand } from "./store/projects.js";
 import { applyRecallCommand } from "./store/deepRecall.js";
 import { applyMissionCommand, executeMissionStep, formatMissionTelegramCard } from "./store/missions.js";
+import { applyJournalCommand } from "./store/journal.js";
+import { applyPeopleCommand } from "./store/people.js";
 import { defaultCommandRunner } from "./setup/preflight.js";
 import { runInitWizard } from "./setup/initWizard.js";
 import {
@@ -741,6 +743,20 @@ async function main() {
 
   if (opts.command === "recall") {
     const res = await applyRecallCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "journal") {
+    const res = applyJournalCommand(opts.subArgs.join(" "));
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "people") {
+    const res = applyPeopleCommand(opts.subArgs.join(" "));
     console.log(res.message);
     if (!res.ok) process.exit(1);
     return;

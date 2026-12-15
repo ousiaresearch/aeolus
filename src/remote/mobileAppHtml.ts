@@ -300,6 +300,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-sheet="projects">📁 proj</button>
     <button class="chip" data-sheet="recall">🧠 recall</button>
     <button class="chip" data-sheet="missions">🚀 missions</button>
+    <button class="chip" data-sheet="journal">📓 journal</button>
     <button class="chip" data-action="voice">/voice</button>
     <button class="chip" data-sheet="fleet">🛰 fleet</button>
     <button class="chip" data-sheet="packs">📦 packs</button>
@@ -1071,6 +1072,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "missions") {
       sc.innerHTML = "<h3>🚀 Autonomous Missions</h3><p style='color:var(--muted);font-size:12px'>Loading background missions…</p>";
       loadMissionsSheet(sc);
+    } else if (kind === "journal") {
+      sc.innerHTML = "<h3>📓 Journal &amp; Habits</h3><p style='color:var(--muted);font-size:12px'>Loading journal…</p>";
+      loadJournalSheet(sc);
     } else if (kind === "fleet") {
       sc.innerHTML = "<h3>🛰 Aeolus Fleet &amp; Relay</h3><p style='color:var(--muted);font-size:12px'>Loading fleet profiles…</p>";
       loadFleetSheet(sc);
@@ -1079,6 +1083,58 @@ export function buildMobileAppHtml(): string {
       loadPacksSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
+  }
+
+  async function loadJournalSheet(sc) {
+    try {
+      const res = await fetch("/api/journal", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>📓 Journal</h3><p style='color:var(--err)'>Failed to load journal.</p>"; return; }
+      const data = await res.json();
+      const s = data.summary || { entriesToday: 0, entriesLast7d: 0, topStreaks: [] };
+      sc.innerHTML = "<h3>📓 Journal (" + s.entriesToday + " today · " + s.entriesLast7d + " / 7d)</h3>";
+      const bar = document.createElement("div");
+      bar.style.cssText = "display:flex;gap:6px;margin-bottom:10px;flex-wrap:wrap";
+      const addEntry = document.createElement("button");
+      addEntry.className = "btn";
+      addEntry.textContent = "+ Log Thought";
+      addEntry.onclick = async () => {
+        const txt = prompt("Journal entry (#tags optional):");
+        if (!txt || !txt.trim()) return;
+        await sendAction({ type: "journal_cmd", args: "add " + txt.trim() });
+        loadJournalSheet(sc);
+      };
+      const addHabit = document.createElement("button");
+      addHabit.className = "btn";
+      addHabit.textContent = "+ Habit";
+      addHabit.onclick = async () => {
+        const name = prompt("Habit name (e.g. Walk 20m daily):");
+        if (!name || !name.trim()) return;
+        await sendAction({ type: "journal_cmd", args: "habit add " + name.trim() });
+        loadJournalSheet(sc);
+      };
+      bar.appendChild(addEntry);
+      bar.appendChild(addHabit);
+      sc.appendChild(bar);
+      for (const h of s.topStreaks || []) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.innerHTML = "<div><b>" + escHtml(h.name) + "</b> <span style='font-size:11px;color:var(--muted)'>" + h.streak + "d streak</span></div>";
+        const btn = document.createElement("button");
+        btn.className = "btn";
+        btn.textContent = h.doneToday ? "✅ Done" : "Check in";
+        btn.onclick = async () => {
+          await sendAction({ type: "journal_cmd", args: "habit done " + h.name });
+          loadJournalSheet(sc);
+        };
+        row.appendChild(btn);
+        sc.appendChild(row);
+      }
+      if (s.latestSnippet) {
+        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;margin-top:8px'>Latest: " + escHtml(s.latestSnippet) + "</p>";
+      }
+    } catch {
+      sc.innerHTML = "<h3>📓 Journal</h3><p style='color:var(--err)'>Failed to load journal.</p>";
+    }
   }
 
   async function loadMissionsSheet(sc) {

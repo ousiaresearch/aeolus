@@ -90,6 +90,8 @@ import {
   type MissionCheckpoint,
   type MissionRecord,
 } from "../store/missions.js";
+import { applyJournalCommand } from "../store/journal.js";
+import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
   applyPackCommand,
@@ -389,6 +391,8 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "project", description: "Bookmark & switch between repos/game workspaces" },
   { command: "recall", description: "Local FTS5 Deep Recall vault (search/save/add/sync)" },
   { command: "mission", description: "Autonomous background missions (start/status/pause/reply)" },
+  { command: "journal", description: "Companion journal, voice-to-vault & habit streaks" },
+  { command: "people", description: "People cards & open commitments continuity graph" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -3667,6 +3671,32 @@ export class TelegramGateway {
         return;
       }
       const outcome = await applyRecallCommand(arg, { dir, cwd: snap.cwd });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/journal") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "today" || sub === "week" || sub === "review" || sub === "recent" || sub === "streaks" || sub === "status" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Writing to your personal journal is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyJournalCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/people") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly = !arg.trim() || sub === "list" || sub === "ls" || sub === "show" || sub === "inspect" || sub === "help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(chatId, "🔒 Updating people & commitments is restricted to a private DM.", threadOpt);
+        return;
+      }
+      const outcome = applyPeopleCommand(arg, { dir });
       await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
       return;
     }

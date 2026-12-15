@@ -48,6 +48,15 @@ import {
   applyMissionCommand,
   listMissions,
 } from "../store/missions.js";
+import {
+  applyJournalCommand,
+  buildJournalBriefingSummary,
+  loadJournalMeta,
+} from "../store/journal.js";
+import {
+  applyPeopleCommand,
+  loadPeopleStore,
+} from "../store/people.js";
 import { formatMemoryDigest, formatMemoryTimeline } from "../store/dream.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
@@ -641,6 +650,20 @@ async function dispatchRemoteAction(
       const res = applyMissionCommand(args, { dir, cwd: snap.cwd });
       return { ok: res.ok, message: res.message };
     }
+    case "journal_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "today";
+      const res = applyJournalCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
+    case "people_cmd": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const res = applyPeopleCommand(args, { dir });
+      return { ok: res.ok, message: res.message };
+    }
     case "briefing_run": {
       const snap = bridge.getSnapshot();
       const dir =
@@ -1075,6 +1098,40 @@ export function createMobileWebFetchHandler(opts: {
       return wrap(
         Response.json(
           { ok: true, missions: listMissions(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/journal" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, summary: buildJournalBriefingSummary(dir), meta: loadJournalMeta(dir) },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/people" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      return wrap(
+        Response.json(
+          { ok: true, store: loadPeopleStore(dir) },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );
