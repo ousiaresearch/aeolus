@@ -1023,7 +1023,7 @@ export async function installAeolusMcpToolsServer(opts?: {
     return {
       ok: true,
       command: cmd,
-      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (7 tools: search, scrape, calendar, email, linear, fleet, vault).`,
+      message: `✓ Registered native \`${AEOLUS_MCP_SERVER_NAME}\` MCP server with \`agy\` (8 tools: search, scrape, calendar, email, linear, fleet status & ask, vault).`,
     };
   } catch (err) {
     return {

@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { AEOLUS_DIR, discoverLocalCustomizations } from "../store/discovery.js";
 import {
   formatMemoryAuditReport,
+  formatMemoryDigest,
+  formatMemoryTimeline,
   formatOpenThreadsReport,
   readActiveOpenThreads,
   undoLastDreamWrite,
@@ -459,6 +461,20 @@ export function handleMemorySubcommand(arg: string, isRememberAlias = false): st
     return res.ok ? `✖ Rejected \`${value}\`` : `⚠ ${res.error ?? "Reject failed"}`;
   }
 
+  if (sub === "timeline") {
+    const parsedDays = Number.parseInt(value, 10);
+    return formatMemoryTimeline(undefined, {
+      days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+    });
+  }
+
+  if (sub === "digest" || sub === "weekly" || sub === "recap") {
+    const parsedDays = Number.parseInt(value, 10);
+    return formatMemoryDigest(undefined, {
+      days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+    });
+  }
+
   if (sub === "audit" || sub === "log" || sub === "history") {
     return formatMemoryAuditReport();
   }
@@ -487,7 +503,7 @@ export function handleMemorySubcommand(arg: string, isRememberAlias = false): st
       ? `\`\`\`markdown\n${memText.slice(0, 1600)}\n\`\`\``
       : "_MEMORY.md is currently empty._",
     "",
-    "_Commands: `/remember <fact>` · `/memory dream` · `/memory audit` · `/memory threads` · `/memory undo` · `/memory soul`_",
+    "_Commands: `/remember <fact>` · `/memory timeline` · `/memory digest` · `/memory dream` · `/memory audit` · `/memory threads` · `/memory undo` · `/memory soul`_",
   ].join("\n");
 }
 

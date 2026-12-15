@@ -17,6 +17,8 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
+import { formatMemoryDigest, formatMemoryTimeline } from "../store/dream.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import {
   listFleetProfiles,
@@ -526,6 +528,25 @@ async function dispatchRemoteAction(
         cwd: snap.cwd,
       });
       return { ok: res.ok, message: res.message };
+    }
+    case "doctor_fix": {
+      const snap = bridge.getSnapshot();
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const fixed = await runDoctorAutoFix({ cwd: snap.cwd, profileDir: dir });
+      return { ok: fixed.ok, message: formatDoctorFixReport(fixed) };
+    }
+    case "memory_timeline": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const days = typeof payload.days === "number" ? payload.days : undefined;
+      return { ok: true, message: formatMemoryTimeline(dir, { days }) };
+    }
+    case "memory_digest": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const days = typeof payload.days === "number" ? payload.days : 7;
+      return { ok: true, message: formatMemoryDigest(dir, { days }) };
     }
     default:
       return { ok: false, message: `Unknown action '${type}'` };

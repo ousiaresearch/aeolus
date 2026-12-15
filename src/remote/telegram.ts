@@ -44,7 +44,12 @@ import {
   resolveAgentTypeForDir,
 } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
-import { formatDoctorReportText, runCockpitDoctor } from "../store/doctor.js";
+import {
+  formatDoctorFixReport,
+  formatDoctorReportText,
+  runCockpitDoctor,
+  runDoctorAutoFix,
+} from "../store/doctor.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -3994,7 +3999,23 @@ export class TelegramGateway {
 
     if (cmd === "/doctor") {
       const snap = this.opts.bridge.getSnapshot();
-      const report = await runCockpitDoctor({ cwd: snap.cwd });
+      const dir = this.getProfileDir();
+      const trimmed = arg.trim().toLowerCase();
+      if (trimmed === "--fix" || trimmed === "fix") {
+        if (!route.isPrivate) {
+          await this.sendTextSafe(
+            chatId,
+            "🛡 `/doctor --fix` is restricted to private DMs.",
+            threadOpt,
+          );
+          return;
+        }
+        await this.sendTextSafe(chatId, "🩺 Running self-healing `/doctor --fix`…", threadOpt);
+        const fixed = await runDoctorAutoFix({ cwd: snap.cwd, profileDir: dir });
+        await this.sendTextSafe(chatId, this.scrub(formatDoctorFixReport(fixed)), threadOpt);
+        return;
+      }
+      const report = await runCockpitDoctor({ cwd: snap.cwd, profileDir: dir });
       await this.sendTextSafe(chatId, this.scrub(formatDoctorReportText(report)), threadOpt);
       return;
     }

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { getNativeRemoteControlStatus, type NativeRemoteControlStatus } from "../remote/nativeRc.js";
@@ -20,10 +20,13 @@ import {
   type PreflightReport,
 } from "../setup/preflight.js";
 import { resolveBundledPluginDir } from "../runtime/selfBinary.js";
-import { AEOLUS_CONFIG_PATH, AEOLUS_DIR } from "./discovery.js";
+import { AEOLUS_CONFIG_PATH, AEOLUS_DIR, saveTuiConfig } from "./discovery.js";
+import { AEOLUS_MCP_SERVER_NAME, buildRegisterMcpToolsCommand } from "./mcpToolsServer.js";
 import { buildIdentitySystemPromptAppend } from "./memory.js";
 import { formatBucketSummary } from "./quota.js";
 import { TOKEN_GUARD_CONFIG_PATH } from "./tokenGuardConfig.js";
+import { getToolVaultPath, listConfiguredToolSecrets } from "./toolVault.js";
+import { inspectVoiceProviders, loadVoiceConfig } from "./voice.js";
 
 export type DoctorSeverity = "pass" | "warn" | "fail";
 
@@ -67,7 +70,22 @@ export interface DoctorDeps extends PreflightDeps {
   remoteConfigPath?: string;
   telegramTokenPath?: string;
   estopPath?: string;
+  profileDir?: string;
   env?: Record<string, string | undefined>;
+}
+
+export interface DoctorFixAction {
+  id: string;
+  label: string;
+  status: "fixed" | "skipped" | "failed";
+  detail: string;
+}
+
+export interface DoctorFixReport {
+  ok: boolean;
+  actions: DoctorFixAction[];
+  before: DoctorReport;
+  after: DoctorReport;
 }
 
 const DEFAULT_REPO_ROOT = resolve(dirname(import.meta.path), "../..");
@@ -436,6 +454,73 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
         : undefined,
   });
 
+  // 8. Secret Vault Permissions & Voice Readiness
+  const profileDir = deps.profileDir ?? AEOLUS_DIR;
+  const sensitiveFiles = [
+    getToolVaultPath(profileDir),
+    telegramTokenPath,
+    remoteConfigPath,
+    join(profileDir, "fleet-relay.jsonl"),
+  ];
+  const looseFiles: string[] = [];
+  if (process.platform !== "win32") {
+    for (const f of sensitiveFiles) {
+      if (!existsSync(f)) continue;
+      try {
+        const mode = statSync(f).mode & 0o777;
+        if ((mode & 0o077) !== 0) {
+          looseFiles.push(`${f} (${mode.toString(8)})`);
+        }
+      } catch {
+        // ignore unreadable stat
+      }
+    }
+  }
+  const configuredSecrets = listConfiguredToolSecrets({ dir: profileDir, env });
+  const voiceCfg = loadVoiceConfig(profileDir);
+  const activeVoice = inspectVoiceProviders({ dir: profileDir, env }).find((p) => p.ready)?.provider ?? null;
+  checks.push({
+    id: "vault_voice",
+    category: "Tools",
+    label: "Tool Vault Perms & Voice Engine",
+    severity: looseFiles.length > 0 ? "warn" : "pass",
+    detail: [
+      `${configuredSecrets.length} optional key(s)`,
+      `voice:${voiceCfg.mode} (${activeVoice ?? "unconfigured"})`,
+      looseFiles.length > 0 ? `${looseFiles.length} loose secret file(s)` : "0o600 perms ok",
+    ].join(" · "),
+    fixHint:
+      looseFiles.length > 0
+        ? "Run `aeolus doctor --fix` to tighten secret file permissions to 0o600"
+        : undefined,
+  });
+
+  // 9. Built-In aeolus-tools MCP Registration (read-only key check, zero secrets read)
+  const globalMcpPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  let mcpToolsRegistered = false;
+  if (existsSync(globalMcpPath)) {
+    try {
+      const parsedMcp = JSON.parse(readFileSync(globalMcpPath, "utf8")) as {
+        mcpServers?: Record<string, unknown>;
+      };
+      mcpToolsRegistered = Boolean(parsedMcp?.mcpServers?.[AEOLUS_MCP_SERVER_NAME]);
+    } catch {
+      // handled by json_integrity / mcp_security
+    }
+  }
+  checks.push({
+    id: "mcp_tools",
+    category: "Tools",
+    label: "Built-In aeolus-tools MCP Server",
+    severity: mcpToolsRegistered ? "pass" : "warn",
+    detail: mcpToolsRegistered
+      ? `Registered (${AEOLUS_MCP_SERVER_NAME}: 8 built-in tools)`
+      : `Not registered in ~/.gemini/config/mcp_config.json`,
+    fixHint: mcpToolsRegistered
+      ? undefined
+      : "Run `aeolus doctor --fix` or `aeolus tools mcp-install`",
+  });
+
   const passCount = checks.filter((c) => c.severity === "pass").length;
   const warnCount = checks.filter((c) => c.severity === "warn").length;
   const failCount = checks.filter((c) => c.severity === "fail").length;
@@ -449,6 +534,173 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     warnCount,
     failCount,
   };
+}
+
+/**
+ * Self-healing first-60-seconds repair (`aeolus doctor --fix`):
+ * Safely fixes loose secret file permissions (`0o600`), syncs/installs `aeolus-guard` plugin,
+ * stamps current config schema version, and registers the built-in `aeolus-tools` MCP server.
+ */
+export async function runDoctorAutoFix(
+  deps: DoctorDeps = {},
+): Promise<DoctorFixReport> {
+  const cwd = deps.cwd ?? process.cwd();
+  const homeDir = deps.homeDir ?? homedir();
+  const repoRoot = deps.repoRoot ?? DEFAULT_REPO_ROOT;
+  const profileDir = deps.profileDir ?? deps.identityDir ?? AEOLUS_DIR;
+  const runCommand: CommandRunner = deps.runCommand ?? defaultCommandRunner;
+  const remoteConfigPath = deps.remoteConfigPath ?? REMOTE_CONFIG_PATH;
+  const telegramTokenPath = deps.telegramTokenPath ?? TELEGRAM_TOKEN_PATH;
+
+  const before = await runCockpitDoctor({ ...deps, cwd, homeDir, repoRoot, profileDir });
+  const actions: DoctorFixAction[] = [];
+
+  // 1. Tighten secret/token file permissions to 0o600 & profile dir to 0o700
+  const tightened: string[] = [];
+  if (process.platform !== "win32") {
+    try {
+      if (!existsSync(profileDir)) mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+      else chmodSync(profileDir, 0o700);
+    } catch {
+      // ignore chmod failures on restricted fs
+    }
+    const sensitiveFiles = [
+      getToolVaultPath(profileDir),
+      telegramTokenPath,
+      remoteConfigPath,
+      join(profileDir, "fleet-relay.jsonl"),
+    ];
+    for (const f of sensitiveFiles) {
+      if (!existsSync(f)) continue;
+      try {
+        const mode = statSync(f).mode & 0o777;
+        if ((mode & 0o077) !== 0) {
+          chmodSync(f, 0o600);
+          tightened.push(f);
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+  actions.push({
+    id: "vault_perms",
+    label: "Secret & Vault File Permissions",
+    status: tightened.length > 0 ? "fixed" : "skipped",
+    detail:
+      tightened.length > 0
+        ? `Tightened ${tightened.length} file(s) to 0o600`
+        : "Already hardened (0o600)",
+  });
+
+  // 2. Install or sync aeolus-guard native plugin when missing or drifted
+  const needsPluginSync =
+    before.checks.some((c) => c.id === "token_guard_plugin" && c.severity !== "pass") ||
+    before.hookDrift.some((h) => h.status === "missing_installed" || h.status === "drifted");
+  if (needsPluginSync) {
+    const pluginDir = resolveBundledPluginDir(repoRoot);
+    const res = await runCommand(["agy", "plugin", "install", "--force", pluginDir]);
+    actions.push({
+      id: "plugin_hooks",
+      label: "Native aeolus-guard Plugin",
+      status: res.exitCode === 0 ? "fixed" : "failed",
+      detail:
+        res.exitCode === 0
+          ? "Installed & synced bundled aeolus-guard plugin"
+          : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
+    });
+  } else {
+    actions.push({
+      id: "plugin_hooks",
+      label: "Native aeolus-guard Plugin",
+      status: "skipped",
+      detail: "Already installed & synced",
+    });
+  }
+
+  // 3. Stamp current config schema version if outdated (and JSON is valid)
+  const jsonCheck = before.checks.find((c) => c.id === "json_integrity");
+  if (jsonCheck && jsonCheck.severity === "warn") {
+    try {
+      const cfgPath = deps.configPath ?? join(profileDir, "config.json");
+      saveTuiConfig({ configVersion: CURRENT_CONFIG_VERSION }, cfgPath);
+      actions.push({
+        id: "json_integrity",
+        label: "Config Schema Version",
+        status: "fixed",
+        detail: `Stamped configVersion v${CURRENT_CONFIG_VERSION}`,
+      });
+    } catch (err) {
+      actions.push({
+        id: "json_integrity",
+        label: "Config Schema Version",
+        status: "failed",
+        detail: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } else {
+    actions.push({
+      id: "json_integrity",
+      label: "Config Schema Version",
+      status: "skipped",
+      detail: jsonCheck?.severity === "fail" ? "Malformed JSON needs `aeolus setup --reset`" : `Already at v${CURRENT_CONFIG_VERSION}`,
+    });
+  }
+
+  // 4. Register built-in aeolus-tools MCP server if missing
+  const mcpCheck = before.checks.find((c) => c.id === "mcp_tools");
+  if (mcpCheck && mcpCheck.severity !== "pass") {
+    const cmd = buildRegisterMcpToolsCommand();
+    const res = await runCommand(cmd);
+    actions.push({
+      id: "mcp_tools",
+      label: "Built-In aeolus-tools MCP Server",
+      status: res.exitCode === 0 ? "fixed" : "failed",
+      detail:
+        res.exitCode === 0
+          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (8 built-in tools)`
+          : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
+    });
+  } else {
+    actions.push({
+      id: "mcp_tools",
+      label: "Built-In aeolus-tools MCP Server",
+      status: "skipped",
+      detail: "Already registered",
+    });
+  }
+
+  const after = await runCockpitDoctor({
+    ...deps,
+    cwd,
+    homeDir,
+    repoRoot,
+    profileDir,
+    preflightReport: undefined,
+  });
+
+  return {
+    ok: actions.every((a) => a.status !== "failed"),
+    actions,
+    before,
+    after,
+  };
+}
+
+export function formatDoctorFixReport(report: DoctorFixReport): string {
+  const fixedCount = report.actions.filter((a) => a.status === "fixed").length;
+  const failedCount = report.actions.filter((a) => a.status === "failed").length;
+  const lines = [
+    `🩺 **aeolus doctor --fix** — ${fixedCount} fixed · ${failedCount} failed`,
+    `Before: ${report.before.passCount} pass / ${report.before.warnCount} warn / ${report.before.failCount} fail → After: ${report.after.passCount} pass / ${report.after.warnCount} warn / ${report.after.failCount} fail`,
+    "",
+  ];
+  for (const a of report.actions) {
+    const icon = a.status === "fixed" ? "✨" : a.status === "skipped" ? "✓" : "✖";
+    lines.push(`- ${icon} **${a.label}**: ${a.detail}`);
+  }
+  lines.push("", formatDoctorReportText(report.after));
+  return lines.join("\n");
 }
 
 export function formatDoctorReportText(report: DoctorReport): string {

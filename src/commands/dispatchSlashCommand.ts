@@ -48,10 +48,13 @@ import {
 } from "../store/agentTypes.js";
 import {
   formatMemoryAuditReport,
+  formatMemoryDigest,
+  formatMemoryTimeline,
   formatOpenThreadsReport,
   runDreamConsolidation,
   undoLastDreamWrite,
 } from "../store/dream.js";
+import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
 import {
   formatFleetSummary,
   formatSpawnUsage,
@@ -316,6 +319,13 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/doctor") {
+    const trimmed = arg.trim().toLowerCase();
+    if (trimmed === "--fix" || trimmed === "fix") {
+      showToast("🩺 Running self-healing doctor --fix…", "info");
+      const report = await runDoctorAutoFix({ cwd });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatDoctorFixReport(report) });
+      return { handled: true };
+    }
     dispatch({ type: "SET_OVERLAY", overlay: "doctor" });
     return { handled: true };
   }
@@ -328,6 +338,26 @@ export async function dispatchSlashCommand(
     const tokens = arg.trim().split(/\s+/).filter(Boolean);
     const sub = lower === "/dream" ? "dream" : (tokens[0] ?? "show").toLowerCase();
     const rest = tokens.slice(1).join(" ").trim();
+    if (sub === "timeline" || sub === "history") {
+      const parsedDays = Number.parseInt(rest, 10);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatMemoryTimeline(undefined, {
+          days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+        }),
+      });
+      return { handled: true };
+    }
+    if (sub === "digest" || sub === "weekly" || sub === "recap") {
+      const parsedDays = Number.parseInt(rest, 10);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatMemoryDigest(undefined, {
+          days: Number.isFinite(parsedDays) && parsedDays > 0 ? parsedDays : undefined,
+        }),
+      });
+      return { handled: true };
+    }
     if (sub === "audit" || sub === "log") {
       dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatMemoryAuditReport() });
       return { handled: true };
@@ -361,7 +391,7 @@ export async function dispatchSlashCommand(
     dispatch({
       type: "PUSH_SYSTEM_NOTICE",
       text: mem
-        ? `${mem.trim()}\n\nCommands: /memory dream · /memory audit · /memory threads · /memory undo · /remember <fact>`
+        ? `${mem.trim()}\n\nCommands: /memory timeline · /memory digest · /memory dream · /memory audit · /memory threads · /memory undo · /remember <fact>`
         : "MEMORY.md is empty. Run /remember <fact> or /memory dream after chatting.",
     });
     return { handled: true };
