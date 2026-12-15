@@ -33,6 +33,8 @@ import {
   saveTuiConfig,
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
+import { applyToolsCommand } from "../store/toolVault.js";
+import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import {
   formatAgentTypeCatalogLine,
   hasAgentType,
@@ -384,6 +386,27 @@ export async function dispatchSlashCommand(
               ),
             ].join("\n");
       dispatch({ type: "PUSH_SYSTEM_NOTICE", text });
+      return { handled: true };
+    }
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
+    return { handled: true };
+  }
+  if (lower === "/tools") {
+    const outcome = applyToolsCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });
+    return { handled: true };
+  }
+  if (lower === "/voice") {
+    const outcome = applyVoiceCommand(arg);
+    if (outcome.triggerTestText) {
+      showToast("🎙 Synthesizing voice preview…", "info");
+      const synth = await synthesizeSpeech(outcome.triggerTestText);
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: synth.ok
+          ? `✓ Voice preview ready via ${synth.provider} (${synth.voiceId}) · ${synth.audio.byteLength.toLocaleString()} bytes (${synth.mimeType}).`
+          : `⚠ Voice preview failed: ${synth.error}`,
+      });
       return { handled: true };
     }
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: outcome.message });

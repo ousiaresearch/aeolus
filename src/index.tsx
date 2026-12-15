@@ -25,6 +25,8 @@ import { needsFirstRunSetup } from "./setup/configBackup.js";
 import { installBundledTokenGuard, runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
 import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardConfig.js";
+import { applyToolsCommand } from "./store/toolVault.js";
+import { applyVoiceCommand, synthesizeSpeech } from "./store/voice.js";
 import { checkForAeolusUpdate, formatUpdateCheckSummary } from "./store/updateCheck.js";
 import {
   addSchedule,
@@ -712,6 +714,31 @@ async function main() {
         const evTag = r.event ? ` [${r.event.eventType.toUpperCase()}]` : "";
         console.log(`${icon} ${r.probe.name} (${r.probe.kind}): ${r.outcome.summary}${evTag}`);
       }
+      return;
+    }
+    console.log(outcome.message);
+    if (!outcome.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "tools") {
+    const outcome = applyToolsCommand(opts.subArgs.join(" "));
+    console.log(outcome.message);
+    if (!outcome.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "voice") {
+    const outcome = applyVoiceCommand(opts.subArgs.join(" "));
+    if (outcome.triggerTestText) {
+      const synth = await synthesizeSpeech(outcome.triggerTestText);
+      if (!synth.ok) {
+        console.error(`⚠ Voice test failed: ${synth.error}`);
+        process.exit(1);
+      }
+      console.log(
+        `✓ Voice synthesized via ${synth.provider} (${synth.voiceId}) · ${synth.audio.byteLength.toLocaleString()} bytes (${synth.mimeType}${synth.isOggOpus ? ", Telegram waveform-ready" : ""})`,
+      );
       return;
     }
     console.log(outcome.message);

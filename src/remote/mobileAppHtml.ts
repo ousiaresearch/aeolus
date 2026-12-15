@@ -294,6 +294,7 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="new">/new</button>
     <button class="chip" data-action="onboard">/onboard</button>
     <button class="chip" data-action="presence">/presence</button>
+    <button class="chip" data-action="voice">/voice</button>
     <button class="chip" data-sheet="models">models</button>
     <button class="chip" data-sheet="sessions">sessions</button>
     <button class="chip" data-sheet="artifacts">artifacts</button>
@@ -438,12 +439,25 @@ export function buildMobileAppHtml(): string {
     const labelSpan = document.createElement("span");
     head.appendChild(labelSpan);
 
+    const headBtns = document.createElement("span");
+    headBtns.style.display = "inline-flex";
+    headBtns.style.gap = "6px";
+
+    const speakBtn = document.createElement("button");
+    speakBtn.className = "copy-btn";
+    speakBtn.type = "button";
+    speakBtn.textContent = "🔊";
+    speakBtn.title = "Play voice reply";
+    speakBtn.style.display = "none";
+    if (m.role === "assistant") headBtns.appendChild(speakBtn);
+
     const copyBtn = document.createElement("button");
     copyBtn.className = "copy-btn";
     copyBtn.type = "button";
     copyBtn.textContent = "Copy";
     copyBtn.style.display = "none";
-    head.appendChild(copyBtn);
+    headBtns.appendChild(copyBtn);
+    head.appendChild(headBtns);
     card.appendChild(head);
 
     const thoughtDet = document.createElement("details");
@@ -466,6 +480,7 @@ export function buildMobileAppHtml(): string {
     const entry = {
       card,
       labelSpan,
+      speakBtn,
       copyBtn,
       thoughtDet,
       thoughtSum,
@@ -478,7 +493,43 @@ export function buildMobileAppHtml(): string {
       lastContent: null,
     };
     copyBtn.onclick = () => copyText(entry.lastContent || "");
+    speakBtn.onclick = () => speakMessageText(entry.lastContent || "", speakBtn);
     return entry;
+  }
+
+  let activeVoiceAudio = null;
+  async function speakMessageText(text, btn) {
+    if (!text) return;
+    if (activeVoiceAudio) {
+      try { activeVoiceAudio.pause(); } catch {}
+      activeVoiceAudio = null;
+    }
+    const prevLabel = btn ? btn.textContent : "🔊";
+    if (btn) { btn.disabled = true; btn.textContent = "…"; }
+    try {
+      const res = await fetch("/api/voice/speak", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        showToast(err.error || "Voice unavailable — configure /tools or /voice");
+        return;
+      }
+      const blob = await res.blob();
+      const audioUrl = URL.createObjectURL(blob);
+      const audio = new Audio(audioUrl);
+      activeVoiceAudio = audio;
+      audio.onended = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
+      audio.onerror = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
+      await audio.play();
+    } catch {
+      showToast("Could not play voice audio");
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = prevLabel; }
+    }
   }
 
   function patchMessageEntry(entry, m) {
@@ -504,6 +555,7 @@ export function buildMobileAppHtml(): string {
     if (entry.lastContent !== contentText) {
       entry.lastContent = contentText;
       entry.copyBtn.style.display = contentText ? "" : "none";
+      if (entry.speakBtn) entry.speakBtn.style.display = (m.role === "assistant" && contentText) ? "" : "none";
       entry.bodyHost.replaceChildren();
       if (contentText) {
         entry.bodyHost.appendChild(renderRichBody(contentText));
@@ -906,6 +958,33 @@ export function buildMobileAppHtml(): string {
       $("sheetBackdrop").classList.add("open");
       return;
     }
+    if (kind === "voice") {
+      sc.innerHTML =
+        "<h3>🎙 Voice Presence &amp; Tool Vault</h3>" +
+        "<div style='font-size:12.5px;color:var(--muted);margin-bottom:10px'>" +
+        "Tap <code>🔊</code> on any reply to listen, or choose automatic voice mode below." +
+        "</div>";
+      const rows = [
+        { label: "🎙 Mirror Mode (voice reply when you send voice)", args: "mirror" },
+        { label: "🔊 Always Mode (voice + text on every reply)", args: "always" },
+        { label: "☀ Check-ins Mode (proactive check-ins speak aloud)", args: "checkins" },
+        { label: "🔇 Turn Voice Presence Off", args: "off" },
+        { label: "▶ Play Voice Preview Now", speak: "Hey — voice presence is live. I'm right here whenever you want to talk." },
+      ];
+      for (const item of rows) {
+        const row = document.createElement("div");
+        row.className = "sheet-row";
+        row.textContent = item.label;
+        row.onclick = () => {
+          closeSheet();
+          if (item.speak) speakMessageText(item.speak, null);
+          else sendAction({ type: "voice_command", args: item.args });
+        };
+        sc.appendChild(row);
+      }
+      $("sheetBackdrop").classList.add("open");
+      return;
+    }
     if (kind === "models") {
       sc.innerHTML = "<h3>Switch Model &amp; Mode</h3>";
       for (const m of (snap.models || [])) {
@@ -1283,6 +1362,7 @@ export function buildMobileAppHtml(): string {
       else if (act === "new") sendAction({ type: "new" });
       else if (act === "onboard") openSheet("onboard");
       else if (act === "presence") openSheet("presence");
+      else if (act === "voice") openSheet("voice");
       else if (act === "copy-last") {
         const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
         if (assts.length) copyText(assts[assts.length - 1].content);

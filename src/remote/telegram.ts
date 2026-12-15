@@ -52,6 +52,13 @@ import {
   setFleetAgentPaused,
   spawnFleetAgent,
 } from "../store/fleet.js";
+import { applyToolsCommand } from "../store/toolVault.js";
+import {
+  applyVoiceCommand,
+  loadVoiceConfig,
+  shouldSpeakReply,
+  synthesizeSpeech,
+} from "../store/voice.js";
 import { buildIdentitySystemPromptAppend } from "../store/memory.js";
 import {
   buildFirstBreathGreeting,
@@ -275,6 +282,8 @@ export interface TelegramGatewayOptions {
   runBtw?: (question: string, contextSummary: string) => Promise<{ ok: boolean; answer: string }>;
   /** Optional isolated path for `/goal` state (defaults to `~/.gemini/aeolus/goals.json`). */
   goalsPath?: string;
+  /** Optional TTS synthesis override for hermetic voice tests. */
+  synthesizeSpeechFn?: typeof synthesizeSpeech;
   apiCall?: TelegramApiCaller;
   onLog?: (line: string) => void;
 }
@@ -327,6 +336,8 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "presence", description: "Proactive companion/ops check-ins, quiet hours & ping" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
+  { command: "tools", description: "Manage optional BYO tooling keys (voice, search, ops)" },
+  { command: "voice", description: "Voice Presence (voice-note replies & TTS settings)" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -544,7 +555,7 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
     if (
-      method === "sendDocument" &&
+      (method === "sendDocument" || method === "sendVoice" || method === "sendAudio") &&
       body &&
       (typeof body.content === "string" || body.content instanceof Uint8Array)
     ) {
@@ -552,6 +563,9 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
       form.append("chat_id", String(body.chat_id ?? ""));
       if (body.message_thread_id !== undefined) {
         form.append("message_thread_id", String(body.message_thread_id));
+      }
+      if (body.reply_to_message_id !== undefined) {
+        form.append("reply_to_message_id", String(body.reply_to_message_id));
       }
       if (typeof body.caption === "string" && body.caption) {
         form.append("caption", body.caption.slice(0, 1024));
@@ -562,17 +576,29 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
       if (body.reply_markup && typeof body.reply_markup === "object") {
         form.append("reply_markup", JSON.stringify(body.reply_markup));
       }
-      const filename = typeof body.filename === "string" ? body.filename : "reply.md";
+      const fieldName =
+        method === "sendVoice" ? "voice" : method === "sendAudio" ? "audio" : "document";
+      const defaultFile =
+        method === "sendVoice"
+          ? "aeolus-voice.ogg"
+          : method === "sendAudio"
+            ? "aeolus-voice.mp3"
+            : "reply.md";
+      const defaultMime =
+        method === "sendVoice"
+          ? "audio/ogg"
+          : method === "sendAudio"
+            ? "audio/mpeg"
+            : "text/markdown; charset=utf-8";
+      const filename = typeof body.filename === "string" ? body.filename : defaultFile;
       const mimeType =
-        typeof body.mimeType === "string" && body.mimeType
-          ? body.mimeType
-          : "text/markdown; charset=utf-8";
+        typeof body.mimeType === "string" && body.mimeType ? body.mimeType : defaultMime;
       const blobPart: BlobPart =
         body.content instanceof Uint8Array
           ? new Uint8Array(body.content)
           : body.content;
-      form.append("document", new Blob([blobPart], { type: mimeType }), filename);
-      const res = await fetch(`${baseUrl}/sendDocument`, {
+      form.append(fieldName, new Blob([blobPart], { type: mimeType }), filename);
+      const res = await fetch(`${baseUrl}/${method}`, {
         method: "POST",
         body: form,
         signal,
@@ -703,6 +729,7 @@ export class TelegramGateway {
 
   // Detached turn execution + follow-up queue (prevents polling deadlocks!)
   private activeTurnPromise: Promise<void> | null = null;
+  private activeTurnWasVoice = false;
   private promptQueue: Array<{
     route: TelegramRoute;
     text: string;
@@ -1457,11 +1484,53 @@ export class TelegramGateway {
    * Dispatches a prompt on a detached async worker so `pollLoop()` NEVER blocks waiting for
    * agent tool calls or permissions! Queues up to 5 follow-up prompts cleanly if busy.
    */
+  private getProfileDir(): string {
+    return typeof this.opts.bridge.getOnboardingDir === "function"
+      ? (this.opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+      : AEOLUS_DIR;
+  }
+
+  private async sendVoiceReplySafe(
+    chatId: number,
+    text: string,
+    opts?: {
+      threadId?: number;
+      replyToMessageId?: number;
+      caption?: string;
+      explicit?: boolean;
+    },
+  ): Promise<{ ok: boolean; provider?: string; error?: string }> {
+    const dir = this.getProfileDir();
+    const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
+    try {
+      const synth = await synthFn(text, { dir });
+      if (!synth.ok) {
+        return { ok: false, error: synth.error };
+      }
+      const method = synth.isOggOpus ? "sendVoice" : "sendAudio";
+      const res = await this.api<{ message_id: number }>(method, {
+        chat_id: chatId,
+        ...(opts?.threadId !== undefined ? { message_thread_id: opts.threadId } : {}),
+        ...(opts?.replyToMessageId !== undefined ? { reply_to_message_id: opts.replyToMessageId } : {}),
+        ...(opts?.caption ? { caption: opts.caption } : {}),
+        content: synth.audio,
+        filename: `aeolus-voice.${synth.ext}`,
+        mimeType: synth.mimeType,
+      });
+      if (!res.ok) {
+        return { ok: false, error: res.description ?? `Telegram ${method} failed` };
+      }
+      return { ok: true, provider: synth.provider };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
   /**
    * Proactively pushes an operational notification (e.g. `/schedule` cron result or daemon alert)
    * to the active private route or all numeric allowlisted/paired Telegram DM operators.
    */
-  async notifyOwners(text: string): Promise<number> {
+  async notifyOwners(text: string, opts?: { isProactiveCheckIn?: boolean }): Promise<number> {
     const targets = new Set<number>();
     if (this.activeRoute?.isPrivate && this.activeRoute.chatId > 0) {
       targets.add(this.activeRoute.chatId);
@@ -1474,11 +1543,32 @@ export class TelegramGateway {
       const n = Number.parseInt(String(rec.userId).trim(), 10);
       if (Number.isFinite(n) && n > 0) targets.add(n);
     }
+
+    const dir = this.getProfileDir();
+    const voiceCfg = opts?.isProactiveCheckIn ? loadVoiceConfig(dir) : null;
+    const wantVoice = Boolean(
+      opts?.isProactiveCheckIn &&
+        voiceCfg &&
+        shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true }),
+    );
+    const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
+    const preSynth = wantVoice ? await synthFn(text, { dir }).catch(() => null) : null;
+
     let delivered = 0;
     for (const chatId of targets) {
       try {
         const msgId = await this.sendTextSafe(chatId, text, { disableNotification: false });
         if (msgId !== null) delivered++;
+        if (preSynth && preSynth.ok) {
+          const method = preSynth.isOggOpus ? "sendVoice" : "sendAudio";
+          await this.api<{ message_id: number }>(method, {
+            chat_id: chatId,
+            ...(msgId !== null ? { reply_to_message_id: msgId } : {}),
+            content: preSynth.audio,
+            filename: `aeolus-checkin.${preSynth.ext}`,
+            mimeType: preSynth.mimeType,
+          });
+        }
       } catch {
         // non-fatal proactive push error
       }
@@ -1582,6 +1672,7 @@ export class TelegramGateway {
     while (next && this.running) {
       const { route, text, audio } = next;
       this.activeRoute = route;
+      this.activeTurnWasVoice = Boolean(audio && audio.length > 0);
       this.resetStreamState();
       this.startTyping(route.chatId, route.threadId);
       try {
@@ -2040,7 +2131,7 @@ export class TelegramGateway {
     }
 
     if (text.startsWith("/")) {
-      await this.handleSlashCommand(route, text, senderUserId, update.update_id);
+      await this.handleSlashCommand(route, text, senderUserId, update.update_id, msg.message_id);
       return;
     }
 
@@ -2387,6 +2478,7 @@ export class TelegramGateway {
     raw: string,
     senderUserId?: string,
     updateId?: number,
+    sourceMessageId?: number,
   ): Promise<void> {
     const { chatId, threadId } = route;
     const threadOpt = threadId !== undefined ? { threadId } : {};
@@ -3345,6 +3437,103 @@ export class TelegramGateway {
             }),
           ];
           await this.sendTextSafe(chatId, this.scrub(lines.join("\n")), threadOpt);
+        });
+        return;
+      }
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/tools") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "list").toLowerCase();
+      const isMutating =
+        sub === "set" || sub === "unset" || sub === "rm" || sub === "remove" || sub === "delete";
+      if (isMutating && !route.isPrivate) {
+        if (sourceMessageId !== undefined) {
+          await this.deleteMessageSafe(chatId, sourceMessageId);
+        }
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Storing or removing `/tools` API keys is restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyToolsCommand(arg, { dir });
+      let replyMsg = outcome.message;
+      if (outcome.containedSecret && sourceMessageId !== undefined) {
+        await this.deleteMessageSafe(chatId, sourceMessageId);
+        replyMsg += "\n_🔒 Deleted your secret message from chat history._";
+      }
+      await this.sendTextSafe(chatId, this.scrub(replyMsg), threadOpt);
+      return;
+    }
+
+    if (cmd === "/voice") {
+      const dir = this.getProfileDir();
+      const trimmed = arg.trim();
+      const sub = (trimmed.split(/\s+/)[0] ?? "status").toLowerCase();
+      const isMutating =
+        sub !== "" && sub !== "status" && sub !== "show" && sub !== "test" && sub !== "speak" && sub !== "say";
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Changing `/voice` settings is restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyVoiceCommand(trimmed, { dir });
+      if (outcome.triggerTestText) {
+        await this.sendTextSafe(chatId, "🎙 Synthesizing voice preview…", threadOpt);
+        const sent = await this.sendVoiceReplySafe(chatId, outcome.triggerTestText, {
+          ...threadOpt,
+          explicit: true,
+        });
+        if (!sent.ok) {
+          await this.sendTextSafe(chatId, `⚠ Voice preview failed: ${this.scrub(sent.error ?? "error")}`, threadOpt);
+        }
+        return;
+      }
+      if (!trimmed || /^(status|show)$/i.test(trimmed)) {
+        const groupId = `voice-${Date.now()}`;
+        const reg = (op: string) =>
+          this.callbackStore.register({
+            action: "voice_action",
+            payload: { op },
+            ownerUserId: senderUserId,
+            chatId,
+            threadId,
+            groupId,
+            oneShot: true,
+          });
+        const keyboard = [
+          [
+            { text: "🎙 Mirror", callback_data: reg("mirror") },
+            { text: "🔊 Always", callback_data: reg("always") },
+            { text: "☀ Check-ins", callback_data: reg("checkins") },
+            { text: "🔇 Off", callback_data: reg("off") },
+          ],
+          [
+            { text: "▶ Test Voice", callback_data: reg("test") },
+            { text: "🧰 Tool Vault", callback_data: reg("tools") },
+            {
+              text: "✕ Close",
+              callback_data: this.callbackStore.register({
+                action: "menu_close",
+                ownerUserId: senderUserId,
+                chatId,
+                threadId,
+                groupId,
+                oneShot: true,
+              }),
+            },
+          ],
+        ];
+        await this.sendTextSafe(chatId, this.scrub(outcome.message), {
+          ...threadOpt,
+          reply_markup: { inline_keyboard: keyboard },
         });
         return;
       }
@@ -4467,6 +4656,43 @@ export class TelegramGateway {
           );
           return;
         }
+        case "voice_action": {
+          const op = String(rec.payload.op ?? "");
+          const dir = this.getProfileDir();
+          if (msgId) {
+            await this.api("editMessageReplyMarkup", {
+              chat_id: rec.chatId,
+              message_id: msgId,
+              reply_markup: { inline_keyboard: [] },
+            });
+          }
+          if (op === "tools") {
+            await this.answerCallbackSafe(cb.id, "Opening Tool Vault");
+            const out = applyToolsCommand("list", { dir });
+            await this.sendTextSafe(rec.chatId, this.scrub(out.message), { threadId: rec.threadId });
+            return;
+          }
+          if (op === "test") {
+            await this.answerCallbackSafe(cb.id, "Synthesizing voice preview…");
+            const sent = await this.sendVoiceReplySafe(
+              rec.chatId,
+              "Hey — voice presence is live. I'm right here whenever you want to talk.",
+              { threadId: rec.threadId, explicit: true },
+            );
+            if (!sent.ok) {
+              await this.sendTextSafe(
+                rec.chatId,
+                `⚠ Voice preview failed: ${this.scrub(sent.error ?? "error")}`,
+                { threadId: rec.threadId },
+              );
+            }
+            return;
+          }
+          const out = applyVoiceCommand(op, { dir });
+          await this.answerCallbackSafe(cb.id, out.ok ? `Voice: ${op}` : "Voice update failed");
+          await this.sendTextSafe(rec.chatId, this.scrub(out.message), { threadId: rec.threadId });
+          return;
+        }
         case "presence_action": {
           const op = String(rec.payload.op ?? "");
           const dir = this.opts.bridge.getOnboardingDir();
@@ -5246,6 +5472,19 @@ export class TelegramGateway {
         pendingMultiState.messageId = finalMsgId;
         this.multiChoices.set(pendingMultiState.groupId, pendingMultiState);
       }
+
+      const turnWasVoice = this.activeTurnWasVoice;
+      this.activeTurnWasVoice = false;
+      if (scrubbed) {
+        const voiceCfg = loadVoiceConfig(this.getProfileDir());
+        if (shouldSpeakReply(voiceCfg, { wasVoiceInput: turnWasVoice })) {
+          await this.sendVoiceReplySafe(chatId, scrubbed, {
+            ...threadOpt,
+            replyToMessageId: finalMsgId ?? undefined,
+          });
+        }
+      }
+
       this.resetStreamState();
       return;
     }

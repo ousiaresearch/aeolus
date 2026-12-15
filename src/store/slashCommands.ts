@@ -262,6 +262,22 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/tools",
+    usage: "[list|set <alias|KEY> <value>|unset <alias|KEY>|keys]",
+    desc: "Manage optional BYO tooling API keys (voice, search, calendar, ops) in 0o600 vault",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
+    cmd: "/voice",
+    usage: "[status|mirror|always|checkins|off|provider <name>|voice <id>|speed <n>|text on|off|test]",
+    desc: "Configure Voice Presence (voice-note replies via ElevenLabs/OpenAI/edge-tts/local)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/handoff",
     usage: "[note]",
     desc: "Write a secret-redacted .agy/handoffs/ checkpoint for seamless continuation",

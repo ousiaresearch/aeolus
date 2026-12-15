@@ -581,7 +581,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
           );
           if (tgGateway) {
-            await tgGateway.notifyOwners(text);
+            await tgGateway.notifyOwners(text, { isProactiveCheckIn: true });
           }
           void relayProactiveNotification(text);
         },

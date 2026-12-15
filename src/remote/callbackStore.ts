@@ -39,6 +39,7 @@ export type CallbackActionKind =
   | "hatch_skip"
   | "onboard_pick"
   | "presence_action"
+  | "voice_action"
   | "menu_close";
 
 export interface CallbackRecord {

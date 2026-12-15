@@ -17,6 +17,8 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { applyToolsCommand } from "../store/toolVault.js";
+import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -50,6 +52,7 @@ export interface MobileWebServerOptions {
   port?: number;
   webhooksPath?: string;
   onWebhookResult?: (result: WebhookRunResult) => void;
+  synthesizeSpeechFn?: typeof synthesizeSpeech;
 }
 
 export interface MobileWebServerHandle {
@@ -166,6 +169,7 @@ const PWA_CSP = [
   "style-src 'self' 'unsafe-inline'",
   "connect-src 'self' ws: wss:",
   "img-src 'self' data:",
+  "media-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -436,6 +440,20 @@ async function dispatchRemoteAction(
       if (typeof bridge.broadcastSnapshot === "function") bridge.broadcastSnapshot();
       return { ok: outcome.ok, message: outcome.message };
     }
+    case "tools_command": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const outcome = applyToolsCommand(args, { dir });
+      return { ok: outcome.ok, message: outcome.message };
+    }
+    case "voice_command": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
+      const args = typeof payload.args === "string" ? payload.args : "status";
+      const outcome = applyVoiceCommand(args, { dir });
+      return { ok: outcome.ok, message: outcome.message };
+    }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
   }
@@ -454,6 +472,7 @@ export function createMobileWebFetchHandler(opts: {
   webhooksPath?: string;
   onWebhookResult?: (result: WebhookRunResult) => void;
   webhookRunner?: (prompt: string, cwd: string) => Promise<{ ok: boolean; output: string }>;
+  synthesizeSpeechFn?: typeof synthesizeSpeech;
 }): (req: Request, srv?: { upgrade: (req: Request, opts: { data: WsData }) => boolean }) => Response | Promise<Response> | undefined {
   const html = opts.html ?? buildMobileAppHtml();
   const ticketStore = opts.ticketStore ?? new WebTicketStore();
@@ -882,6 +901,50 @@ export function createMobileWebFetchHandler(opts: {
         .catch(() => wrap(Response.json({ ok: false, error: "Invalid upload payload" }, { status: 400 })));
     }
 
+    if (url.pathname === "/api/voice/speak" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      return req
+        .json()
+        .then(async (rawBody) => {
+          const body = (rawBody && typeof rawBody === "object" ? rawBody : {}) as {
+            text?: string;
+            provider?: string;
+            voiceId?: string;
+          };
+          const text = typeof body.text === "string" ? body.text.trim().slice(0, 4096) : "";
+          if (!text) {
+            return wrap(Response.json({ ok: false, error: "Missing text to speak" }, { status: 400 }));
+          }
+          const dir =
+            typeof opts.bridge.getOnboardingDir === "function"
+              ? opts.bridge.getOnboardingDir()
+              : AEOLUS_DIR;
+          const synthFn = opts.synthesizeSpeechFn ?? synthesizeSpeech;
+          const synth = await synthFn(text, { dir });
+          if (!synth.ok) {
+            return wrap(Response.json({ ok: false, error: synth.error }, { status: 503 }));
+          }
+          return wrap(
+            new Response(new Uint8Array(synth.audio), {
+              status: 200,
+              headers: {
+                "Content-Type": synth.mimeType,
+                "Cache-Control": "no-store",
+                "X-Aeolus-Voice-Provider": synth.provider,
+                "X-Aeolus-Voice-Id": synth.voiceId,
+              },
+            }),
+          );
+        })
+        .catch(() => wrap(Response.json({ ok: false, error: "Invalid voice payload" }, { status: 400 })));
+    }
+
     if (url.pathname === "/api/action" && req.method === "POST") {
       if (!isAllowedRequestOrigin(req, url)) {
         return wrap(Response.json({ ok: false, error: "Forbidden origin" }, { status: 403 }));
@@ -940,6 +1003,7 @@ export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebSer
     ticketStore,
     webhooksPath: opts.webhooksPath,
     onWebhookResult: opts.onWebhookResult,
+    synthesizeSpeechFn: opts.synthesizeSpeechFn,
   });
   const sockets = new Set<ServerWebSocket<WsData>>();
 

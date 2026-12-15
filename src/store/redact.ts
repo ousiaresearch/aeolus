@@ -16,6 +16,11 @@ const REDACTION_PATTERNS: Array<{ name: string; regex: RegExp; replacement: stri
     replacement: "[REDACTED:API_KEY]",
   },
   {
+    name: "tooling_provider_key",
+    regex: /\b(?:sk_[a-f0-9]{24,}|tvly-[A-Za-z0-9_-]{16,}|fc-[A-Za-z0-9_-]{16,}|re_[A-Za-z0-9_-]{16,}|lin_api_[A-Za-z0-9_-]{16,})\b/g,
+    replacement: "[REDACTED:TOOL_KEY]",
+  },
+  {
     name: "google_api_key",
     regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
     replacement: "[REDACTED:GOOGLE_KEY]",
