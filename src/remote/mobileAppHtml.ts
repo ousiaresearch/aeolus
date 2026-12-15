@@ -416,10 +416,37 @@ export function buildMobileAppHtml(): string {
         pre.appendChild(codeEl);
         frag.appendChild(pre);
       } else if (part) {
-        const div = document.createElement("div");
-        div.className = "msg-body";
-        div.textContent = part;
-        frag.appendChild(div);
+        const fileTags = [];
+        const cleaned = part.replace(/<aeolus-send-file\\s+([^>]*?)\\/>/gi, (_m, attrs) => {
+          const pm = attrs.match(/path=["']([^"']+)["']/i);
+          const cm = attrs.match(/caption=["']([^"']+)["']/i);
+          if (pm && pm[1]) fileTags.push({ path: pm[1], caption: cm ? cm[1] : "" });
+          return "";
+        }).trim();
+        if (cleaned) {
+          const div = document.createElement("div");
+          div.className = "msg-body";
+          div.textContent = cleaned;
+          frag.appendChild(div);
+        }
+        for (const f of fileTags) {
+          const isImg = /\\.(png|jpe?g|webp|gif)$/i.test(f.path);
+          const url = "/api/file?path=" + encodeURIComponent(f.path) + (isImg ? "&inline=1" : "");
+          if (isImg) {
+            const img = document.createElement("img");
+            img.src = url;
+            img.alt = f.caption || f.path;
+            img.style.cssText = "max-width:100%;border-radius:10px;margin-top:8px;border:1px solid var(--border);display:block";
+            frag.appendChild(img);
+          } else {
+            const a = document.createElement("a");
+            a.href = url;
+            a.className = "pill";
+            a.style.cssText = "display:inline-block;margin-top:6px;text-decoration:none";
+            a.textContent = "📎 " + (f.caption || f.path.split("/").pop());
+            frag.appendChild(a);
+          }
+        }
       }
     }
     return frag;

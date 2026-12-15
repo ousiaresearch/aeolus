@@ -1275,11 +1275,18 @@ export function createMobileWebFetchHandler(opts: {
         );
       }
       const safeName = resolved.filename.replace(/[^\w.-]/g, "_");
+      const wantInline =
+        url.searchParams.get("inline") === "1" &&
+        (resolved.mimeType === "image/png" ||
+          resolved.mimeType === "image/jpeg" ||
+          resolved.mimeType === "image/webp" ||
+          resolved.mimeType === "image/gif");
       return wrap(
         new Response(new Uint8Array(resolved.bytes), {
           headers: {
             "Content-Type": resolved.mimeType,
-            "Content-Disposition": `attachment; filename="${safeName}"`,
+            "Content-Disposition": `${wantInline ? "inline" : "attachment"}; filename="${safeName}"`,
+            "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
           },
         }),

@@ -105,6 +105,7 @@ export interface BriefingCommandOutcome {
   briefing?: DailyBriefing;
   speakText?: string;
   wantsVoice?: boolean;
+  wantsCard?: boolean;
   jsonOutput?: string;
   mutated?: boolean;
 }
@@ -749,6 +750,7 @@ export async function applyBriefingCommand(
   // Default: generate briefing now
   let days = opts.days ?? 1;
   let wantsVoice = false;
+  let wantsCard = false;
   let wantsJson = false;
   let explicitPeriod: BriefingPeriod | undefined = opts.period;
 
@@ -756,6 +758,8 @@ export async function applyBriefingCommand(
     const tok = tokens[i]?.toLowerCase() ?? "";
     if (tok === "--voice" || tok === "voice" || tok === "speak") {
       wantsVoice = true;
+    } else if (tok === "--card" || tok === "card") {
+      wantsCard = true;
     } else if (tok === "--json" || tok === "json") {
       wantsJson = true;
     } else if (tok === "--morning" || tok === "morning") {
@@ -797,6 +801,7 @@ export async function applyBriefingCommand(
     ok: true,
     briefing,
     wantsVoice,
+    wantsCard,
     speakText,
     message,
   };

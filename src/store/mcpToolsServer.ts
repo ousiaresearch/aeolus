@@ -33,6 +33,17 @@ import {
 import { applyMissionCommand } from "./missions.js";
 import { applyJournalCommand } from "./journal.js";
 import { applyPeopleCommand } from "./people.js";
+import { runBrowserAction, type BrowserInteractStep } from "./browserCdp.js";
+import {
+  buildBriefingCardHtml,
+  buildDiagramCardHtml,
+  buildSummaryCardHtml,
+  renderVisualCardToPng,
+  resolveActiveVisualTheme,
+  type DiagramEdge,
+  type DiagramNode,
+  type VisualCardSection,
+} from "./visualCards.js";
 import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
 
 /**
@@ -631,6 +642,68 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
           type: "string",
           description: "Optional target date/label (for promise/waiting).",
         },
+      },
+    },
+  },
+  {
+    name: "aeolus_browser",
+    description:
+      "Zero-dependency headless Chrome CDP tool. Inspect live URLs, run click/fill/assert steps, harvest console/runtime errors, and capture PNG screenshots (SSRF-safe; localhost requires allowLocalhost=true).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["screenshot", "inspect", "interact"],
+          description: "Browser operation (default: screenshot).",
+        },
+        url: {
+          type: "string",
+          description: "Target http:// or https:// URL.",
+        },
+        allowLocalhost: {
+          type: "boolean",
+          description: "Explicit opt-in for localhost/127.0.0.1 dev servers (default: false).",
+        },
+        fullPage: {
+          type: "boolean",
+          description: "Capture full scrollable page height (default: false).",
+        },
+        width: { type: "number", description: "Viewport width in px (320-2560, default: 1280)." },
+        height: { type: "number", description: "Viewport height in px (240-2560, default: 800)." },
+        waitMs: { type: "number", description: "Post-load settle delay in ms (default: 350)." },
+        steps: {
+          type: "array",
+          description: "Interaction steps for action='interact' ({ op: click|fill|wait|assert_text, selector?, value?, ms? }).",
+          items: { type: "object" },
+        },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "aeolus_render",
+    description:
+      "Render an offline 2x retina PNG visual card styled with the user's active Aeolus elemental theme (briefing_card, diagram, or summary card) ready to send via <aeolus-send-file>.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["briefing_card", "diagram", "card"],
+          description: "Card type to render (default: card).",
+        },
+        title: { type: "string", description: "Card title." },
+        subtitle: { type: "string", description: "Optional subtitle." },
+        theme: { type: "string", description: "Optional Aeolus theme ID override." },
+        mermaidLike: {
+          type: "string",
+          description: "Simple arrow diagram lines (e.g. 'A[Input] --> B[Process]') for kind='diagram'.",
+        },
+        nodes: { type: "array", items: { type: "object" }, description: "Structured diagram nodes." },
+        edges: { type: "array", items: { type: "object" }, description: "Structured diagram edges." },
+        badges: { type: "array", items: { type: "string" }, description: "Optional badge pills for kind='card'." },
+        sections: { type: "array", items: { type: "object" }, description: "Sections ({ heading, items }) for kind='card'." },
       },
     },
   },
@@ -2162,6 +2235,85 @@ export async function callAeolusMcpTool(
       }
       const out = applyPeopleCommand(cmdArg, { dir });
       return makeTextResult(out.message, !out.ok);
+    }
+    case "aeolus_browser": {
+      const url = typeof rawArgs.url === "string" ? rawArgs.url.trim() : "";
+      if (!url) return makeTextResult("Error: `url` is required for aeolus_browser.", true);
+      const rawAction = typeof rawArgs.action === "string" ? rawArgs.action.trim().toLowerCase() : "screenshot";
+      const action =
+        rawAction === "inspect" || rawAction === "interact" ? rawAction : "screenshot";
+      const res = await runBrowserAction(
+        {
+          action,
+          url,
+          allowLocalhost: rawArgs.allowLocalhost === true,
+          fullPage: rawArgs.fullPage === true,
+          width: typeof rawArgs.width === "number" ? rawArgs.width : undefined,
+          height: typeof rawArgs.height === "number" ? rawArgs.height : undefined,
+          waitMs: typeof rawArgs.waitMs === "number" ? rawArgs.waitMs : undefined,
+          steps: Array.isArray(rawArgs.steps) ? (rawArgs.steps as BrowserInteractStep[]) : undefined,
+        },
+        { cwd: opts.cwd, dir: opts.dir ?? AEOLUS_DIR, env: opts.env },
+      );
+      if (!res.ok) return makeTextResult(`Browser error: ${res.error ?? "unknown"}`, true);
+      const lines = [
+        `🌐 **Browser ${action}**: ${res.title || "(untitled)"}`,
+        `• URL: ${res.finalUrl ?? url}`,
+        `• Console: ${res.consoleErrors.length} error(s), ${res.consoleWarnings.length} warning(s), ${res.exceptions.length} exception(s)`,
+      ];
+      if (res.stepResults?.length) lines.push(`• Steps: ${res.stepResults.join(" · ")}`);
+      if (res.consoleErrors.length) lines.push(`• Errors: ${res.consoleErrors.slice(0, 4).join(" | ")}`);
+      if (res.exceptions.length) lines.push(`• Exceptions: ${res.exceptions.slice(0, 3).join(" | ")}`);
+      if (res.textPreview) lines.push(`\nPreview:\n${res.textPreview.slice(0, 800)}`);
+      if (res.screenshotPath) {
+        lines.push(
+          `\nScreenshot saved at \`${res.screenshotPath}\`.`,
+          `To send directly to the user on Telegram/Discord/PWA, emit: <aeolus-send-file path="${res.screenshotPath}" />`,
+        );
+      }
+      return makeTextResult(lines.join("\n"));
+    }
+    case "aeolus_render": {
+      const dir = opts.dir ?? AEOLUS_DIR;
+      const kind = typeof rawArgs.kind === "string" ? rawArgs.kind.trim().toLowerCase() : "card";
+      const theme = resolveActiveVisualTheme(typeof rawArgs.theme === "string" ? rawArgs.theme : undefined);
+      let html: string;
+      if (kind === "briefing_card") {
+        const brief = await buildDailyBriefing({ dir, includeQuota: true });
+        html = buildBriefingCardHtml(brief, theme);
+      } else if (kind === "diagram") {
+        html = buildDiagramCardHtml(
+          {
+            title: typeof rawArgs.title === "string" && rawArgs.title.trim() ? rawArgs.title.trim() : "Architecture Diagram",
+            subtitle: typeof rawArgs.subtitle === "string" ? rawArgs.subtitle : undefined,
+            mermaidLike: typeof rawArgs.mermaidLike === "string" ? rawArgs.mermaidLike : undefined,
+            nodes: Array.isArray(rawArgs.nodes) ? (rawArgs.nodes as DiagramNode[]) : undefined,
+            edges: Array.isArray(rawArgs.edges) ? (rawArgs.edges as DiagramEdge[]) : undefined,
+          },
+          theme,
+        );
+      } else {
+        const sections = Array.isArray(rawArgs.sections)
+          ? (rawArgs.sections as VisualCardSection[])
+          : [{ heading: "Summary", items: [typeof rawArgs.subtitle === "string" ? rawArgs.subtitle : "Rendered card"] }];
+        html = buildSummaryCardHtml(
+          {
+            title: typeof rawArgs.title === "string" && rawArgs.title.trim() ? rawArgs.title.trim() : "Aeolus Card",
+            subtitle: typeof rawArgs.subtitle === "string" ? rawArgs.subtitle : undefined,
+            badges: Array.isArray(rawArgs.badges) ? rawArgs.badges.map(String) : undefined,
+            sections,
+          },
+          theme,
+        );
+      }
+      const rendered = await renderVisualCardToPng(html, { cwd: opts.cwd, dir, filenamePrefix: kind });
+      if (!rendered.ok) return makeTextResult(`Render failed: ${rendered.error}`, true);
+      return makeTextResult(
+        [
+          `🎨 Rendered ${kind} (${rendered.width}x${rendered.height} @2x, theme: ${theme.name}) → \`${rendered.path}\``,
+          `To send inline to Telegram/Discord/PWA, emit: <aeolus-send-file path="${rendered.path}" />`,
+        ].join("\n"),
+      );
     }
     case "aeolus_vault_status":
       return makeTextResult(

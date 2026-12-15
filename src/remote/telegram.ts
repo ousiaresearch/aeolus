@@ -615,7 +615,10 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     signal?: AbortSignal,
   ): Promise<TelegramApiResponse<T>> => {
     if (
-      (method === "sendDocument" || method === "sendVoice" || method === "sendAudio") &&
+      (method === "sendDocument" ||
+        method === "sendPhoto" ||
+        method === "sendVoice" ||
+        method === "sendAudio") &&
       body &&
       (typeof body.content === "string" || body.content instanceof Uint8Array)
     ) {
@@ -637,19 +640,29 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
         form.append("reply_markup", JSON.stringify(body.reply_markup));
       }
       const fieldName =
-        method === "sendVoice" ? "voice" : method === "sendAudio" ? "audio" : "document";
+        method === "sendVoice"
+          ? "voice"
+          : method === "sendAudio"
+            ? "audio"
+            : method === "sendPhoto"
+              ? "photo"
+              : "document";
       const defaultFile =
         method === "sendVoice"
           ? "aeolus-voice.ogg"
           : method === "sendAudio"
             ? "aeolus-voice.mp3"
-            : "reply.md";
+            : method === "sendPhoto"
+              ? "aeolus-image.png"
+              : "reply.md";
       const defaultMime =
         method === "sendVoice"
           ? "audio/ogg"
           : method === "sendAudio"
             ? "audio/mpeg"
-            : "text/markdown; charset=utf-8";
+            : method === "sendPhoto"
+              ? "image/png"
+              : "text/markdown; charset=utf-8";
       const filename = typeof body.filename === "string" ? body.filename : defaultFile;
       const mimeType =
         typeof body.mimeType === "string" && body.mimeType ? body.mimeType : defaultMime;
@@ -5602,13 +5615,31 @@ export class TelegramGateway {
       return { ok: false, error: resolved.error };
     }
     const defaultCaption = `📄 ${resolved.filename} (${formatFileSize(resolved.sizeBytes)})`;
+    const finalCaption = caption ? `${this.scrub(caption)} — ${resolved.filename}` : defaultCaption;
+    const isInlineImage =
+      (resolved.mimeType === "image/png" ||
+        resolved.mimeType === "image/jpeg" ||
+        resolved.mimeType === "image/webp") &&
+      resolved.sizeBytes <= 10 * 1024 * 1024;
+    if (isInlineImage) {
+      const photoRes = await this.api<{ message_id: number }>("sendPhoto", {
+        chat_id: route.chatId,
+        ...(route.threadId !== undefined ? { message_thread_id: route.threadId } : {}),
+        filename: resolved.filename,
+        mimeType: resolved.mimeType,
+        content: resolved.bytes,
+        caption: finalCaption,
+      });
+      if (photoRes.ok) return { ok: true };
+      // Fall back to sendDocument for tall full-page screenshots rejected by Telegram photo dimensions
+    }
     const res = await this.api<{ message_id: number }>("sendDocument", {
       chat_id: route.chatId,
       ...(route.threadId !== undefined ? { message_thread_id: route.threadId } : {}),
       filename: resolved.filename,
       mimeType: resolved.mimeType,
       content: resolved.bytes,
-      caption: caption ? `${this.scrub(caption)} — ${resolved.filename}` : defaultCaption,
+      caption: finalCaption,
     });
     if (!res.ok) {
       return { ok: false, error: res.description ?? "Telegram sendDocument failed" };

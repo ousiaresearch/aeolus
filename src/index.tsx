@@ -63,6 +63,7 @@ import {
   undoLastDreamWrite,
 } from "./store/dream.js";
 import { applyBriefingCommand } from "./store/briefing.js";
+import { buildBriefingCardHtml, renderVisualCardToPng } from "./store/visualCards.js";
 import { applyRemindCommand } from "./store/reminders.js";
 import { applyConnectCommand } from "./store/composio.js";
 import { applyProjectCommand } from "./store/projects.js";
@@ -810,6 +811,17 @@ async function main() {
     const res = await applyBriefingCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
     console.log(res.message);
     if (!res.ok) process.exit(1);
+    if (res.wantsCard && res.briefing) {
+      const rendered = await renderVisualCardToPng(buildBriefingCardHtml(res.briefing), {
+        cwd: opts.cwd,
+        filenamePrefix: "briefing-card",
+      });
+      if (rendered.ok) {
+        console.log(`\n🎨 Elemental briefing card saved → ${rendered.path} (${rendered.width}x${rendered.height} @2x)`);
+      } else {
+        console.log(`\n🎨 Visual card skipped: ${rendered.error}`);
+      }
+    }
     if (res.wantsVoice && res.speakText) {
       const synth = await synthesizeSpeech(res.speakText);
       if (synth.ok) {
