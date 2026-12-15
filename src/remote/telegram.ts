@@ -53,6 +53,11 @@ import {
   spawnFleetAgent,
 } from "../store/fleet.js";
 import {
+  formatFleetRelayHistory,
+  readFleetRelayAudit,
+  runFleetRelay,
+} from "../store/fleetRelay.js";
+import {
   applyPackCommand,
   isPackCommandMutating,
 } from "../store/packs.js";
@@ -3593,6 +3598,41 @@ export class TelegramGateway {
         return;
       }
 
+      if (sub === "relays" || sub === "audit" || sub === "history") {
+        const dir = this.getProfileDir();
+        await this.sendTextSafe(
+          chatId,
+          this.scrub(formatFleetRelayHistory(readFleetRelayAudit(dir))),
+          threadOpt,
+        );
+        return;
+      }
+
+      if (sub === "ask" || sub === "relay" || sub === "delegate") {
+        const target = rest[0]?.trim();
+        const task = rest.slice(1).join(" ").trim();
+        if (!target || !task) {
+          await this.sendTextSafe(
+            chatId,
+            "Usage: `/fleet ask <profile> <question or task>`",
+            threadOpt,
+          );
+          return;
+        }
+        await this.sendTextSafe(
+          chatId,
+          `🔗 Relaying task to \`${target}\`…`,
+          threadOpt,
+        );
+        const res = await runFleetRelay({
+          targetProfile: target,
+          task,
+          cwd: snap.cwd,
+        });
+        await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+        return;
+      }
+
       if (sub === "pause" || sub === "unpause") {
         const target = rest[0]?.trim();
         if (!target) {
@@ -3636,7 +3676,7 @@ export class TelegramGateway {
 
       await this.sendTextSafe(
         chatId,
-        "Usage: `/fleet` · `/fleet spawn <type> [name]` · `/fleet spawn [name] --from <pack>` · `/fleet pause <name>` · `/fleet unpause <name>`",
+        "Usage: `/fleet` · `/fleet ask <name> <task>` · `/fleet relays` · `/fleet spawn <type> [name]` · `/fleet spawn [name] --from <pack>` · `/fleet pause <name>` · `/fleet unpause <name>`",
         threadOpt,
       );
       return;

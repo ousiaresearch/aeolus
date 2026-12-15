@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { AEOLUS_DIR } from "./discovery.js";
 import { formatFleetSummary, listFleetProfiles } from "./fleet.js";
+import { runFleetRelay, type FleetRelayExecutor } from "./fleetRelay.js";
 import { BASE_AEOLUS_DIR, getActiveProfile } from "./profile.js";
 import { redactSecrets } from "./redact.js";
 import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
@@ -15,6 +16,7 @@ import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
  * - `aeolus_send_email`     (Resend transactional email)
  * - `aeolus_linear_issues`  (Linear GraphQL issue list/create)
  * - `aeolus_fleet_status`   (Zero-key live multi-agent fleet inspection)
+ * - `aeolus_fleet_ask`      (Inter-agent delegation with hop limits & attribution)
  * - `aeolus_vault_status`   (Safe masked connector status)
  *
  * Security invariants:
@@ -48,7 +50,9 @@ export interface McpToolRuntimeOptions {
   includeEnv?: boolean;
   env?: NodeJS.ProcessEnv;
   cwd?: string;
+  homeDir?: string;
   fetchFn?: typeof fetch;
+  fleetRelayExecFn?: FleetRelayExecutor;
   now?: Date;
 }
 
@@ -157,6 +161,29 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     inputSchema: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    name: "aeolus_fleet_ask",
+    description:
+      "Delegate a scoped question or task to another Aeolus specialist profile on this host (e.g. ops -> engineer, companion -> game-playtester). Enforces hop limits, cycle detection, ESTOP guards, and secret-redacted attribution.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        profile: {
+          type: "string",
+          description: "Target Aeolus profile name (e.g. 'engineer', 'playtester', 'researcher', 'default').",
+        },
+        task: {
+          type: "string",
+          description: "Concise, self-contained question or task to delegate to the target specialist.",
+        },
+        context: {
+          type: "string",
+          description: "Optional brief background context relevant to the task.",
+        },
+      },
+      required: ["profile", "task"],
     },
   },
   {
@@ -808,8 +835,25 @@ export async function callAeolusMcpTool(
     case "aeolus_linear_issues":
       return runLinearIssuesTool(rawArgs, opts);
     case "aeolus_fleet_status": {
-      const agents = listFleetProfiles({ cwd: opts.cwd });
+      const agents = listFleetProfiles({ cwd: opts.cwd, homeDir: opts.homeDir });
       return makeTextResult(formatFleetSummary(agents, { cwd: opts.cwd }));
+    }
+    case "aeolus_fleet_ask": {
+      const profile = typeof rawArgs.profile === "string" ? rawArgs.profile.trim() : "";
+      const task = typeof rawArgs.task === "string" ? rawArgs.task.trim() : "";
+      const context = typeof rawArgs.context === "string" ? rawArgs.context.trim() : undefined;
+      if (!profile || !task) {
+        return makeTextResult("Error: both `profile` and `task` are required for aeolus_fleet_ask.", true);
+      }
+      const res = await runFleetRelay({
+        targetProfile: profile,
+        task,
+        context,
+        cwd: opts.cwd,
+        homeDir: opts.homeDir,
+        execFn: opts.fleetRelayExecFn,
+      });
+      return makeTextResult(res.message, !res.ok);
     }
     case "aeolus_vault_status":
       return makeTextResult(

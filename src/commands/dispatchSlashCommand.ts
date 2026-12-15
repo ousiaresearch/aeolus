@@ -59,6 +59,11 @@ import {
   setFleetAgentPaused,
   spawnFleetAgent,
 } from "../store/fleet.js";
+import {
+  formatFleetRelayHistory,
+  readFleetRelayAudit,
+  runFleetRelay,
+} from "../store/fleetRelay.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
@@ -444,6 +449,28 @@ export async function dispatchSlashCommand(
         type: "PUSH_SYSTEM_NOTICE",
         text: formatFleetSummary(listFleetProfiles({ cwd }), { cwd }),
       });
+      return { handled: true };
+    }
+    if (sub === "relays" || sub === "audit" || sub === "history") {
+      dispatch({
+        type: "PUSH_SYSTEM_NOTICE",
+        text: formatFleetRelayHistory(readFleetRelayAudit()),
+      });
+      return { handled: true };
+    }
+    if (sub === "ask" || sub === "relay" || sub === "delegate") {
+      const target = rest[0]?.trim();
+      const task = rest.slice(1).join(" ").trim();
+      if (!target || !task) {
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: "Usage: `/fleet ask <profile> <question or task>`",
+        });
+        return { handled: true };
+      }
+      showToast(`Relaying to ${target}…`, "info");
+      const res = await runFleetRelay({ targetProfile: target, task, cwd });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
       return { handled: true };
     }
     if (sub === "pause" || sub === "unpause") {

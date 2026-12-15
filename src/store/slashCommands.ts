@@ -255,8 +255,8 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/fleet",
-    usage: "[status|spawn <type> [name]|pause <name>|unpause <name>]",
-    desc: "View all Aeolus agent profiles, spawn a new specialist, or pause/unpause any agent",
+    usage: "[status|ask <name> <prompt>|relays|spawn <type> [name]|pause <name>|unpause <name>]",
+    desc: "View, delegate between, spawn, or pause your Aeolus agent fleet",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,
