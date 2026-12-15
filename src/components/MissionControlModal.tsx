@@ -134,7 +134,7 @@ export function MissionControlModal({
     <ModalFrame
       theme={theme}
       title="☀ Aeolus Mission Control (/hub)"
-      subtitle="1-5/Tab switch · j/k select · Esc close"
+      bottomTitle="1-5/Tab switch · j/k select · Esc close"
       width={Math.min(96, Math.max(60, terminalWidth - 6))}
       onClose={onClose}
     >

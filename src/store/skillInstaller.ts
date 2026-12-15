@@ -291,12 +291,12 @@ export async function installAuditedSkill(
         lint,
         error: `Security audit blocked install (Grade ${audit.grade}): ${audit.findings
           .slice(0, 3)
-          .map((f) => `${f.ruleId} ${f.summary}`)
+          .map((f) => `${f.ruleId} ${f.message}`)
           .join("; ")}`,
       };
     }
 
-    if (!lint.passed && !opts?.allowWarnings) {
+    if (!lint.ok && !opts?.allowWarnings) {
       const errs = lint.issues.filter((i) => i.severity === "error");
       if (errs.length > 0) {
         return {
@@ -309,7 +309,7 @@ export async function installAuditedSkill(
       }
     }
 
-    const finalName = (lint.frontmatter?.name || skillName)
+    const finalName = (lint.name || skillName)
       .toLowerCase()
       .replace(/[^a-z0-9-]/g, "-")
       .replace(/^-+|-+$/g, "") || skillName;

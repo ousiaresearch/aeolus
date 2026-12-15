@@ -590,8 +590,8 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         },
         runCouncil: async (question) => {
           const c = await runFleetCouncil({ question, cwd: opts.cwd });
-          if (c.ok) await notifyAllGateways(c.formatted);
-          return c.ok ? c.formatted.slice(0, 200) : c.error ?? "council failed";
+          if (c.ok) await notifyAllGateways(c.message);
+          return c.ok ? c.message.slice(0, 200) : c.error ?? "council failed";
         },
         prompt: async (p) => {
           if (bridge.isBusy()) return "skipped: busy";

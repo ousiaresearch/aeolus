@@ -141,7 +141,7 @@ export function extractZipEntryBuffer(zipBuf: Uint8Array, targetEntryName: strin
         if (method === 0) return raw;
         if (method === 8) {
           try {
-            return Bun.inflateSync(raw);
+            return Bun.inflateSync(new Uint8Array(raw));
           } catch {
             return null;
           }
@@ -170,7 +170,7 @@ export function extractZipEntryBuffer(zipBuf: Uint8Array, targetEntryName: strin
       if (method === 0) return raw;
       if (method === 8) {
         try {
-          return Bun.inflateSync(raw);
+          return Bun.inflateSync(new Uint8Array(raw));
         } catch {
           return null;
         }

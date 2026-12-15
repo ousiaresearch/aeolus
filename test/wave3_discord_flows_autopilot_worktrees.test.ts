@@ -142,7 +142,7 @@ describe("Wave 3: Native Discord Bridge, Event Flows, Quota Autopilot & Isolated
 
     // Mock Gateway v10 opcodes + 4014 privileged-intent fallback
     const posted: Array<{ path: string; body?: any }> = [];
-    const mockApi: DiscordApiFn = async (method, path, opts) => {
+    const mockApi: DiscordApiFn = (async (method, path, opts) => {
       if (method === "GET" && path === "/users/@me") {
         return { ok: true, status: 200, data: { id: "555000111222333444", username: "aeolus_dc" } };
       }
@@ -151,7 +151,7 @@ describe("Wave 3: Native Discord Bridge, Event Flows, Quota Autopilot & Isolated
         return { ok: true, status: 200, data: { id: "dm_channel_01" } };
       }
       return { ok: true, status: 200, data: {} };
-    };
+    }) as DiscordApiFn;
 
     let yoloState = false;
     const fakeBridge = {

@@ -415,7 +415,7 @@ export function discardMissionWorktree(
   );
   return rm.ok
     ? { ok: true, message: `🗑 Discarded isolated worktree & branch \`${m.worktreeBranch ?? m.id}\`.` }
-    : { ok: false, error: rm.message };
+    : { ok: false, error: rm.error ?? "Failed to remove worktree." };
 }
 
 function updateMissionRecord(

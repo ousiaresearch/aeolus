@@ -152,7 +152,26 @@ describe("Wave 4: Audited Skill Installer, AES-256-GCM Portable Backup & TUI /hu
   });
 
   test("appReducer supports Live TUI Mission Control overlay ('hub')", () => {
-    const initial = createInitialAppState({ cwd: "/tmp", themeId: "neon" });
+    const initial = createInitialAppState({
+      cwd: "/tmp",
+      gitBranch: "main",
+      themeId: "neon",
+      autoThemeByModel: true,
+      eikonPreset: "braille",
+      pinnedEikonId: null,
+      showSidebar: true,
+      showThoughtCloud: true,
+      soundEnabled: false,
+      customizations: {
+        skills: [],
+        agents: [],
+        rules: [],
+        hooks: [],
+        mcpServers: [],
+        plugins: [],
+        workflows: [],
+      } as any,
+    });
     const opened = appReducer(initial, { type: "SET_OVERLAY", overlay: "hub" });
     expect(opened.activeOverlay).toBe("hub");
     const closed = appReducer(opened, { type: "SET_OVERLAY", overlay: null });

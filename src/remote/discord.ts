@@ -718,7 +718,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         return;
       }
       const parsedFiles = parseSendFileDirectives(res.assistantText);
-      const replyBody = parsedFiles.cleanedText.trim();
+      const replyBody = parsedFiles.cleanText.trim();
       if (replyBody) {
         await this.sendMessage(channelId, replyBody);
       }
@@ -881,7 +881,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         return true;
       }
       case "/pack": {
-        const out = await applyPackCommand(arg, { dir, cwd: snap.cwd });
+        const out = await applyPackCommand(arg, { profileDir: dir, cwd: snap.cwd });
         await this.sendMessage(channelId, out.message);
         return true;
       }
