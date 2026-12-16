@@ -1,6 +1,6 @@
 # Aeolus — Product & Architecture Roadmap
 
-> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc3`) and upcoming explorations.
+> Public roadmap tracking shipped architecture milestones (`v0.1.0` → `v0.2.0`) and upcoming explorations.
 
 ---
 
@@ -32,7 +32,7 @@
 ## Phase 1 (Shipped) — 24/7 Remote Hub, Telegram Gateway & Core Harness
 
 - **Bulletproof Clipboard & Secret Redaction:** Dual-transport clipboard (`pbcopy`/`wl-copy`/`xclip` + OSC 52), bracketed paste up to 32K chars, secret-redacted `/copy`, and `/mouse` toggle.
-- **Telegram Bot Gateway (`aeolus gateway`):** Long polling behind NAT with zero open ports, fail-closed DM allowlist + pairing (`aeolus pairing`), strict group mention/allowlist policy, SQLite per-chat/forum-topic routing, Bot API streaming + smart chunking, inline approval buttons, native voice-note input (`agy acp` audio blocks), photo album batching, and a 54-command innate slash suite.
+- **Telegram Bot Gateway (`aeolus gateway`):** Long polling behind NAT with zero open ports, fail-closed DM allowlist + pairing (`aeolus pairing`), strict group mention/allowlist policy, SQLite per-chat/forum-topic routing, Bot API streaming + smart chunking, inline approval buttons, native voice-note input (`agy acp` audio blocks), photo album batching, and a 72-command innate slash suite.
 - **Hardened Mobile Web Companion PWA (`aeolus remote`):** Zero-dependency Bun HTTP+WebSocket iPhone-first PWA with single-use 60s `?ticket=` login links, `HttpOnly; SameSite=Strict` cookies, strict CSP, Service Worker notifications, file/image uploads, zero-dependency voice mic input, and `aeolus daemon install` (`systemd --user` / `launchd`) behind persistent Named Cloudflare Tunnel or Tailscale Serve.
 - **Native `agy remote-control` Integration:** Unified `/remote` drawer managing `agy remote-control`, Telegram Gateway, and Mobile Web PWA together.
 - **Identity, Doctor & Side-Questions:** Byte-budgeted `IDENTITY.md`/`SOUL.md`/`USER.md`/`MEMORY.md` loading, `/doctor` diagnostics, `/btw` prefix-cache-sharing side-questions, `/plan`, `/init`, `/review`, `/bg`, and global `ESTOP` (`/pause` / `/unpause`).
@@ -68,12 +68,12 @@
 
 ---
 
-## Phase 5 (Shipped in `v0.2.0-rc1` → `v0.2.0-rc3`) — First-Party Brain, 29-Tool MCP Hub, Deep Recall, Autonomous Missions, Native `agy 1.5.31` & Companion Embodiment
+## Phase 5 (Shipped in `v0.2.0`) — First-Party Brain, 29-Tool MCP Hub, Deep Recall, Autonomous Missions, Native `agy 1.5.31` & Companion Embodiment
 
 All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** with **zero extra runtime npm dependencies**, while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
 
 ### Tooling, Connectors, Voice & First-60s Ergonomics
-- **Tool Secrets Vault & 28-Tool Built-In `aeolus-tools` MCP (`aeolus tools` / `/tools`):** Profile-scoped `0o600` credential vault shielded by `aeolus-guard`, powering 28 native MCP tools across web search, SSRF-guarded scraping, calendar, Resend email, Linear, GitHub, RSS/weather, headless Chrome CDP, visual cards, recall, missions, journal, people, flows, council, and fleet relay.
+- **Tool Secrets Vault & 29-Tool Built-In `aeolus-tools` MCP (`aeolus tools` / `/tools`):** Profile-scoped `0o600` credential vault shielded by `aeolus-guard`, powering 29 native MCP tools (bundled inside `aeolus-guard`) across web search, SSRF-guarded scraping, calendar, Resend email, Linear, GitHub, RSS/weather, headless Chrome CDP, visual cards, sprite compilation, recall, missions, journal, people, flows, council, and fleet relay.
 - **Native Composio v3 OAuth Hub (`/connect`):** Zero-dependency OAuth broker connecting 500+ external apps (Gmail, Slack, Notion, Linear, Calendar, GitHub) directly through `aeolus-tools`.
 - **Voice Presence & Natural-Language Reminders (`/voice`, `/remind`):** Native OGG/Opus voice-note replies (`off|mirror|always|checkins|flow`) via ElevenLabs/OpenAI or zero-key `edge-tts`/local TTS, plus natural-language reminders with inline snooze/done buttons.
 - **45-Second Guided `aeolus init`, 7 Starter Packs, `/project`, Daily Briefing & Multi-Specialist Council:** One-command guided setup (`aeolus init`), shareable Specialist Packs (`/packs`), multi-project workspace switcher (`/project`), daily digests (`/briefing`), `/doctor --fix`, `/memory timeline|digest`, and multi-specialist `/council`.
@@ -94,6 +94,7 @@ All reasoning, coding, dreaming, and proactive presence stay **100% on first-par
 - **One-Command `/embody` Pipeline (`aeolus embody`, `/embody`, MCP Tool #29 `aeolus_embody_compile`, bundled `embody` skill):** Zero-dependency pure-TS 2×2 sprite slicer, background normalizer, centerline/baseline aligner (with parabolic jump arcs), lossless PNG sheet + looping GIF89a encoder (plus automatic `ffmpeg` H.264 `.mp4`), and atomic `manifest.json` sync — all on first-party `agy` quota.
 - **Auto-Cleaning Live-Morphing Telegram Activity Card (`/sprite`):** Single inline card that morphs live (`listening` on voice notes / `thinking` → `working` with fused `_Milestones (k/n)_` progress bar via `editMessageMedia` + cached `file_id`), auto-deletes when prose lands, and flashes a silent auto-cleaning `celebrating` leap on `/goal` & `/mission` wins.
 - **Persistent Private-DM YOLO, MCP Dedupe & Guardian Scoping:** Private-DM `/yolo` persists cleanly across daemon restarts (`telegramPrivateDmYolo`) while enforcing strict non-YOLO isolation in shared groups; `aeolus plugin install` & `aeolus doctor --fix` automatically deduplicate global vs bundled `aeolus-tools` MCP entries; Guardian file-mutation hard-deny rules scope to target file paths so source-code edits never false-trigger.
+- **`v0.2.0` Stable Hardening & Cross-Channel Parity:** Added live companion sprite badges to Mobile Web PWA (`/api/sprite`) and `/sprite`/`/embody` to Discord; hardened PWA sheets (`escHtml` + non-destructive DOM appends), Telegram sprite timer lifecycle/retirement & `/quota` autopilot routing, Discord turn-queue & WebSocket reconnect resilience, `SessionStart` hook JSON schema parsing, `aeolus watch tick` sidecar support, MCP IPv6 SSRF validation, `aeolus init` config stamping, fail-closed `install.sh` SHA-256 verification, and PR/main CI.
 
 ---
 

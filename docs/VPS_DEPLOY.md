@@ -7,21 +7,20 @@ Run Aeolus continuously on a Linux VPS so your Telegram Bot Gateway, Mobile Web 
 ## 1. Prerequisites on the VPS
 
 ```bash
-# 1. Install Bun
-curl -fsSL https://bun.sh/install | bash
-export PATH="$HOME/.bun/bin:$PATH"
-
-# 2. Ensure Python 3.9+ and git are present (for aeolus-guard native hooks & shadow-git)
+# 1. Ensure Python 3.9+ and git are present (for aeolus-guard native hooks & shadow-git)
 sudo apt-get update && sudo apt-get install -y git python3 tmux curl
 
-# 3. Install Google Antigravity CLI (`agy`) per Google's Linux installer
+# 2. Install Google Antigravity CLI (`agy`) per Google's Linux installer
 agy --version
 
-# 4. Install cloudflared (for persistent HTTPS tunnel with zero open ports)
-# See https://pkg.cloudflare.com/ or:
-curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb -o /tmp/cloudflared.deb
+# 3. Install cloudflared (for persistent HTTPS tunnel with zero open ports)
+# Use cloudflared-linux-arm64.deb on ARM64 VPSes, or cloudflared-linux-amd64.deb on x86_64:
+ARCH="$(dpkg --print-architecture)"
+curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${ARCH}.deb" -o /tmp/cloudflared.deb
 sudo dpkg -i /tmp/cloudflared.deb && rm /tmp/cloudflared.deb
 ```
+
+*(Note: Bun is **not** required on the VPS when installing the standalone binary in Section 3 — only if you choose to build from source.)*
 
 ---
 
@@ -51,13 +50,12 @@ agy usage --json
 Zero Bun or Git checkout required on the VPS — the compiled binary embeds all `.eikon` sprites and the `aeolus-guard` plugin:
 
 ```bash
-# While private, export GITHUB_TOKEN=<pat> first:
 curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 
 # Verify standalone install + readiness (non-interactive safe over SSH)
 aeolus --version
-aeolus setup --non-interactive
+aeolus doctor
 ```
 
 *(Alternatively, clone & build from source with `bun install && bun run build:binary && cp dist/aeolus ~/.local/bin/aeolus && aeolus plugin install`.)*
