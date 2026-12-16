@@ -78,6 +78,11 @@ export function buildMobileAppHtml(): string {
     flex-shrink: 0;
   }
   .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .sprite-badge {
+    width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border);
+    object-fit: cover; image-rendering: pixelated; background: var(--surface2);
+    display: none; flex-shrink: 0;
+  }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
   .dot.ok { background: var(--ok); }
   .dot.busy { background: var(--primary); animation: pulse 1.2s infinite; }
@@ -262,6 +267,8 @@ export function buildMobileAppHtml(): string {
   <header>
     <div class="brand">
       <div id="connDot" class="dot"></div>
+      <video id="spriteVid" class="sprite-badge" autoplay loop muted playsinline></video>
+      <img id="spriteImg" class="sprite-badge" alt="Companion" />
       <div class="title" id="headerTitle">ANTIGRAVITY</div>
     </div>
     <div class="pills">
@@ -645,11 +652,56 @@ export function buildMobileAppHtml(): string {
     }
   }
 
+  let lastSpriteState = "";
+  let spriteMissing = false;
+  const spriteUrlCache = new Map();
+  async function updateSpriteBadge(activity) {
+    if (spriteMissing) return;
+    const state = activity === "thinking" ? "thinking" : (activity === "working" || activity === "tool_use") ? "working" : "idle";
+    if (state === lastSpriteState) return;
+    lastSpriteState = state;
+    const vid = $("spriteVid");
+    const img = $("spriteImg");
+    if (!vid || !img) return;
+    let cached = spriteUrlCache.get(state);
+    if (!cached) {
+      try {
+        const hdrs = token ? { Authorization: "Bearer " + token } : {};
+        const res = await fetch("/api/sprite?state=" + encodeURIComponent(state), { headers: hdrs, credentials: "same-origin" });
+        if (res.status === 404) {
+          spriteMissing = true;
+          vid.style.display = "none";
+          img.style.display = "none";
+          return;
+        }
+        if (!res.ok) return;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        const blob = await res.blob();
+        cached = { url: URL.createObjectURL(blob), isVideo: ct.startsWith("video/") };
+        spriteUrlCache.set(state, cached);
+      } catch {
+        return;
+      }
+    }
+    if (lastSpriteState !== state) return;
+    if (cached.isVideo) {
+      img.style.display = "none";
+      if (vid.src !== cached.url) vid.src = cached.url;
+      vid.style.display = "block";
+      vid.play().catch(() => {});
+    } else {
+      vid.style.display = "none";
+      if (img.src !== cached.url) img.src = cached.url;
+      img.style.display = "block";
+    }
+  }
+
   function renderSnapshot(s) {
     snap = s;
     const busy = ["thinking","working","tool_use"].includes(s.activity);
     const dot = $("connDot");
     dot.className = "dot " + (s.paused ? "err" : busy ? "busy" : s.activity === "error" ? "err" : "ok");
+    void updateSpriteBadge(s.activity);
     $("headerTitle").textContent = s.sessionTitle || "ANTIGRAVITY";
     const curModel = (s.models || []).find((m) => m.modelId === s.currentModelId);
     $("modelPill").textContent = curModel ? curModel.name.replace(/^Gemini \\d+\\s*/i, "G ").slice(0, 14) : (s.currentModelId || "model").slice(0, 14);

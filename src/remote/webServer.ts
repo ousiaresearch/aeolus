@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { getSpecialistExtraFiles, listAgentTypes, resolveAgentTypeForDir } from "../store/agentTypes.js";
@@ -82,6 +82,10 @@ import { applyToolsCommand } from "../store/toolVault.js";
 import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
+import {
+  isSpriteActivityState,
+  resolveSpriteAssetWithFallback,
+} from "./spriteActivity.js";
 import {
   buildMobileAppHtml,
   MOBILE_ICON_SVG,
@@ -229,7 +233,7 @@ const PWA_CSP = [
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
   "connect-src 'self' ws: wss:",
-  "img-src 'self' data:",
+  "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -1361,6 +1365,44 @@ export function createMobileWebFetchHandler(opts: {
           },
         }),
       );
+    }
+
+    if (url.pathname === "/api/sprite" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const rawState = (url.searchParams.get("state") ?? "idle").trim().toLowerCase();
+      if (!isSpriteActivityState(rawState)) {
+        return wrap(Response.json({ ok: false, error: `Unknown sprite state: ${rawState}` }, { status: 400 }));
+      }
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const asset = resolveSpriteAssetWithFallback(rawState, "idle", {
+        profileDir: dir ?? AEOLUS_DIR,
+        workspaceDir: snap.cwd,
+      });
+      if (!asset) {
+        return wrap(Response.json({ ok: false, error: "No companion sprite pack installed." }, { status: 404 }));
+      }
+      try {
+        const bytes = readFileSync(asset.path);
+        return wrap(
+          new Response(new Uint8Array(bytes), {
+            headers: {
+              "Content-Type": asset.mimeType,
+              "X-Sprite-State": asset.state,
+              "X-Content-Type-Options": "nosniff",
+              "Cache-Control": "private, max-age=300",
+            },
+          }),
+        );
+      } catch {
+        return wrap(Response.json({ ok: false, error: "Sprite asset unavailable." }, { status: 404 }));
+      }
     }
 
     if (url.pathname === "/sw.js") {

@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { buildEmbodyPrompt, formatEmbodyStatus, getEmbodyStatus } from "../store/embody.js";
 import { redactSecrets } from "../store/redact.js";
 import { applyBriefingCommand } from "../store/briefing.js";
 import { applyConnectCommand } from "../store/composio.js";
@@ -34,6 +36,11 @@ import { applyVoiceCommand } from "../store/voice.js";
 import type { RemoteAcpBridge } from "./acpBridge.js";
 import { CallbackStore } from "./callbackStore.js";
 import { parseSendFileDirectives, resolveSafeOutboundFile } from "./fileTransfer.js";
+import {
+  isSpriteActivityState,
+  listAvailableSpriteStates,
+  resolveSpriteAsset,
+} from "./spriteActivity.js";
 import { formatLiveStepsCard } from "./liveStepsCard.js";
 import { buildImaginePrompt } from "../store/memory.js";
 import { PairingStore } from "./pairing.js";
@@ -926,6 +933,58 @@ export class DiscordGateway implements RemoteChannelGateway {
         if (!(await requireDm("Presence settings"))) return true;
         await this.sendMessage(channelId, applyPresenceCommand(arg, { dir }).message);
         return true;
+      case "/sprite": {
+        const sub = arg.trim().toLowerCase();
+        if (sub.startsWith("test")) {
+          const reqState = sub.replace(/^test\s*/, "").trim() || "celebrating";
+          if (!isSpriteActivityState(reqState)) {
+            await this.sendMessage(
+              channelId,
+              `⚠ Unknown sprite state \`${reqState}\`. Valid states: \`idle\`, \`thinking\`, \`working\`, \`listening\`, \`celebrating\`.`,
+            );
+            return true;
+          }
+          const asset = resolveSpriteAsset(reqState, { profileDir: dir, workspaceDir: snap.cwd });
+          if (!asset) {
+            await this.sendMessage(channelId, `No sprite installed for \`${reqState}\`. Run \`/embody\` to create one.`);
+            return true;
+          }
+          await this.sendMessage(channelId, `🎞 Companion sprite preview (\`${reqState}\`):`, {
+            file: { filename: asset.filename, content: readFileSync(asset.path), mimeType: asset.mimeType },
+          });
+          return true;
+        }
+        const found = listAvailableSpriteStates({ profileDir: dir, workspaceDir: snap.cwd });
+        const keys = Object.keys(found);
+        await this.sendMessage(
+          channelId,
+          keys.length > 0
+            ? `🎞 Companion sprites installed: ${keys.map((k) => `\`${k}\``).join(", ")}.\nTry \`/sprite test ${keys[0]}\` or \`/embody status\`.`
+            : "🎞 No companion sprite pack installed yet. Run `/embody <brief>` to design and compile one.",
+        );
+        return true;
+      }
+      case "/embody": {
+        const sub = arg.trim().toLowerCase();
+        if (sub === "status") {
+          await this.sendMessage(channelId, formatEmbodyStatus(getEmbodyStatus({ profileDir: dir, workspaceDir: snap.cwd })));
+          return true;
+        }
+        if (!(await requireDm("Companion embodiment"))) return true;
+        if (isEstopActive()) {
+          await this.sendMessage(channelId, "🛑 Global ESTOP is active. Use `/unpause` in a DM to resume.");
+          return true;
+        }
+        const prompt = buildEmbodyPrompt(arg.trim(), { profileDir: dir, workspaceDir: snap.cwd });
+        await this.sendMessage(channelId, "✨ Launching companion `/embody` pipeline on first-party `agy` quota…");
+        const res = await this.opts.bridge.sendPrompt(prompt);
+        if (res.ok && res.assistantText.trim()) {
+          await this.sendMessage(channelId, res.assistantText.trim());
+        } else if (!res.ok) {
+          await this.sendMessage(channelId, `⚠ ${res.error ?? "Embody command failed"}`);
+        }
+        return true;
+      }
       case "/imagine": {
         if (!arg) {
           await this.sendMessage(channelId, "🎨 Usage: `/imagine <brief> [--provider native|openai|fal]` (zero-key native Nano Banana by default).");
