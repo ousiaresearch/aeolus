@@ -20,7 +20,7 @@
     "validate:plugin": "agy plugin validate --strict ./plugins/aeolus-guard",
     "install:plugin": "bun run scripts/install_plugin.ts",
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test --timeout 20000"
   },
   "dependencies": {
     "@opentui/core": "latest",

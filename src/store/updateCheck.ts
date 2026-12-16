@@ -173,7 +173,7 @@ export function formatUpdateCheckSummary(result: UpdateCheckResult): string {
     const lines = [
       `Update available: v${result.currentVersion} → v${result.latestVersion}`,
       result.releaseUrl ? `Release: ${result.releaseUrl}` : "",
-      `Upgrade (installer): curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/scripts/install.sh | bash`,
+      `Upgrade (installer): curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh`,
       `Upgrade (source):    git pull && bun run build:binary`,
     ].filter(Boolean);
     return lines.join("\n");

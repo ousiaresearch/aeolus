@@ -1,10 +1,36 @@
 export type CompletionShell = "bash" | "zsh" | "fish";
 
 export const AEOLUS_SUBCOMMANDS = [
+  "init",
   "setup",
+  "onboard",
+  "embody",
+  "presence",
+  "briefing",
+  "remind",
+  "connect",
+  "project",
+  "recall",
+  "mission",
+  "journal",
+  "people",
+  "flow",
+  "quota",
+  "spawn",
+  "fleet",
+  "pack",
+  "watch",
+  "tools",
+  "voice",
+  "doctor",
+  "memory",
+  "skill",
+  "backup",
+  "sandbox",
   "daemon",
   "remote",
   "gateway",
+  "discord",
   "search",
   "insights",
   "schedule",
@@ -12,6 +38,7 @@ export const AEOLUS_SUBCOMMANDS = [
   "pairing",
   "webhook",
   "plugin",
+  "mcp-tools",
   "completion",
   "upgrade",
 ] as const;
@@ -117,10 +144,36 @@ complete -F _aeolus_completions aeolus
 _aeolus() {
   local -a subcommands
   subcommands=(
-    'setup:Guided onboarding & configuration wizard'
+    'init:Guided 45-second terminal onboarding & setup wizard'
+    'setup:Guided TUI onboarding & configuration wizard'
+    'onboard:Start or manage First-Breath chat onboarding'
+    'embody:Design, animate & compile companion 8-frame pixel sprites'
+    'presence:Manage proactive companion/ops presence'
+    'briefing:Daily briefing & morning/evening ritual'
+    'remind:Natural-language reminders'
+    'connect:1-click OAuth app connections via Composio'
+    'project:Bookmark & switch workspaces'
+    'recall:Zero-key local FTS5 Deep Recall knowledge vault'
+    'mission:Autonomous multi-step background missions'
+    'journal:Companion journal & habit streaks'
+    'people:People & commitments continuity graph'
+    'flow:Event-driven automation flows'
+    'quota:Smart first-party quota floor & pool autopilot'
+    'spawn:1-command isolated specialist provisioning'
+    'fleet:View, coordinate, council & control agent profiles'
+    'pack:Browse, inspect, install & export Specialist Packs'
+    'watch:Zero-token HTTP/command watch probes'
+    'tools:Manage optional BYO tooling keys (0o600 vault)'
+    'voice:Manage Voice Presence TTS & modes'
+    'doctor:Audit harness health & self-heal (--fix)'
+    'memory:Inspect living memory, weekly digest & dream audit'
+    'skill:Security-audited skill installer (SG-01..12)'
+    'backup:AES-256-GCM encrypted portable backup & restore'
+    'sandbox:Sync .aeolus/policy.json to native agy OS sandbox'
     'daemon:Manage background launchd/systemd remote hub'
     'remote:Run Mobile Web Companion PWA + HTTPS tunnel'
     'gateway:Run Telegram Bot Gateway'
+    'discord:Run native zero-dep Discord Bot Gateway'
     'search:Full-text FTS5 search across sessions'
     'insights:Print pool, cache-hit, tool & workspace telemetry'
     'schedule:Manage scheduled agy -p cron automations'
@@ -128,8 +181,9 @@ _aeolus() {
     'pairing:Manage Telegram DM pairing codes & users'
     'webhook:Manage HMAC-SHA256 inbound webhook triggers'
     'plugin:Install or validate bundled aeolus-guard AGY plugin'
+    'mcp-tools:Run built-in aeolus-tools stdio MCP server'
     'completion:Generate shell completion script (bash|zsh|fish)'
-    'upgrade:Check for or install the latest Aeolus release'
+    'upgrade:Check for latest Aeolus release & upgrade instructions'
   )
 
   local -a global_flags
@@ -198,10 +252,36 @@ compdef _aeolus aeolus
 
   return `# aeolus fish completion — save to ~/.config/fish/completions/aeolus.fish
 complete -c aeolus -f
-complete -c aeolus -n "__fish_use_subcommand" -a "setup" -d "Guided onboarding wizard"
+complete -c aeolus -n "__fish_use_subcommand" -a "init" -d "Guided 45s onboarding wizard"
+complete -c aeolus -n "__fish_use_subcommand" -a "setup" -d "Guided TUI setup wizard"
+complete -c aeolus -n "__fish_use_subcommand" -a "onboard" -d "First-Breath onboarding"
+complete -c aeolus -n "__fish_use_subcommand" -a "embody" -d "Companion pixel sprite studio"
+complete -c aeolus -n "__fish_use_subcommand" -a "presence" -d "Proactive presence settings"
+complete -c aeolus -n "__fish_use_subcommand" -a "briefing" -d "Daily briefing"
+complete -c aeolus -n "__fish_use_subcommand" -a "remind" -d "Natural-language reminders"
+complete -c aeolus -n "__fish_use_subcommand" -a "connect" -d "Composio OAuth app hub"
+complete -c aeolus -n "__fish_use_subcommand" -a "project" -d "Workspace bookmarks"
+complete -c aeolus -n "__fish_use_subcommand" -a "recall" -d "Local FTS5 Deep Recall vault"
+complete -c aeolus -n "__fish_use_subcommand" -a "mission" -d "Autonomous background missions"
+complete -c aeolus -n "__fish_use_subcommand" -a "journal" -d "Companion journal & streaks"
+complete -c aeolus -n "__fish_use_subcommand" -a "people" -d "People & commitments graph"
+complete -c aeolus -n "__fish_use_subcommand" -a "flow" -d "Event-driven automation flows"
+complete -c aeolus -n "__fish_use_subcommand" -a "quota" -d "Quota floor & pool autopilot"
+complete -c aeolus -n "__fish_use_subcommand" -a "spawn" -d "Spawn isolated specialist profile"
+complete -c aeolus -n "__fish_use_subcommand" -a "fleet" -d "Manage multi-agent fleet & council"
+complete -c aeolus -n "__fish_use_subcommand" -a "pack" -d "Specialist Packs manager"
+complete -c aeolus -n "__fish_use_subcommand" -a "watch" -d "Zero-token watch probes"
+complete -c aeolus -n "__fish_use_subcommand" -a "tools" -d "Tool Secrets Vault (0o600)"
+complete -c aeolus -n "__fish_use_subcommand" -a "voice" -d "Voice Presence TTS settings"
+complete -c aeolus -n "__fish_use_subcommand" -a "doctor" -d "Health audit & --fix"
+complete -c aeolus -n "__fish_use_subcommand" -a "memory" -d "Living memory, timeline & digest"
+complete -c aeolus -n "__fish_use_subcommand" -a "skill" -d "Audited skill installer"
+complete -c aeolus -n "__fish_use_subcommand" -a "backup" -d "Encrypted portable backup"
+complete -c aeolus -n "__fish_use_subcommand" -a "sandbox" -d "Sync policy to native OS sandbox"
 complete -c aeolus -n "__fish_use_subcommand" -a "daemon" -d "Manage background remote hub daemon"
 complete -c aeolus -n "__fish_use_subcommand" -a "remote" -d "Run Mobile Web Companion PWA"
 complete -c aeolus -n "__fish_use_subcommand" -a "gateway" -d "Run Telegram Bot Gateway"
+complete -c aeolus -n "__fish_use_subcommand" -a "discord" -d "Run Discord Bot Gateway"
 complete -c aeolus -n "__fish_use_subcommand" -a "search" -d "Full-text FTS5 session search"
 complete -c aeolus -n "__fish_use_subcommand" -a "insights" -d "Print telemetry insights"
 complete -c aeolus -n "__fish_use_subcommand" -a "schedule" -d "Manage scheduled automations"
@@ -209,8 +289,9 @@ complete -c aeolus -n "__fish_use_subcommand" -a "kanban" -d "Manage SQLite Kanb
 complete -c aeolus -n "__fish_use_subcommand" -a "pairing" -d "Manage Telegram pairing codes"
 complete -c aeolus -n "__fish_use_subcommand" -a "webhook" -d "Manage HMAC-SHA256 webhook triggers"
 complete -c aeolus -n "__fish_use_subcommand" -a "plugin" -d "Install/validate bundled aeolus-guard plugin"
+complete -c aeolus -n "__fish_use_subcommand" -a "mcp-tools" -d "Run built-in aeolus-tools MCP server"
 complete -c aeolus -n "__fish_use_subcommand" -a "completion" -d "Generate shell completion script"
-complete -c aeolus -n "__fish_use_subcommand" -a "upgrade" -d "Check for latest Aeolus release"
+complete -c aeolus -n "__fish_use_subcommand" -a "upgrade" -d "Check for latest Aeolus release & upgrade instructions"
 
 complete -c aeolus -l inline -d "Split-footer inline terminal mode"
 complete -c aeolus -l profile -d "Profile name"

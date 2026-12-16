@@ -509,17 +509,27 @@ function decodeImageWithFfmpeg(filePath: string, ffmpegBin: string): RgbImage {
     ["-v", "error", "-i", filePath, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
     { maxBuffer: width * height * 3 + 1024 * 1024, timeout: 15_000 },
   );
-  if (rawRes.status !== 0 || !rawRes.stdout) {
-    throw new Error(`ffmpeg decode failed for ${filePath}`);
+  const expectedBytes = width * height * 3;
+  if (rawRes.status !== 0 || !rawRes.stdout || rawRes.stdout.byteLength < expectedBytes) {
+    throw new Error(`ffmpeg decode failed or truncated output for ${filePath}`);
   }
-  const rgb = new Uint8Array(rawRes.stdout.buffer, rawRes.stdout.byteOffset, width * height * 3);
+  const rgb = new Uint8Array(rawRes.stdout.buffer, rawRes.stdout.byteOffset, expectedBytes);
   return { width, height, rgb: new Uint8Array(rgb) };
 }
+
+const MAX_EMBODY_IMAGE_BYTES = 25 * 1024 * 1024;
 
 export function decodeRgbImage(filePath: string, ffmpegBin?: string | null): RgbImage {
   const abs = resolve(filePath);
   if (!existsSync(abs)) {
     throw new Error(`Image file not found: ${abs}`);
+  }
+  const st = statSync(abs);
+  if (!st.isFile()) {
+    throw new Error(`Image path is not a regular file: ${abs}`);
+  }
+  if (st.size > MAX_EMBODY_IMAGE_BYTES) {
+    throw new Error(`Image file exceeds ${Math.round(MAX_EMBODY_IMAGE_BYTES / (1024 * 1024))}MB safety cap: ${abs}`);
   }
   const buf = readFileSync(abs);
   const ext = extname(abs).toLowerCase();

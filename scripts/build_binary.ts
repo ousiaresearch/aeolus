@@ -55,11 +55,27 @@ function collectFiles(rootDir: string, filter: (rel: string) => boolean): Record
 }
 
 const originalStub = readFileSync(bundleModulePath, "utf8");
+let restored = false;
+const restoreStub = () => {
+  if (restored) return;
+  restored = true;
+  try {
+    writeFileSync(bundleModulePath, originalStub, "utf8");
+  } catch {
+    // ignore cleanup error
+  }
+};
+const handleSignal = (sig: NodeJS.Signals) => {
+  restoreStub();
+  process.exit(sig === "SIGINT" ? 130 : 143);
+};
+process.once("SIGINT", handleSignal);
+process.once("SIGTERM", handleSignal);
 
 try {
   const pluginFiles = collectFiles(
     join(repoRoot, "plugins", "aeolus-guard"),
-    (rel) => !rel.endsWith(".pyc") && !rel.startsWith(".DS_Store"),
+    (rel) => !rel.endsWith(".pyc") && !rel.endsWith(".DS_Store") && !rel.includes("/__pycache__/"),
   );
   const eikonFiles = collectFiles(
     join(repoRoot, "assets", "eikons"),
@@ -131,5 +147,5 @@ export const EMBEDDED_EIKON_FILES: Record<string, string> = ${JSON.stringify(eik
   console.log(`  SHA-256: ${binSha}`);
 } finally {
   // Always restore the lean dev stub
-  writeFileSync(bundleModulePath, originalStub, "utf8");
+  restoreStub();
 }

@@ -3,7 +3,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 # Options (via env vars):
-#   AEOLUS_VERSION=v0.1.0        Pin a specific release tag (default: latest)
+#   AEOLUS_VERSION=v0.2.0        Pin a specific release tag (default: latest)
 #   AEOLUS_INSTALL_DIR=~/.local/bin  Install directory (default: $HOME/.local/bin)
 #   GITHUB_TOKEN / GH_TOKEN      Optional token when installing from a private repo
 
@@ -106,31 +106,43 @@ else
   auth_curl "${BASE_URL}/checksums.txt" -o "$TMP_DIR/checksums.txt" 2>/dev/null || true
 fi
 
-if [ -s "$TMP_DIR/checksums.txt" ]; then
-  EXPECTED="$(grep "  ${ASSET}\$" "$TMP_DIR/checksums.txt" | awk '{print $1}' | head -n1 || true)"
-  if [ -n "$EXPECTED" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-      ACTUAL="$(sha256sum "$TMP_DIR/$ASSET" | awk '{print $1}')"
-    elif command -v shasum >/dev/null 2>&1; then
-      ACTUAL="$(shasum -a 256 "$TMP_DIR/$ASSET" | awk '{print $1}')"
-    else
-      ACTUAL=""
-    fi
-    if [ -n "$ACTUAL" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
-      err "SHA-256 checksum mismatch for ${ASSET}! Expected ${EXPECTED}, got ${ACTUAL}."
-    fi
-    [ -n "$ACTUAL" ] && say "  ✓ Verified SHA-256 checksum"
+if [ "${AEOLUS_SKIP_CHECKSUM:-0}" != "1" ]; then
+  if [ ! -s "$TMP_DIR/checksums.txt" ]; then
+    err "Failed to download checksums.txt for ${TAG_NAME}. Set AEOLUS_SKIP_CHECKSUM=1 to bypass."
   fi
+  EXPECTED="$(grep "  ${ASSET}\$" "$TMP_DIR/checksums.txt" | awk '{print $1}' | head -n1 || true)"
+  if [ -z "$EXPECTED" ]; then
+    err "No SHA-256 checksum entry found for ${ASSET} in checksums.txt. Set AEOLUS_SKIP_CHECKSUM=1 to bypass."
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    ACTUAL="$(sha256sum "$TMP_DIR/$ASSET" | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    ACTUAL="$(shasum -a 256 "$TMP_DIR/$ASSET" | awk '{print $1}')"
+  else
+    err "Neither sha256sum nor shasum found to verify ${ASSET}. Install coreutils or set AEOLUS_SKIP_CHECKSUM=1."
+  fi
+  if [ "$ACTUAL" != "$EXPECTED" ]; then
+    err "SHA-256 checksum mismatch for ${ASSET}! Expected ${EXPECTED}, got ${ACTUAL}."
+  fi
+  say "  ✓ Verified SHA-256 checksum"
+else
+  say "  ⚠ Skipping SHA-256 checksum verification (AEOLUS_SKIP_CHECKSUM=1)"
 fi
 
 mkdir -p "$INSTALL_DIR"
 tar -xzf "$TMP_DIR/$ASSET" -C "$TMP_DIR"
 [ -f "$TMP_DIR/aeolus" ] || err "Archive ${ASSET} did not contain an 'aeolus' binary."
 
+WAS_UPGRADE=0
+[ -x "$INSTALL_DIR/aeolus" ] && WAS_UPGRADE=1
+
 install -m 755 "$TMP_DIR/aeolus" "$INSTALL_DIR/aeolus.tmp"
 mv -f "$INSTALL_DIR/aeolus.tmp" "$INSTALL_DIR/aeolus"
 
 say "✓ Installed $("$INSTALL_DIR/aeolus" --version) to ${INSTALL_DIR}/aeolus"
+if [ "$WAS_UPGRADE" = "1" ]; then
+  say "  ℹ If a background daemon is running, reload it with: aeolus daemon restart"
+fi
 
 # Auto-install bundled aeolus-guard native plugin if `agy` CLI is already installed
 if command -v agy >/dev/null 2>&1; then

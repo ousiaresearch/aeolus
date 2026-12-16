@@ -205,7 +205,7 @@ describe("P2 Prompt Budget, Platform Hints & Security Scanning", () => {
     writeFileSync(join(subSym, "mod.ts"), "export const b = 2;\n");
 
     const runHook = (payload: Record<string, unknown>) => {
-      const proc = spawnSync("/usr/bin/python3", [POST_TOOL_GUARD], {
+      const proc = spawnSync("python3", [POST_TOOL_GUARD], {
         input: JSON.stringify(payload),
         encoding: "utf8",
         env: { ...process.env, AEOLUS_TOKEN_GUARD_CONFIG: cfgPath },

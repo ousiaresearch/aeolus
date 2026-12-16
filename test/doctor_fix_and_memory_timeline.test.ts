@@ -37,7 +37,7 @@ describe("Self-Healing aeolus doctor --fix", () => {
       mkdirSync(profileDir, { recursive: true });
       mkdirSync(join(homeDir, ".gemini", "config"), { recursive: true });
 
-      writeFileSync(cfgPath, JSON.stringify({ configVersion: 1, theme: "aeolus-neon" }), "utf8");
+      writeFileSync(cfgPath, JSON.stringify({ configVersion: 0, theme: "aeolus-neon" }), "utf8");
       writeFileSync(vaultPath, JSON.stringify({ version: 1, secrets: {} }), "utf8");
       writeFileSync(tgTokenPath, "123456789:test_token_value", "utf8");
       writeFileSync(remoteCfgPath, JSON.stringify({ webPort: 7878 }), "utf8");

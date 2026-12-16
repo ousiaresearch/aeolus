@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { installBundledTokenGuard } from "../src/setup/preflight.js";
 import { DEFAULT_TOKEN_GUARD_CONFIG } from "../src/store/tokenGuardConfig.js";
 
 const repoRoot = resolve(dirname(import.meta.path), "..");
@@ -35,13 +36,11 @@ if (val.code !== 0) {
   process.exit(val.code);
 }
 
-console.log("Installing aeolus-guard into Antigravity...");
-const inst = run(["agy", "plugin", "install", pluginDir]);
-if (inst.stdout) console.log(inst.stdout);
-if (inst.stderr) console.error(inst.stderr);
-if (inst.code !== 0) {
-  console.error(`Plugin install failed (exit ${inst.code}).`);
-  process.exit(inst.code);
+console.log("Installing aeolus-guard into Antigravity (with MCP deduplication)...");
+const inst = await installBundledTokenGuard(repoRoot);
+console.log(inst.message);
+if (!inst.ok) {
+  process.exit(1);
 }
 
 if (!existsSync(configPath)) {

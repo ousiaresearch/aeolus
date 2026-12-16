@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createCliRenderer, type CliRenderer } from "@opentui/core";
 import { createRoot } from "@opentui/react";
 import { useState } from "react";
@@ -24,6 +26,7 @@ import { generateShellCompletion, parseCompletionShell } from "./setup/completio
 import { needsFirstRunSetup } from "./setup/configBackup.js";
 import { installBundledTokenGuard, runSetupPreflight } from "./setup/preflight.js";
 import { SetupWizard } from "./setup/SetupWizard.js";
+import { AEOLUS_DIR } from "./store/discovery.js";
 import { loadTokenGuardConfig, saveTokenGuardConfig } from "./store/tokenGuardConfig.js";
 import {
   installAeolusMcpToolsServer,
@@ -134,13 +137,20 @@ Usage:
   aeolus [options]
   aeolus setup [section] [setup-options]
   aeolus onboard [list|<type>|status|reset|skip] Start or manage First-Breath chat onboarding
+  aeolus embody [status|compile ...]    Design, animate & compile companion 8-frame pixel sprites
   aeolus presence [status|on|off|quiet|tz|interval|idle|cap|mode] Manage proactive companion/ops presence
+  aeolus briefing [--card]              Daily briefing & optional 2x visual dashboard card
+  aeolus remind [list|add|done|snooze]  Natural-language reminders & recurring nudges
+  aeolus connect [list|link|toolkits]   1-click OAuth app connections via Composio
+  aeolus project [list|add|use|rm]      Bookmark & switch between repos/workspaces
+  aeolus tools [list|set|unset|mcp-install] Manage optional BYO tooling keys (0o600 vault)
+  aeolus voice [status|mode|voice|test] Configure Voice Presence TTS & modes
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
   aeolus pack [list|inspect|install|apply|export|rm] Browse, verify, install & share Specialist Packs
   aeolus doctor [--fix]                 Audit harness health & self-heal plugin, MCP tools & 0o600 perms
   aeolus memory [show|timeline|digest|threads|audit|undo] Inspect living memory, weekly digest & dream audit
-  aeolus fleet [status|ask <name> <prompt>|relays|start|stop|pause|unpause|logs] View, coordinate & control all Aeolus agent profiles
+  aeolus fleet [status|ask|council|relays|start|stop|pause|unpause|logs] View, coordinate & control all Aeolus agent profiles
   aeolus recall [<query>|save|add|sync|list|forget|auto] Zero-key local FTS5 Deep Recall knowledge vault
   aeolus mission [list|start|status|step|pause|resume|reply|cancel] Autonomous multi-step background missions
   aeolus init [--yes] [--pack <id>] [--check] Guided 45-second terminal onboarding & setup wizard
@@ -151,9 +161,10 @@ Usage:
   aeolus quota [status|floor|warn|autopivot] Smart first-party agy quota floor & pool autopilot
   aeolus skill [list|recipes|install|rm] Security-audited skill installer (SG-01..12 fail-closed)
   aeolus backup [export|verify|import]   AES-256-GCM encrypted portable profile backup & migration
-  aeolus watch [list|add|run|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
+  aeolus sandbox [--dry-run]            Sync .aeolus/policy.json to native agy OS sandbox settings
+  aeolus watch [list|add|run|tick|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
   aeolus daemon [install|start|stop|restart|status|logs|uninstall]
-  aeolus remote [install|status|stop|logs] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
+  aeolus remote [install|status|stop|logs|mic] [--telegram] [--tunnel auto|cloudflared-named|cloudflared|tailscale|none] [-d]
   aeolus gateway [install|status|stop|logs] [--web] [--set-token <token>] [--allow-user <tg_id>]
   aeolus search <query>                 Full-text FTS5 search across agy/hermes/claude/codex sessions
   aeolus insights                       Print pool, cache-hit, tool & workspace telemetry summary
@@ -163,7 +174,7 @@ Usage:
   aeolus webhook [list|add|rm]          Manage HMAC-SHA256 inbound webhook triggers
   aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
   aeolus completion [bash|zsh|fish]     Print shell completion script
-  aeolus upgrade [--check]              Check for latest Aeolus release & upgrade instructions
+  aeolus upgrade                        Check for latest Aeolus release & print upgrade instructions
   aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, mcp, login, models, -p, ...)
 
 Options:
@@ -904,6 +915,15 @@ async function main() {
     const sub = (opts.subArgs[0] ?? "digest").toLowerCase();
     const numArg = Number.parseInt(opts.subArgs[1] ?? "", 10);
     const days = Number.isFinite(numArg) && numArg > 0 ? numArg : undefined;
+    if (sub === "show" || sub === "cat") {
+      const memPath = join(AEOLUS_DIR, "MEMORY.md");
+      if (!existsSync(memPath)) {
+        console.log("MEMORY.md is empty — use `/remember <fact>` or `/onboard` to initialize.");
+      } else {
+        console.log(readFileSync(memPath, "utf8").trim() || "(MEMORY.md is empty)");
+      }
+      return;
+    }
     if (sub === "timeline" || sub === "history") {
       console.log(formatMemoryTimeline(undefined, { days }));
       return;
@@ -1026,7 +1046,7 @@ async function main() {
       return;
     }
 
-    console.log("Usage: aeolus fleet [status | start <name> | stop <name> | pause <name> | unpause <name> | logs <name>]");
+    console.log("Usage: aeolus fleet [status | ask <name> <prompt> | council <question> | relays | start <name> | stop <name> | pause <name> | unpause <name> | logs <name>]");
     return;
   }
 
@@ -1035,7 +1055,10 @@ async function main() {
     if (outcome.runTarget) {
       const report = await evaluateDueWatchProbes({
         forceAll: outcome.runTarget === "all",
-        targetNameOrId: outcome.runTarget === "all" ? undefined : outcome.runTarget,
+        targetNameOrId:
+          outcome.runTarget === "all" || outcome.runTarget === "due"
+            ? undefined
+            : outcome.runTarget,
       });
       if (report.checkedCount === 0) {
         console.log("No matching watch probes to run.");

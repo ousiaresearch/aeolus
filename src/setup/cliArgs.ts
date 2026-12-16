@@ -635,20 +635,61 @@ export function parseCliArgs(
     }
   }
 
+  const SUBARG_COMMANDS = new Set<string>([
+    "init",
+    "onboard",
+    "embody",
+    "presence",
+    "spawn",
+    "fleet",
+    "watch",
+    "tools",
+    "voice",
+    "pack",
+    "doctor",
+    "memory",
+    "briefing",
+    "remind",
+    "connect",
+    "project",
+    "recall",
+    "mission",
+    "journal",
+    "people",
+    "flow",
+    "quota",
+    "skill",
+    "backup",
+    "sandbox",
+    "mcp-tools",
+    "search",
+    "insights",
+    "schedule",
+    "kanban",
+    "pairing",
+    "webhook",
+    "plugin",
+    "completion",
+    "upgrade",
+  ]);
+  const isSubArgCmd = SUBARG_COMMANDS.has(command);
+
   for (let i = startIdx; i < effectiveArgv.length; i++) {
     const a = effectiveArgv[i]!;
     const name = flagNameOf(a);
     const inlineVal = flagInlineValue(a);
-    if (a === "-h" || a === "--help") {
+    if (name === "--profile" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      profile = inlineVal ?? effectiveArgv[++i];
+    } else if (name === "--cwd" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
+      cwd = resolve((inlineVal ?? effectiveArgv[++i])!);
+    } else if (isSubArgCmd) {
+      subArgs.push(a);
+    } else if (a === "-h" || a === "--help") {
       command = "help";
       return makeResult();
     } else if (a === "-v" || a === "--version") {
       command = "version";
       return makeResult();
-    } else if (name === "--profile" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
-      profile = inlineVal ?? effectiveArgv[++i];
-    } else if (name === "--cwd" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
-      cwd = resolve((inlineVal ?? effectiveArgv[++i])!);
     } else if (a === "-w" || a === "--worktree") {
       if (effectiveArgv[i + 1] && !effectiveArgv[i + 1]!.startsWith("-")) {
         worktree = effectiveArgv[++i];
@@ -702,44 +743,6 @@ export function parseCliArgs(
       extraAcpArgs.push("--agent", (inlineVal ?? effectiveArgv[++i])!);
     } else if (name === "--add-dir" && (inlineVal !== undefined || effectiveArgv[i + 1])) {
       extraAcpArgs.push("--add-dir", resolve((inlineVal ?? effectiveArgv[++i])!));
-    } else if (
-      command === "init" ||
-      command === "onboard" ||
-      command === "embody" ||
-      command === "presence" ||
-      command === "spawn" ||
-      command === "fleet" ||
-      command === "watch" ||
-      command === "tools" ||
-      command === "voice" ||
-      command === "pack" ||
-      command === "doctor" ||
-      command === "memory" ||
-      command === "briefing" ||
-      command === "remind" ||
-      command === "connect" ||
-      command === "project" ||
-      command === "recall" ||
-      command === "mission" ||
-      command === "journal" ||
-      command === "people" ||
-      command === "flow" ||
-      command === "quota" ||
-      command === "skill" ||
-      command === "backup" ||
-      command === "sandbox" ||
-      command === "mcp-tools" ||
-      command === "search" ||
-      command === "insights" ||
-      command === "schedule" ||
-      command === "kanban" ||
-      command === "pairing" ||
-      command === "webhook" ||
-      command === "plugin" ||
-      command === "completion" ||
-      command === "upgrade"
-    ) {
-      subArgs.push(a);
     } else if (command === "setup") {
       if (a === "--express") setup.mode = "express";
       else if (a === "--full") setup.mode = "full";

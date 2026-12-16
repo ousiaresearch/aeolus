@@ -30,7 +30,6 @@ export interface SkillBundleMap {
  */
 export const RETIRED_COMMANDS: Record<string, string> = {
   "/reset": "Use `/new` (fresh session) or `/clear` (clear transcript).",
-  "/memory": "Use `/remember <fact>` to append to MEMORY.md or `/distill` to auto-extract facts.",
   "/status": "Use `/doctor` for a full diagnostic audit or `/context` for token/quota status.",
   "/telegram": "Use `/remote` to manage Telegram Gateway & iPhone PWA, or run `aeolus gateway`.",
   "/stop": "Press `Esc` (or `Ctrl+C` with nothing selected) to cancel the active turn, or `/pause` for ESTOP.",
@@ -98,6 +97,27 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     cmd: "/logs",
     desc: "Open ACP & stderr Diagnostics Drawer (Alt+L)",
     source: "cockpit",
+  },
+  {
+    cmd: "/mcp",
+    usage: "[status|list|enable|disable]",
+    desc: "Inspect or toggle configured MCP servers",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/spawn",
+    usage: "<profile> [specialist]",
+    desc: "Spawn an isolated specialist Aeolus fleet profile",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/dream",
+    usage: "[run|status|undo]",
+    desc: "Run or inspect Dream Memory consolidation",
+    source: "cockpit",
+    insertSpace: true,
   },
   {
     cmd: "/setup",

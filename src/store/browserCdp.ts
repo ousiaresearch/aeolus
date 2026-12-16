@@ -309,7 +309,10 @@ async function launchHeadlessChrome(opts?: {
     `--window-size=${width},${height}`,
     "about:blank",
   ];
-  if (typeof process.getuid === "function" && process.getuid() === 0) {
+  if (
+    (typeof process.getuid === "function" && process.getuid() === 0) ||
+    (process.platform === "linux" && (process.env.CI === "true" || process.env.CI === "1"))
+  ) {
     args.push("--no-sandbox");
   }
 
@@ -336,10 +339,10 @@ async function launchHeadlessChrome(opts?: {
   };
 
   try {
-    // Wait up to 8s for DevToolsActivePort file or stderr line
+    // Wait up to 20s for DevToolsActivePort file or stderr line (handles cold Linux/CI startups)
     const portFile = join(profileDir, "DevToolsActivePort");
     let port: number | null = null;
-    const deadline = Date.now() + 8000;
+    const deadline = Date.now() + 20_000;
     while (Date.now() < deadline) {
       if (existsSync(portFile)) {
         const lines = readFileSync(portFile, "utf8").trim().split(/\r?\n/);

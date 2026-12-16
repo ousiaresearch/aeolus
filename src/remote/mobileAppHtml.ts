@@ -78,6 +78,11 @@ export function buildMobileAppHtml(): string {
     flex-shrink: 0;
   }
   .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .sprite-badge {
+    width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border);
+    object-fit: cover; image-rendering: pixelated; background: var(--surface2);
+    display: none; flex-shrink: 0;
+  }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
   .dot.ok { background: var(--ok); }
   .dot.busy { background: var(--primary); animation: pulse 1.2s infinite; }
@@ -262,6 +267,8 @@ export function buildMobileAppHtml(): string {
   <header>
     <div class="brand">
       <div id="connDot" class="dot"></div>
+      <video id="spriteVid" class="sprite-badge" autoplay loop muted playsinline></video>
+      <img id="spriteImg" class="sprite-badge" alt="Companion" />
       <div class="title" id="headerTitle">ANTIGRAVITY</div>
     </div>
     <div class="pills">
@@ -390,6 +397,13 @@ export function buildMobileAppHtml(): string {
 
   function esc(s) {
     return String(s || "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  }
+  const escHtml = esc;
+  function appendSheetNote(sc, html, style) {
+    const p = document.createElement("p");
+    p.style.cssText = style || "color:var(--muted);font-size:13px";
+    p.innerHTML = html;
+    sc.appendChild(p);
   }
 
   function renderRichBody(content) {
@@ -536,11 +550,16 @@ export function buildMobileAppHtml(): string {
   }
 
   let activeVoiceAudio = null;
+  let activeVoiceUrl = null;
   async function speakMessageText(text, btn) {
     if (!text) return;
     if (activeVoiceAudio) {
       try { activeVoiceAudio.pause(); } catch {}
       activeVoiceAudio = null;
+    }
+    if (activeVoiceUrl) {
+      try { URL.revokeObjectURL(activeVoiceUrl); } catch {}
+      activeVoiceUrl = null;
     }
     const prevLabel = btn ? btn.textContent : "🔊";
     if (btn) { btn.disabled = true; btn.textContent = "…"; }
@@ -560,8 +579,14 @@ export function buildMobileAppHtml(): string {
       const audioUrl = URL.createObjectURL(blob);
       const audio = new Audio(audioUrl);
       activeVoiceAudio = audio;
-      audio.onended = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
-      audio.onerror = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
+      activeVoiceUrl = audioUrl;
+      const cleanup = () => {
+        if (activeVoiceUrl === audioUrl) activeVoiceUrl = null;
+        if (activeVoiceAudio === audio) activeVoiceAudio = null;
+        try { URL.revokeObjectURL(audioUrl); } catch {}
+      };
+      audio.onended = cleanup;
+      audio.onerror = cleanup;
       await audio.play();
     } catch {
       showToast("Could not play voice audio");
@@ -645,11 +670,56 @@ export function buildMobileAppHtml(): string {
     }
   }
 
+  let lastSpriteState = "";
+  let spriteMissing = false;
+  const spriteUrlCache = new Map();
+  async function updateSpriteBadge(activity) {
+    if (spriteMissing) return;
+    const state = activity === "thinking" ? "thinking" : (activity === "working" || activity === "tool_use") ? "working" : "idle";
+    if (state === lastSpriteState) return;
+    lastSpriteState = state;
+    const vid = $("spriteVid");
+    const img = $("spriteImg");
+    if (!vid || !img) return;
+    let cached = spriteUrlCache.get(state);
+    if (!cached) {
+      try {
+        const hdrs = token ? { Authorization: "Bearer " + token } : {};
+        const res = await fetch("/api/sprite?state=" + encodeURIComponent(state), { headers: hdrs, credentials: "same-origin" });
+        if (res.status === 404) {
+          spriteMissing = true;
+          vid.style.display = "none";
+          img.style.display = "none";
+          return;
+        }
+        if (!res.ok) return;
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        const blob = await res.blob();
+        cached = { url: URL.createObjectURL(blob), isVideo: ct.startsWith("video/") };
+        spriteUrlCache.set(state, cached);
+      } catch {
+        return;
+      }
+    }
+    if (lastSpriteState !== state) return;
+    if (cached.isVideo) {
+      img.style.display = "none";
+      if (vid.src !== cached.url) vid.src = cached.url;
+      vid.style.display = "block";
+      vid.play().catch(() => {});
+    } else {
+      vid.style.display = "none";
+      if (img.src !== cached.url) img.src = cached.url;
+      img.style.display = "block";
+    }
+  }
+
   function renderSnapshot(s) {
     snap = s;
     const busy = ["thinking","working","tool_use"].includes(s.activity);
     const dot = $("connDot");
     dot.className = "dot " + (s.paused ? "err" : busy ? "busy" : s.activity === "error" ? "err" : "ok");
+    void updateSpriteBadge(s.activity);
     $("headerTitle").textContent = s.sessionTitle || "ANTIGRAVITY";
     const curModel = (s.models || []).find((m) => m.modelId === s.currentModelId);
     $("modelPill").textContent = curModel ? curModel.name.replace(/^Gemini \\d+\\s*/i, "G ").slice(0, 14) : (s.currentModelId || "model").slice(0, 14);
@@ -1137,7 +1207,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!flows.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No flows configured yet.</p>";
+        appendSheetNote(sc, "No flows configured yet.");
         return;
       }
       for (const f of flows) {
@@ -1204,7 +1274,7 @@ export function buildMobileAppHtml(): string {
         sc.appendChild(row);
       }
       if (s.latestSnippet) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;margin-top:8px'>Latest: " + escHtml(s.latestSnippet) + "</p>";
+        appendSheetNote(sc, "Latest: " + escHtml(s.latestSnippet), "color:var(--muted);font-size:12px;margin-top:8px");
       }
     } catch {
       sc.innerHTML = "<h3>📓 Journal</h3><p style='color:var(--err)'>Failed to load journal.</p>";
@@ -1230,7 +1300,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(startBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No missions yet. Start one above.</p>";
+        appendSheetNote(sc, "No missions yet. Start one above.");
         return;
       }
       for (const m of items) {
@@ -1319,7 +1389,7 @@ export function buildMobileAppHtml(): string {
       if (queryText) {
         const hits = data.hits || [];
         if (!hits.length) {
-          sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No matches for \"" + escHtml(queryText) + "\".</p>";
+          appendSheetNote(sc, "No matches for \"" + escHtml(queryText) + "\".");
           return;
         }
         for (const h of hits) {
@@ -1332,7 +1402,7 @@ export function buildMobileAppHtml(): string {
       }
       const items = data.items || [];
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>Vault is empty — tap Sync or Save Note.</p>";
+        appendSheetNote(sc, "Vault is empty — tap Sync or Save Note.");
         return;
       }
       for (const it of items) {
@@ -1373,7 +1443,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No projects bookmarked yet.</p>";
+        appendSheetNote(sc, "No projects bookmarked yet.");
         return;
       }
       for (const p of items) {
@@ -1404,7 +1474,7 @@ export function buildMobileAppHtml(): string {
       const data = await res.json();
       sc.innerHTML = "<h3>🔌 Connect Apps (Composio)</h3>";
       if (!data.configured) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;line-height:1.45'>Connect 250+ OAuth apps (Gmail, Calendar, Notion, Slack, Spotify…) with one key while keeping 100% of reasoning on first-party agy quota.<br><br>Run <code>/tools set composio &lt;KEY&gt;</code> first.</p>";
+        appendSheetNote(sc, "Connect 250+ OAuth apps (Gmail, Calendar, Notion, Slack, Spotify…) with one key while keeping 100% of reasoning on first-party agy quota.<br><br>Run <code>/tools set composio &lt;KEY&gt;</code> first.", "color:var(--muted);font-size:12px;line-height:1.45");
         return;
       }
       const accounts = data.accounts || [];
@@ -1461,7 +1531,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No active reminders yet.</p>";
+        appendSheetNote(sc, "No active reminders yet.");
         return;
       }
       for (const r of items) {
@@ -1545,7 +1615,7 @@ export function buildMobileAppHtml(): string {
       councilBar.appendChild(councilBtn);
       sc.appendChild(councilBar);
       if (!profiles.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No profiles found yet. Open 📦 Packs to spawn a specialist.</p>";
+        appendSheetNote(sc, "No profiles found yet. Open 📦 Packs to spawn a specialist.");
       } else {
         for (const p of profiles) {
           const row = document.createElement("div");
@@ -1823,7 +1893,12 @@ export function buildMobileAppHtml(): string {
     return res.ok;
   }
 
+  let reconnectTimer = null;
   async function connect() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (urlToken) {
       const oneTime = urlToken;
       urlToken = null;
@@ -1848,9 +1923,16 @@ export function buildMobileAppHtml(): string {
       // Fall through to WebSocket reconnect loop
     }
     $("authGate").classList.remove("open");
+    if (ws) {
+      const prev = ws;
+      ws = null;
+      try { prev.onclose = null; prev.close(); } catch {}
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/ws");
-    ws.onopen = () => {
+    const sock = new WebSocket(proto + "//" + location.host + "/ws");
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       reconnectMs = 1000;
       $("connDot").className = "dot ok";
     };
@@ -1953,7 +2035,8 @@ export function buildMobileAppHtml(): string {
         }
       } catch {}
     };
-    ws.onclose = (ev) => {
+    sock.onclose = (ev) => {
+      if (ws !== sock) return;
       $("connDot").className = "dot err";
       if (ev.code === 4401) {
         $("authGate").classList.add("open");
@@ -1961,7 +2044,8 @@ export function buildMobileAppHtml(): string {
         return;
       }
       $("statusText").textContent = "Reconnecting…";
-      setTimeout(connect, reconnectMs);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, reconnectMs);
       reconnectMs = Math.min(8000, reconnectMs * 1.5);
     };
   }

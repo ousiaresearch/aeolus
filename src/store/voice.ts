@@ -178,44 +178,74 @@ export function prepareTextForSpeech(rawText: string, maxChars = 1200): string {
 
   let text = rawText;
 
-  // Strip Aeolus XML directives & blocks
-  text = text.replace(/<aeolus-hatch\b[^>]*>[\s\S]*?<\/aeolus-hatch>/gi, " ");
-  text = text.replace(/<aeolus-choices\b[^>]*>[\s\S]*?<\/aeolus-choices>/gi, " ");
-  text = text.replace(/<aeolus-(?:silent|urgent|send-file)\b[^>]*\/?>/gi, " ");
+  // Strip Aeolus XML directives & blocks (paired and self-closing) + stray HTML tags
+  text = text.replace(/<aeolus-[a-z0-9-]+\b[^>]*>[\s\S]*?<\/aeolus-[a-z0-9-]+>/gi, " ");
+  text = text.replace(/<aeolus-[a-z0-9-]+\b[^>]*\/?>/gi, " ");
+  text = text.replace(/<\/?aeolus-[a-z0-9-]+>/gi, " ");
+  text = text.replace(/<\/?(?:b|i|u|s|em|strong|code|pre|details|summary|blockquote|br|p|span|a)\b[^>]*>/gi, " ");
 
-  // Replace fenced code blocks cleanly instead of reading raw syntax aloud
+  // Replace fenced code blocks (closed and unclosed trailing fences) cleanly
   let sawCodeBlock = false;
   text = text.replace(/```[\s\S]*?```/g, () => {
     sawCodeBlock = true;
     return " ";
   });
+  text = text.replace(/```[\s\S]*$/g, () => {
+    sawCodeBlock = true;
+    return " ";
+  });
 
-  // Replace markdown links `[label](url)` with `label`
-  text = text.replace(/\[([^\]]+)\]\((?:https?|file):\/\/[^)\s]+\)/gi, "$1");
+  // Replace markdown images `![alt](url)` before links so no dangling `!` remains
+  text = text.replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, (_m, alt: string) =>
+    alt.trim() ? `${alt.trim()} ` : " ",
+  );
+
+  // Replace markdown links `[label](url)` (http/https/file/relative, including balanced parens) with `label`
+  text = text.replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^()\s]*\))+\)/g, "$1");
 
   // Strip raw URLs & file:// URIs
   text = text.replace(/\b(?:https?|file):\/\/[^\s)>\]]+/gi, "");
 
-  // Strip markdown decorations & formatting symbols
+  // Convert markdown tables into clean natural phrases (drop separator rows)
+  text = text.replace(/^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/gm, " ");
+  text = text.replace(/^\s*\|(.+)\|\s*$/gm, (_m, inner: string) => {
+    const cells = inner
+      .split("|")
+      .map((c) => c.trim())
+      .filter(Boolean);
+    return cells.length > 0 ? `${cells.join(", ")}.` : " ";
+  });
+
+  // Strip markdown decorations, checkboxes, list prefixes, strikethrough & horizontal rules
   text = text.replace(/^#{1,6}\s+/gm, "");
+  text = text.replace(/^\s*[-*•◦▸▪]+\s+\[[ xX]\]\s+/gm, "");
   text = text.replace(/^\s*[-*•◦▸▪]+\s+/gm, "");
+  text = text.replace(/^\s*\d+[.)]\s+/gm, "");
   text = text.replace(/^\s*>\s?/gm, "");
-  text = text.replace(/^---+$/gm, " ");
+  text = text.replace(/^\s*(?:---+|\*\*\*+|___+)\s*$/gm, " ");
+  text = text.replace(/~~([^~]+)~~/g, "$1");
   text = text.replace(/\*\*([^*]+)\*\*/g, "$1");
   text = text.replace(/__([^_]+)__/g, "$1");
   text = text.replace(/`([^`]+)`/g, "$1");
   text = text.replace(/(?<!\w)[*_]([^*_]+)[*_](?!\w)/g, "$1");
 
+  // Clean decorative symbols, box-drawing, and pictographic emojis so local TTS stays natural
+  text = text.replace(/\s*[·•]\s*/g, ", ");
+  text = text.replace(/[\u2500-\u259F\u2600-\u27BF\uFE0E\uFE0F]/g, " ");
+  text = text.replace(/\p{Extended_Pictographic}/gu, " ");
+
   // Scrub any accidental secrets before sending to external TTS provider
   text = redactSecrets(text);
 
-  // Normalize whitespace & newlines into natural pauses
+  // Normalize whitespace & newlines into natural pauses without double punctuation
   text = text
     .replace(/\r\n/g, "\n")
     .replace(/\n{2,}/g, ". ")
     .replace(/\n/g, " ")
     .replace(/\s{2,}/g, " ")
-    .replace(/\.\s*\./g, ".")
+    .replace(/([.!?:])\s*\.\s*/g, "$1 ")
+    .replace(/\s+([,.;:!?])/g, "$1")
+    .replace(/,\s*,+/g, ",")
     .trim();
 
   if (!text && sawCodeBlock) {
