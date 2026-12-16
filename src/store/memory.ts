@@ -166,6 +166,47 @@ function isBootstrapPendingForDir(dir: string): boolean {
   }
 }
 
+const IMAGE_GEN_ARCHETYPES = new Set(["gamedev", "writer", "companion"]);
+
+/**
+ * Builds a concise prompt for `/imagine` that defaults to Antigravity's native
+ * zero-key `image-generator` subagent (Nano Banana, first-party quota) and emits
+ * `<aeolus-send-file path="..." />` for inline delivery across Telegram/Discord/PWA.
+ */
+export function buildImaginePrompt(rawPrompt: string): {
+  prompt: string;
+  provider: "native" | "openai" | "fal";
+  cleanBrief: string;
+} {
+  let text = rawPrompt.trim();
+  let provider: "native" | "openai" | "fal" = "native";
+  const provMatch = text.match(/(?:^|\s)--provider(?:=|\s+)(native|openai|fal)(?=\s|$)/i);
+  if (provMatch) {
+    provider = provMatch[1]!.toLowerCase() as "native" | "openai" | "fal";
+    text = text.replace(provMatch[0], " ").replace(/\s+/g, " ").trim();
+  }
+  if (provider === "native") {
+    return {
+      provider,
+      cleanBrief: text,
+      prompt: [
+        `Generate an image using Antigravity's native built-in \`image-generator\` subagent (zero-key Nano Banana, first-party quota).`,
+        `Brief: ${text}`,
+        `After it returns the saved file path, reply concisely and include <aeolus-send-file path="<exact_saved_path>" /> so the image renders inline.`,
+      ].join("\n"),
+    };
+  }
+  return {
+    provider,
+    cleanBrief: text,
+    prompt: [
+      `Generate an image using \`aeolus_generate_image\` with provider="${provider}".`,
+      `Brief: ${text}`,
+      `Include <aeolus-send-file path="<exact_saved_path>" /> in your reply so the image renders inline.`,
+    ].join("\n"),
+  };
+}
+
 function buildAeolusRuntimeBlock(opts: {
   agentType: string;
   channel?: PromptChannel;
@@ -181,9 +222,13 @@ function buildAeolusRuntimeBlock(opts: {
   ]
     .filter(Boolean)
     .join(" ");
+  const imageHint =
+    !opts.onboardingActive && IMAGE_GEN_ARCHETYPES.has(opts.agentType.toLowerCase())
+      ? " For images/art, prefer native `image-generator` subagent (zero-key Nano Banana) and emit <aeolus-send-file path=\"...\" />."
+      : "";
   const note = opts.onboardingActive
     ? "Running inside an un-hatched Aeolus instance. Follow <BOOTSTRAP.md> to co-create identity through conversation and emit <aeolus-hatch> for confirmation."
-    : "Running inside Aeolus, a first-party Antigravity (agy) autonomous harness.";
+    : `Running inside Aeolus, a first-party Antigravity (agy) autonomous harness.${imageHint}`;
   return `<AEOLUS_RUNTIME ${attrs}>\n${note}\n</AEOLUS_RUNTIME>`;
 }
 

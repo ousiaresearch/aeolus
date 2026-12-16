@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { getSpecialistExtraFiles, listAgentTypes, resolveAgentTypeForDir } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { buildImaginePrompt } from "../store/memory.js";
 import {
   commitPendingHatch,
   getLatestPendingHatch,
@@ -707,6 +708,42 @@ async function dispatchRemoteAction(
         typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
       const res = await applyBriefingCommand("off", { dir });
       return { ok: res.ok, message: res.message };
+    }
+    case "imagine": {
+      const brief = typeof payload.prompt === "string" ? payload.prompt.trim() : "";
+      if (!brief) return { ok: false, message: "Image prompt is required." };
+      const built = buildImaginePrompt(brief);
+      void bridge.sendPrompt(built.prompt);
+      return {
+        ok: true,
+        message:
+          built.provider === "native"
+            ? "🎨 Generating image via native agy Nano Banana…"
+            : `🎨 Generating image via ${built.provider}…`,
+      };
+    }
+    case "swarm": {
+      const goal = typeof payload.goal === "string" ? payload.goal.trim() : "";
+      const prompt = goal
+        ? `Coordinate a native Antigravity /swarm for: ${goal}\nUse the native \`swarm\` tool (workspace:"share" for parallel editors) and summarize worker states.`
+        : `Check active native /swarm status using \`swarm\` action="status".`;
+      void bridge.sendPrompt(prompt);
+      return { ok: true, message: goal ? "🐝 Launching native agy /swarm…" : "🐝 Checking /swarm status…" };
+    }
+    case "workflow": {
+      const goal = typeof payload.goal === "string" ? payload.goal.trim() : "";
+      if (!goal) return { ok: false, message: "Workflow goal is required." };
+      void bridge.sendPrompt(`Use Antigravity's native \`run_workflow\` tool to orchestrate:\n${goal}`);
+      return { ok: true, message: "⚙ Launching native agy run_workflow…" };
+    }
+    case "acp_usage": {
+      if (typeof bridge.fetchAcpUsageReport !== "function") {
+        return { ok: false, message: "ACP /usage not available on this bridge." };
+      }
+      const rep = await bridge.fetchAcpUsageReport();
+      return rep
+        ? { ok: true, message: rep.raw }
+        : { ok: false, message: "No live idle ACP session to query /usage." };
     }
     default:
       return { ok: false, message: `Unknown action '${type}'` };

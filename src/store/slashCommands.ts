@@ -31,7 +31,6 @@ export interface SkillBundleMap {
 export const RETIRED_COMMANDS: Record<string, string> = {
   "/reset": "Use `/new` (fresh session) or `/clear` (clear transcript).",
   "/memory": "Use `/remember <fact>` to append to MEMORY.md or `/distill` to auto-extract facts.",
-  "/usage": "Use `/context` (Alt+2) for live dual-pool quota & cache telemetry, or `/doctor`.",
   "/status": "Use `/doctor` for a full diagnostic audit or `/context` for token/quota status.",
   "/telegram": "Use `/remote` to manage Telegram Gateway & iPhone PWA, or run `aeolus gateway`.",
   "/stop": "Press `Esc` (or `Ctrl+C` with nothing selected) to cancel the active turn, or `/pause` for ESTOP.",
@@ -692,6 +691,32 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     desc: "Toggle macOS caffeinate -i wake lock to prevent idle sleep during long runs",
     source: "cockpit",
     busyPolicy: "dispatch",
+  },
+  {
+    cmd: "/imagine",
+    usage: "<prompt> [--provider native|openai|fal]",
+    desc: "Generate an image zero-key via native agy image-generator (Nano Banana) or optional BYO provider",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/swarm",
+    usage: "<goal> | status | model <name> <model>",
+    desc: "Launch or steer a native agy multi-agent /swarm on the shared board",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/workflow",
+    usage: "<parallel/pipeline task>",
+    desc: "Run a native agy Python run_workflow fan-out or staged pipeline",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
+    cmd: "/usage",
+    desc: "Zero-LLM-call native agy ACP /usage (cumulative session tokens & refreshed quota)",
+    source: "agy",
   },
   {
     cmd: "/help",

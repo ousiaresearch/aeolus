@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -39,6 +40,7 @@ export interface InitWizardArgs {
   telegramToken?: string;
   discordToken?: string;
   allowUser?: string;
+  importPlugins?: "claude" | "gemini";
 }
 
 export interface InitWizardIO {
@@ -82,6 +84,32 @@ export interface RunInitWizardOptions {
   fetchFn?: typeof fetch;
   preflightFn?: () => Promise<PreflightReport>;
   installPluginFn?: () => Promise<{ ok: boolean; message: string }>;
+  importPluginsFn?: (source: "claude" | "gemini") => Promise<{ ok: boolean; message: string }>;
+}
+
+/**
+ * Invokes `agy plugin import <claude|gemini>` to pull existing Claude Code or
+ * Gemini CLI plugins cleanly into Antigravity.
+ */
+export async function importExternalAgyPlugins(
+  source: "claude" | "gemini",
+  execFn?: (args: string[]) => { ok: boolean; stdout: string; stderr: string },
+): Promise<{ ok: boolean; message: string }> {
+  const res = execFn
+    ? execFn(["plugin", "import", source])
+    : (() => {
+        const p = spawnSync("agy", ["plugin", "import", source], {
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        return {
+          ok: p.status === 0 && !p.error,
+          stdout: p.stdout ?? "",
+          stderr: p.stderr ?? (p.error ? String(p.error) : ""),
+        };
+      })();
+  const detail = (res.stdout || res.stderr).trim().split("\n")[0] || (res.ok ? `Imported ${source} plugins` : `Import failed`);
+  return { ok: res.ok, message: detail.slice(0, 180) };
 }
 
 export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
@@ -95,6 +123,7 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
   let telegramToken: string | undefined;
   let discordToken: string | undefined;
   let allowUser: string | undefined;
+  let importPlugins: "claude" | "gemini" | undefined;
 
   for (let i = 0; i < subArgs.length; i++) {
     const a = subArgs[i]!;
@@ -126,6 +155,12 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
       allowUser = subArgs[++i]!.trim();
     } else if (a.startsWith("--allow-user=")) {
       allowUser = a.slice("--allow-user=".length).trim();
+    } else if (a === "--import-plugins" && subArgs[i + 1]) {
+      const v = subArgs[++i]!.trim().toLowerCase();
+      if (v === "claude" || v === "gemini") importPlugins = v;
+    } else if (a.startsWith("--import-plugins=")) {
+      const v = a.slice("--import-plugins=".length).trim().toLowerCase();
+      if (v === "claude" || v === "gemini") importPlugins = v;
     }
   }
 
@@ -140,6 +175,7 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
     telegramToken,
     discordToken,
     allowUser,
+    importPlugins,
   };
 }
 
@@ -283,6 +319,14 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
       }
     } else {
       io.print("  ⚠ aeolus-guard    not installed (run `aeolus plugin install`)");
+    }
+
+    if (args.importPlugins && !args.checkOnly) {
+      const imp = opts.importPluginsFn
+        ? await opts.importPluginsFn(args.importPlugins)
+        : await importExternalAgyPlugins(args.importPlugins);
+      io.print(imp.ok ? `  ✓ plugin import   ${imp.message}` : `  ⚠ plugin import   ${imp.message}`);
+      if (!imp.ok) warnings.push(`plugin import (${args.importPlugins}): ${imp.message}`);
     }
 
     if (args.checkOnly) {

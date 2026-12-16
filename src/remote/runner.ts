@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ParsedCliArgs } from "../setup/cliArgs.js";
 import { resolveSelfInvocation } from "../runtime/selfBinary.js";
+import { buildRemoteMicPlan, formatRemoteMicGuide, probeLocalMicTunnel } from "../utils/remoteMic.js";
 import { tickDueSchedules } from "../store/orchestration.js";
 import {
   buildDailyBriefing,
@@ -165,7 +166,20 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   const cfg = loadRemoteConfig();
   const action = opts.remote.action;
 
-  // ── Background service lifecycle actions (`install`, `start`, `stop`, `restart`, `status`, `logs`, `uninstall`) ──
+  // ── Background service lifecycle actions (`install`, `start`, `stop`, `restart`, `status`, `logs`, `uninstall`, `mic`) ──
+  if (action === "mic") {
+    const sub = opts.subArgs ?? [];
+    const hostIdx = sub.findIndex((s) => s === "--host");
+    const host = hostIdx >= 0 ? sub[hostIdx + 1] : undefined;
+    const portIdx = sub.findIndex((s) => s === "--port");
+    const port = portIdx >= 0 ? Number.parseInt(sub[portIdx + 1] ?? "", 10) : undefined;
+    const check = sub.includes("--check");
+    const plan = buildRemoteMicPlan({ host, port });
+    const reachable = check ? await probeLocalMicTunnel(plan.port) : undefined;
+    console.log(formatRemoteMicGuide(plan, reachable));
+    return;
+  }
+
   if (action === "status") {
     await printDaemonStatus(!opts.remote.noQr);
     return;

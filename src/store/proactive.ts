@@ -4,6 +4,7 @@ import { writeTextAtomic } from "../setup/configBackup.js";
 import { getAgentTypeSpec } from "./agentTypes.js";
 import { AEOLUS_DIR } from "./discovery.js";
 import { buildProactiveJournalCue } from "./journal.js";
+import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConversations.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
 import { getToolSecret } from "./toolVault.js";
 import {
@@ -60,6 +61,8 @@ export interface ProactivePresenceConfig {
   customGuidance?: string;
   /** Quiet background dream consolidation into MEMORY.md with atomic backups & audit log (default: true) */
   dreamEnabled?: boolean;
+  /** Automatically compact idle `agy` conversations overnight after dream consolidation (default: true, opt-out supported) */
+  autoCompactConversations?: boolean;
   /** Minimum minutes of idle time before auto-dreaming (default: 45) */
   dreamMinIdleMinutes?: number;
   /** Minimum minutes between automatic dream consolidations (default: 360 = 6h) */
@@ -1220,10 +1223,13 @@ export async function runProactiveDreamTick(opts: {
       : never
     : never;
   auxiliaryModel?: string;
+  /** Optional test seam for `agy conversations compact` during overnight maintenance. */
+  compactFn?: () => AgyCompactResult;
 }): Promise<{
   ran: boolean;
   reason: string;
   result?: DreamConsolidationResult;
+  compactResult?: AgyCompactResult;
 }> {
   const dir = opts.dir ?? AEOLUS_DIR;
   const now = opts.now ?? new Date();
@@ -1264,15 +1270,23 @@ export async function runProactiveDreamTick(opts: {
     auxiliaryModel: opts.auxiliaryModel,
   });
 
+  let compactResult: AgyCompactResult | undefined;
   if (result.ok) {
     const fresh = loadProactivePresence(dir) ?? file;
     fresh.runtime.lastDreamAt = now.toISOString();
     fresh.runtime.lastDreamFingerprint = decision.fingerprint;
     fresh.runtime.totalDreams = (fresh.runtime.totalDreams ?? 0) + 1;
     saveProactivePresence(fresh, dir);
+
+    // Automatically compact idle agy conversations overnight (enabled by default, opt-out via autoCompactConversations: false)
+    if (fresh.config.autoCompactConversations !== false) {
+      compactResult = opts.compactFn
+        ? opts.compactFn()
+        : compactIdleAgyConversations({ dir, now: now.getTime() });
+    }
   }
 
-  return { ran: true, reason: result.message, result };
+  return { ran: true, reason: result.message, result, ...(compactResult ? { compactResult } : {}) };
 }
 
 export function getProactiveStatusSummary(

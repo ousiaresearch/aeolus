@@ -141,4 +141,26 @@ Whenever you want the full OpenTUI workbench on your VPS:
 ssh <user>@<vps-host> -t "tmux new -As aeolus"
 aeolus
 ```
-OSC 52 clipboard copying works straight through SSH + `tmux` (enable `set -s set-clipboard on` in `~/.tmux.conf`), and every launch flag (`--sandbox`, `--process-per-session`, `--agent`, etc.) can be toggled live inside the **`Config` tab (`Alt+5` → `[3] CLI/ACP`)**.
+OSC 52 clipboard copying works straight through SSH + `tmux` (enable `set -s set-clipboard on` in `~/.tmux.conf`), and every launch flag (`--sandbox`, `--process-per-session`, `--agent`, `--remote-agent`, etc.) can be toggled live inside the **`Config` tab (`Alt+5` → `[3] CLI/ACP`)**.
+
+---
+
+## 8. Remote Microphone Over SSH (`agy mic-serve`)
+
+Use your laptop or desktop microphone directly inside a remote VPS `agy` / `aeolus` session (with local voice playback too):
+
+```bash
+# Print tailored setup commands or verify an active reverse tunnel on the VPS
+aeolus remote mic --host <user>@<vps-host>
+aeolus remote mic --check
+
+# 1. On your laptop (always keep bound to loopback 127.0.0.1)
+agy mic-serve --addr 127.0.0.1:4713
+
+# 2. Forward loopback port 4713 into your VPS over SSH
+ssh -N -R 127.0.0.1:4713:127.0.0.1:4713 <user>@<vps-host>
+
+# 3. On the VPS, launch Aeolus pointing at the forwarded mic
+ANTIGRAVITY_MIC=127.0.0.1:4713 aeolus
+```
+

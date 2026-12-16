@@ -24,7 +24,8 @@ export type RemoteDaemonAction =
   | "stop"
   | "restart"
   | "status"
-  | "logs";
+  | "logs"
+  | "mic";
 
 export const REMOTE_DAEMON_ACTIONS: readonly RemoteDaemonAction[] = [
   "install",
@@ -34,6 +35,7 @@ export const REMOTE_DAEMON_ACTIONS: readonly RemoteDaemonAction[] = [
   "restart",
   "status",
   "logs",
+  "mic",
 ];
 
 export const AGY_PASSTHROUGH_SUBCOMMANDS = [
@@ -156,6 +158,7 @@ export interface ParsedCliArgs {
     | "quota"
     | "skill"
     | "backup"
+    | "sandbox"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -592,6 +595,7 @@ export function parseCliArgs(
     first === "quota" ||
     first === "skill" ||
     first === "backup" ||
+    first === "sandbox" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -720,6 +724,7 @@ export function parseCliArgs(
       command === "quota" ||
       command === "skill" ||
       command === "backup" ||
+      command === "sandbox" ||
       command === "mcp-tools" ||
       command === "search" ||
       command === "insights" ||

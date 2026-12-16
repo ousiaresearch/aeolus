@@ -68,7 +68,13 @@ import { applyRemindCommand } from "./store/reminders.js";
 import { applyConnectCommand } from "./store/composio.js";
 import { applyProjectCommand } from "./store/projects.js";
 import { applyRecallCommand } from "./store/deepRecall.js";
-import { applyMissionCommand, executeMissionStep, formatMissionTelegramCard } from "./store/missions.js";
+import {
+  applyMissionCommand,
+  createWarmMissionExecutor,
+  executeMissionStep,
+  formatMissionTelegramCard,
+} from "./store/missions.js";
+import { syncAeolusPolicyToAgySettings } from "./store/agySandboxSync.js";
 import { applyJournalCommand } from "./store/journal.js";
 import { applyPeopleCommand } from "./store/people.js";
 import { applyFlowCommand } from "./store/flows.js";
@@ -802,25 +808,38 @@ async function main() {
     return;
   }
 
+  if (opts.command === "sandbox") {
+    const dryRun = opts.subArgs.includes("--dry-run") || opts.subArgs.includes("--check");
+    const domains: string[] = [];
+    for (let i = 0; i < opts.subArgs.length; i++) {
+      if (opts.subArgs[i] === "--domain" && opts.subArgs[i + 1]) domains.push(opts.subArgs[++i]!);
+    }
+    const guardCfg = loadTokenGuardConfig();
+    const sync = syncAeolusPolicyToAgySettings(
+      {
+        readPaths: [opts.cwd],
+        writePaths: [opts.cwd],
+        allowedDomains: domains,
+        deniedCommands: guardCfg.denyRules,
+        enableTerminalSandbox: true,
+      },
+      { dryRun },
+    );
+    console.log(
+      dryRun
+        ? `🔍 Dry-run OS sandbox sync (${sync.settingsPath}): +${sync.addedAllow} allow, +${sync.addedDeny} deny`
+        : `✓ Synced OS sandbox rules to ${sync.settingsPath} (+${sync.addedAllow} allow, +${sync.addedDeny} deny)${sync.backupPath ? `\n  Backup: ${sync.backupPath}` : ""}`,
+    );
+    return;
+  }
+
   if (opts.command === "mission") {
     const res = applyMissionCommand(opts.subArgs.join(" "), { cwd: opts.cwd });
     console.log(res.message);
     if (!res.ok) process.exit(1);
     if (res.needsStep) {
       const stepped = await executeMissionStep(res.needsStep, {
-        invokeStep: async (prompt, m) => {
-          const out = await defaultCommandRunner([
-            "agy",
-            "-p",
-            prompt,
-            ...(m.cwd ? ["--cwd", m.cwd] : []),
-          ]);
-          return {
-            ok: out.exitCode === 0,
-            text: out.stdout,
-            ...(out.exitCode !== 0 ? { error: out.stderr || `agy exited ${out.exitCode}` } : {}),
-          };
-        },
+        invokeStep: createWarmMissionExecutor({ sandbox: true }),
       });
       if (stepped.ok) {
         console.log("\n" + formatMissionTelegramCard(stepped.mission, stepped.checkpoint));
