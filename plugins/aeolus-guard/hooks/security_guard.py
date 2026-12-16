@@ -32,8 +32,8 @@ CREDENTIAL_PATH_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("netrc", re.compile(r"(^|/)\.netrc$", re.IGNORECASE)),
     ("gnupg-private", re.compile(r"(^|/)\.gnupg/private-keys", re.IGNORECASE)),
     ("etc-shadow", re.compile(r"^/etc/shadow$")),
-    ("aeolus-remote-secret", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/(?:profiles/[^/]+/)?(?:telegram\.token|remote\.json|tool-secrets\.json)$", re.IGNORECASE)),
-    ("aeolus-pairing-store", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/pairing/", re.IGNORECASE)),
+    ("aeolus-remote-secret", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/(?:profiles/[^/]+/)?(?:telegram\.token|discord\.token|remote\.json|tool-secrets\.json|webhooks\.json)$", re.IGNORECASE)),
+    ("aeolus-pairing-store", re.compile(r"(^|/)\.gemini/(?:aeolus|agy-tui)/(?:profiles/[^/]+/)?pairing/", re.IGNORECASE)),
     ("mcp-secret-config", re.compile(r"(^|/)\.gemini/(?:config|antigravity)/mcp_config\.json$", re.IGNORECASE)),
 )
 
@@ -42,7 +42,7 @@ BIDI_OR_INVISIBLE_RE = re.compile(r"[\u202A-\u202E\u2066-\u2069\u200B-\u200F\u20
 
 # Outbound curl/wget uploading secret env vars or credential files in request body
 SECRET_EXFIL_BODY_RE = re.compile(
-    r"\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~/|/[^\s]*)?(?:\.env(?:\.|\s|['\"]|$)|\.ssh/id_|telegram\.token|remote\.json|tool-secrets\.json|mcp_config\.json)))",
+    r"\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~/|/[^\s]*)?(?:\.env(?:\.|\s|['\"]|$)|\.ssh/id_|telegram\.token|discord\.token|remote\.json|tool-secrets\.json|webhooks\.json|mcp_config\.json)))",
     re.IGNORECASE,
 )
 
@@ -383,7 +383,7 @@ def evaluate_security(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str,
             if hit:
                 return {
                     "decision": "deny",
-                    "reason": f"[agy-security-guard] Blocked access to protected credential path ({hit}): {p}",
+                    "reason": f"[aeolus-security-guard] Blocked access to protected credential path ({hit}): {p}",
                 }
         if name in SHELL_TOOLS:
             cmd = str(args.get("CommandLine") or args.get("command") or "")
@@ -445,7 +445,7 @@ def evaluate_security(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str,
     summary = "; ".join(f"{rid} {rname}: {rdesc}" for rid, rname, rdesc in hits[:4])
     if len(hits) > 4:
         summary += f" (+{len(hits) - 4} more)"
-    reason = f"[agy-security-guard] Static security rule match: {summary}"
+    reason = f"[aeolus-security-guard] Static security rule match: {summary}"
 
     action = str(cfg.get("securityGuardAction") or "ask").strip().lower()
     if action == "deny":

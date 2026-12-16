@@ -578,6 +578,14 @@ export function applyWatchCommand(
     };
   }
 
+  if (sub === "tick") {
+    return {
+      ok: true,
+      message: "Running due zero-token watch probe(s)…",
+      runTarget: "due",
+    };
+  }
+
   if (sub === "rm" || sub === "remove" || sub === "del") {
     const key = tokens[1]?.trim();
     if (!key) return { ok: false, message: "Usage: `/watch rm <name|id>`" };

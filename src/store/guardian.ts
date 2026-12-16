@@ -108,7 +108,7 @@ const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
     reason: "Access to protected ~/.hermes secret store is prohibited",
   },
   {
-    re: /(?:^|[\s'"`])(?:~\/|\/[^\s'"`]*\/)?\.gemini\/(?:aeolus|agy-tui)\/(?:telegram\.token|remote\.json)\b/i,
+    re: /(?:^|[\s'"`])(?:~\/|\/[^\s'"`]*\/)?\.gemini\/(?:aeolus|agy-tui)\/(?:profiles\/[^/]+\/)?(?:telegram\.token|discord\.token|remote\.json|tool-secrets\.json|webhooks\.json)\b/i,
     reason: "Access to protected Aeolus remote credential file is prohibited",
   },
   {
@@ -136,7 +136,7 @@ const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
     reason: "Destructive system/disk command detected",
   },
   {
-    re: /\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~\/|\/[^\s]*)?(?:\.env(?:\.|\s|['"]|$)|\.ssh\/id_|telegram\.token|remote\.json|mcp_config\.json)))/i,
+    re: /\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~\/|\/[^\s]*)?(?:\.env(?:\.|\s|['"]|$)|\.ssh\/id_|telegram\.token|discord\.token|remote\.json|tool-secrets\.json|webhooks\.json|mcp_config\.json)))/i,
     reason: "Outbound upload of secret variable or credential file via curl/wget is prohibited",
   },
 ];
@@ -680,7 +680,7 @@ export async function evaluatePermissionGuardian(
     const reason =
       typeof parsed.reason === "string" && parsed.reason.trim()
         ? parsed.reason.trim().slice(0, 180)
-        : "Evaluated by Gemini 4 Hydrogen guardian";
+        : `Evaluated by ${auxModel} guardian`;
 
     return applyBlastRadiusPolicy(
       { decision, risk, reason, source: "llm" },

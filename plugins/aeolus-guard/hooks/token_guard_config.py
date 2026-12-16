@@ -32,6 +32,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "subdirAgentsHintsEnabled": True,
     "lspCheckEnabled": False,
     "lspCheckTimeoutMs": 80,
+    "autoFormatEnabled": False,
     "verifyOnStopEnabled": False,
     "denyRules": [],
     "skipExtensions": [

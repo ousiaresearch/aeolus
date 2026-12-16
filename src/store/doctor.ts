@@ -14,15 +14,17 @@ import {
 import { CURRENT_CONFIG_VERSION } from "../setup/configBackup.js";
 import {
   defaultCommandRunner,
+  installBundledTokenGuard,
   probeAeolusMcpToolsRegistration,
   runSetupPreflight,
   type CommandRunner,
   type PreflightDeps,
   type PreflightReport,
 } from "../setup/preflight.js";
+import { AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { resolveBundledPluginDir } from "../runtime/selfBinary.js";
 import { AEOLUS_CONFIG_PATH, AEOLUS_DIR, saveTuiConfig } from "./discovery.js";
-import { AEOLUS_MCP_SERVER_NAME, buildRegisterMcpToolsCommand } from "./mcpToolsServer.js";
+import { AEOLUS_MCP_SERVER_NAME, AEOLUS_MCP_TOOLS, buildRegisterMcpToolsCommand } from "./mcpToolsServer.js";
 import { buildIdentitySystemPromptAppend } from "./memory.js";
 import { formatBucketSummary } from "./quota.js";
 import { TOKEN_GUARD_CONFIG_PATH } from "./tokenGuardConfig.js";
@@ -323,7 +325,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
       label: "Unified `aeolus-guard` Plugin",
       severity: "warn",
       detail: "Not installed or disabled",
-      fixHint: "Run `bun run install:plugin` or `/setup plugin`",
+      fixHint: "Run `aeolus plugin install` or `aeolus doctor --fix`",
     });
   } else if (drifted.length > 0 || missingInstalled.length > 0) {
     checks.push({
@@ -332,7 +334,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
       label: "Unified `aeolus-guard` Hook Drift",
       severity: "warn",
       detail: `${drifted.length} drifted, ${missingInstalled.length} missing (${[...drifted, ...missingInstalled].map((h) => h.file).join(", ")})`,
-      fixHint: "Re-sync hooks with `bun run install:plugin`",
+      fixHint: "Re-sync hooks with `aeolus plugin install` or `aeolus doctor --fix`",
     });
   } else {
     checks.push({
@@ -340,7 +342,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
       category: "Guardrails",
       label: "Unified `aeolus-guard` Plugin & Hooks",
       severity: "pass",
-      detail: `v${preflight.plugin.version ?? "0.1.0"} · ${hookDrift.length} hook file(s) SHA-256 synced`,
+      detail: `v${preflight.plugin.version ?? AEOLUS_VERSION} · ${hookDrift.length} hook file(s) SHA-256 synced`,
     });
   }
 
@@ -460,6 +462,8 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
   const sensitiveFiles = [
     getToolVaultPath(profileDir),
     telegramTokenPath,
+    join(profileDir, "discord.token"),
+    join(profileDir, "webhooks.json"),
     remoteConfigPath,
     join(profileDir, "fleet-relay.jsonl"),
   ];
@@ -507,9 +511,9 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     detail: mcpReg.duplicate
       ? `Duplicate ${AEOLUS_MCP_SERVER_NAME} detected (bundled in aeolus-guard + global config — wastes prompt tokens)`
       : mcpReg.bundledInPlugin
-        ? `Active via bundled aeolus-guard plugin (29 built-in tools)`
+        ? `Active via bundled aeolus-guard plugin (${AEOLUS_MCP_TOOLS.length} built-in tools)`
         : mcpReg.registeredGlobally
-          ? `Registered globally (${AEOLUS_MCP_SERVER_NAME}: 29 built-in tools)`
+          ? `Registered globally (${AEOLUS_MCP_SERVER_NAME}: ${AEOLUS_MCP_TOOLS.length} built-in tools)`
           : `Not registered (neither bundled aeolus-guard nor global MCP config)`,
     fixHint: mcpReg.duplicate
       ? "Run `aeolus doctor --fix` or `aeolus tools mcp-remove` to deduplicate"
@@ -564,6 +568,8 @@ export async function runDoctorAutoFix(
     const sensitiveFiles = [
       getToolVaultPath(profileDir),
       telegramTokenPath,
+      join(profileDir, "discord.token"),
+      join(profileDir, "webhooks.json"),
       remoteConfigPath,
       join(profileDir, "fleet-relay.jsonl"),
     ];
@@ -591,20 +597,19 @@ export async function runDoctorAutoFix(
   });
 
   // 2. Install or sync aeolus-guard native plugin when missing or drifted
+  const beforeMcpReg = probeAeolusMcpToolsRegistration(homeDir);
   const needsPluginSync =
     before.checks.some((c) => c.id === "token_guard_plugin" && c.severity !== "pass") ||
     before.hookDrift.some((h) => h.status === "missing_installed" || h.status === "drifted");
   if (needsPluginSync) {
-    const pluginDir = resolveBundledPluginDir(repoRoot);
-    const res = await runCommand(["agy", "plugin", "install", "--force", pluginDir]);
+    const installed = await installBundledTokenGuard(repoRoot, runCommand, homeDir);
     actions.push({
       id: "plugin_hooks",
       label: "Native aeolus-guard Plugin",
-      status: res.exitCode === 0 ? "fixed" : "failed",
-      detail:
-        res.exitCode === 0
-          ? "Installed & synced bundled aeolus-guard plugin"
-          : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
+      status: installed.ok ? "fixed" : "failed",
+      detail: installed.ok
+        ? installed.message
+        : installed.message.slice(0, 140),
     });
   } else {
     actions.push({
@@ -655,8 +660,15 @@ export async function runDoctorAutoFix(
       status: res.exitCode === 0 ? "fixed" : "failed",
       detail:
         res.exitCode === 0
-          ? `Deduplicated global ${AEOLUS_MCP_SERVER_NAME} entry (bundled aeolus-guard already provides all 29 tools)`
+          ? `Deduplicated global ${AEOLUS_MCP_SERVER_NAME} entry (bundled aeolus-guard already provides all ${AEOLUS_MCP_TOOLS.length} tools)`
           : `Failed to deduplicate (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
+    });
+  } else if (beforeMcpReg.duplicate && !liveMcpReg.duplicate && liveMcpReg.bundledInPlugin) {
+    actions.push({
+      id: "mcp_tools",
+      label: "Built-In aeolus-tools MCP Server",
+      status: "fixed",
+      detail: `Deduplicated global ${AEOLUS_MCP_SERVER_NAME} entry during aeolus-guard sync (${AEOLUS_MCP_TOOLS.length} bundled tools active)`,
     });
   } else if (mcpCheck && mcpCheck.severity !== "pass" && !liveMcpReg.bundledInPlugin && !liveMcpReg.registeredGlobally) {
     const cmd = buildRegisterMcpToolsCommand();
@@ -667,7 +679,7 @@ export async function runDoctorAutoFix(
       status: res.exitCode === 0 ? "fixed" : "failed",
       detail:
         res.exitCode === 0
-          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (29 built-in tools)`
+          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (${AEOLUS_MCP_TOOLS.length} built-in tools)`
           : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
     });
   } else {

@@ -95,11 +95,7 @@ def load_state(path: Path) -> dict[str, Any]:
 
 
 def save_state(path: Path, state: dict[str, Any]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state), encoding="utf-8")
-    except Exception:
-        pass
+    save_json_dict(path, state)
 
 
 def fmt_k(tokens: int) -> str:

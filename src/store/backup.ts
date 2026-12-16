@@ -96,7 +96,7 @@ function isSafeRelativePath(relPath: string): boolean {
   const norm = relPath.replace(/\\/g, "/");
   if (norm.startsWith("/") || norm.includes("\0")) return false;
   const segs = norm.split("/");
-  return !segs.some((s) => s === ".." || s === "");
+  return !segs.some((s) => s === ".." || s === "." || s === "");
 }
 
 function readSqliteSnapshotBytes(dbPath: string): Uint8Array {
@@ -241,14 +241,21 @@ export function exportEncryptedBackup(opts: {
 
   const encrypted = encryptBundle(payload, opts.passphrase);
   const absOut = resolve(opts.outPath);
-  mkdirSync(dirname(absOut), { recursive: true, mode: 0o700 });
-  const tmp = `${absOut}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync(tmp, encrypted, { mode: 0o600 });
-  renameSync(tmp, absOut);
   try {
-    chmodSync(absOut, 0o600);
-  } catch {
-    // ignore chmod restrictions
+    mkdirSync(dirname(absOut), { recursive: true, mode: 0o700 });
+    const tmp = `${absOut}.tmp.${process.pid}.${Date.now()}`;
+    writeFileSync(tmp, encrypted, { mode: 0o600 });
+    renameSync(tmp, absOut);
+    try {
+      chmodSync(absOut, 0o600);
+    } catch {
+      // ignore chmod restrictions
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Failed to write backup file: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
   return {
     ok: true,
@@ -326,6 +333,15 @@ export function importEncryptedBackup(opts: {
       return { ok: false, error: `Path containment violation: ${entry.relPath}` };
     }
     mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
+    if (/\.(?:db|sqlite|sqlite3)$/i.test(dest)) {
+      for (const sidecar of [`${dest}-wal`, `${dest}-shm`]) {
+        try {
+          if (existsSync(sidecar)) rmSync(sidecar, { force: true });
+        } catch {
+          // non-fatal
+        }
+      }
+    }
     const bytes = Buffer.from(entry.dataBase64, "base64");
     const tmp = `${dest}.tmp.${process.pid}.${Date.now()}`;
     writeFileSync(tmp, bytes, { mode: 0o600 });
@@ -376,6 +392,10 @@ export function applyBackupCliCommand(
         "_(Or set `AEOLUS_BACKUP_PASSPHRASE` env var so the passphrase stays out of shell history.)_",
       ].join("\n"),
     };
+  }
+
+  if (sub !== "export" && sub !== "verify" && sub !== "import") {
+    return { ok: false, message: `Unknown backup action "${sub}". Use export, verify, or import.` };
   }
 
   const fileArg = positional[0];

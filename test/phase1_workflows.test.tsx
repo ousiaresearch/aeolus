@@ -271,7 +271,7 @@ describe("Phase 1+ Slash busyPolicy, retired hints, bundles & workflows", () => 
     expect(getSlashBusyPolicy("/quit", catalog)).toBe("interrupt_then_dispatch");
 
     expect(getRetiredCommandHint("/reset")).toContain("/new");
-    expect(getRetiredCommandHint("/memory")).toContain("/remember");
+    expect(getRetiredCommandHint("/memory")).toBeNull();
     expect(getRetiredCommandHint("/telegram")).toContain("/remote");
 
     expect(

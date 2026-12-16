@@ -1035,7 +1035,10 @@ async function main() {
     if (outcome.runTarget) {
       const report = await evaluateDueWatchProbes({
         forceAll: outcome.runTarget === "all",
-        targetNameOrId: outcome.runTarget === "all" ? undefined : outcome.runTarget,
+        targetNameOrId:
+          outcome.runTarget === "all" || outcome.runTarget === "due"
+            ? undefined
+            : outcome.runTarget,
       });
       if (report.checkedCount === 0) {
         console.log("No matching watch probes to run.");

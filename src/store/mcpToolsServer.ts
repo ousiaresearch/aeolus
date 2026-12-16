@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { AEOLUS_DIR } from "./discovery.js";
 import { compileSpriteSheet, type EmbodyAlignMode } from "./embody.js";
 import { isSpriteActivityState } from "../remote/spriteActivity.js";
@@ -70,7 +72,7 @@ import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
  */
 
 export const AEOLUS_MCP_SERVER_NAME = "aeolus-tools";
-export const AEOLUS_MCP_SERVER_VERSION = "0.2.0-rc3";
+export const AEOLUS_MCP_SERVER_VERSION = AEOLUS_VERSION;
 
 export interface McpToolDefinition {
   name: string;
@@ -843,13 +845,14 @@ export function isPublicHttpUrl(rawUrl: string): { ok: true; url: URL } | { ok: 
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
     host === "::1" ||
+    host === "0:0:0:0:0:0:0:1" ||
     host === "0.0.0.0" ||
     host.startsWith("127.") ||
     host.startsWith("10.") ||
     host.startsWith("169.254.") ||
     host.startsWith("192.168.") ||
-    host.startsWith("fc") ||
-    host.startsWith("fd") ||
+    /^f[cd][0-9a-f]{2}:/i.test(host) ||
+    /^::ffff:/i.test(host) ||
     host.startsWith("fe80:")
   ) {
     return { ok: false, reason: `Blocked private/loopback host "${host}"` };
@@ -2664,7 +2667,19 @@ export async function runAeolusMcpToolsServer(opts: McpToolRuntimeOptions = {}):
       process.stdout.write(`${JSON.stringify(errResp)}\n`);
       continue;
     }
-    const resp = await handleMcpJsonRpcRequest(parsed, opts);
+    let resp: JsonRpcResponse | null = null;
+    try {
+      resp = await handleMcpJsonRpcRequest(parsed, opts);
+    } catch (err) {
+      resp = {
+        jsonrpc: "2.0",
+        id: parsed.id ?? null,
+        error: {
+          code: -32603,
+          message: redactSecrets(err instanceof Error ? err.message : String(err)),
+        },
+      };
+    }
     if (resp) {
       process.stdout.write(`${JSON.stringify(resp)}\n`);
     }
@@ -2684,8 +2699,22 @@ export function buildRegisterMcpToolsCommand(opts?: {
   const isBunRuntime = /(?:^|\/)bun(?:\.exe)?$/i.test(execPath);
 
   const serverArgs: string[] = [];
-  if (isBunRuntime && opts?.scriptPath) {
-    serverArgs.push("run", opts.scriptPath);
+  if (isBunRuntime) {
+    let resolvedScript = opts?.scriptPath;
+    if (!resolvedScript) {
+      try {
+        const candidate = resolve(dirname(fileURLToPath(import.meta.url)), "..", "index.tsx");
+        if (existsSync(candidate)) resolvedScript = candidate;
+      } catch {
+        // fallback below
+      }
+      if (!resolvedScript && process.argv[1] && /\.[cm]?[jt]sx?$/i.test(process.argv[1])) {
+        resolvedScript = resolve(process.argv[1]);
+      }
+    }
+    if (resolvedScript) {
+      serverArgs.push("run", resolvedScript);
+    }
   }
   if (profile && profile !== "default") {
     serverArgs.push("--profile", profile);
