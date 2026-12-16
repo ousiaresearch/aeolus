@@ -2,6 +2,16 @@ import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AEOLUS_BUNDLE_HASH, AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
+import {
+  SpriteFileIdCache,
+  formatSpriteActivityCaption,
+  isSpriteActivityState,
+  listAvailableSpriteStates,
+  loadSpriteActivityConfig,
+  resolveSpriteAsset,
+  saveSpriteActivityConfig,
+  type SpriteActivityState,
+} from "./spriteActivity.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import {
   buildCiFixPrompt,
@@ -405,6 +415,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
   { command: "tools", description: "Manage optional BYO tooling keys (voice, search, ops)" },
   { command: "voice", description: "Voice Presence (voice-note replies & TTS settings)" },
+  { command: "sprite", description: "Live animated companion activity card (on/off/test)" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -624,6 +635,8 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     if (
       (method === "sendDocument" ||
         method === "sendPhoto" ||
+        method === "sendAnimation" ||
+        method === "editMessageMedia" ||
         method === "sendVoice" ||
         method === "sendAudio") &&
       body &&
@@ -631,14 +644,20 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
     ) {
       const form = new FormData();
       form.append("chat_id", String(body.chat_id ?? ""));
+      if (body.message_id !== undefined) {
+        form.append("message_id", String(body.message_id));
+      }
       if (body.message_thread_id !== undefined) {
         form.append("message_thread_id", String(body.message_thread_id));
       }
       if (body.reply_to_message_id !== undefined) {
         form.append("reply_to_message_id", String(body.reply_to_message_id));
       }
-      if (typeof body.caption === "string" && body.caption) {
+      if (typeof body.caption === "string" && body.caption && method !== "editMessageMedia") {
         form.append("caption", body.caption.slice(0, 1024));
+      }
+      if (typeof body.parse_mode === "string" && body.parse_mode && method !== "editMessageMedia") {
+        form.append("parse_mode", body.parse_mode);
       }
       if (body.disable_notification) {
         form.append("disable_notification", "true");
@@ -653,7 +672,11 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
             ? "audio"
             : method === "sendPhoto"
               ? "photo"
-              : "document";
+              : method === "sendAnimation"
+                ? "animation"
+                : method === "editMessageMedia"
+                  ? "media_file"
+                  : "document";
       const defaultFile =
         method === "sendVoice"
           ? "aeolus-voice.ogg"
@@ -661,7 +684,9 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
             ? "aeolus-voice.mp3"
             : method === "sendPhoto"
               ? "aeolus-image.png"
-              : "reply.md";
+              : method === "sendAnimation" || method === "editMessageMedia"
+                ? "aeolus-sprite.mp4"
+                : "reply.md";
       const defaultMime =
         method === "sendVoice"
           ? "audio/ogg"
@@ -669,10 +694,28 @@ export function createFetchTelegramApi(token: string): TelegramApiCaller {
             ? "audio/mpeg"
             : method === "sendPhoto"
               ? "image/png"
-              : "text/markdown; charset=utf-8";
+              : method === "sendAnimation" || method === "editMessageMedia"
+                ? "video/mp4"
+                : "text/markdown; charset=utf-8";
       const filename = typeof body.filename === "string" ? body.filename : defaultFile;
       const mimeType =
         typeof body.mimeType === "string" && body.mimeType ? body.mimeType : defaultMime;
+      if (method === "editMessageMedia") {
+        const mediaObj =
+          body.media && typeof body.media === "object"
+            ? { ...(body.media as Record<string, unknown>), media: `attach://${fieldName}` }
+            : {
+                type: "animation",
+                media: `attach://${fieldName}`,
+                ...(typeof body.caption === "string" && body.caption
+                  ? { caption: body.caption.slice(0, 1024) }
+                  : {}),
+                ...(typeof body.parse_mode === "string" && body.parse_mode
+                  ? { parse_mode: body.parse_mode }
+                  : {}),
+              };
+        form.append("media", JSON.stringify(mediaObj));
+      }
       const blobPart: BlobPart =
         body.content instanceof Uint8Array
           ? new Uint8Array(body.content)
@@ -826,6 +869,12 @@ export class TelegramGateway {
   private streamFloodStrikes = 0;
   private lastOverflowPreview: string | null = null;
   private progressMessageId: number | null = null;
+  private progressIsAnimation = false;
+  private progressSpriteState: SpriteActivityState | null = null;
+  private thinkingSpriteTimer: ReturnType<typeof setTimeout> | null = null;
+  private spriteMorphInFlight = false;
+  private spriteTurnGen = 0;
+  private spriteFileIds = new SpriteFileIdCache();
   private progressBuried = false;
   private progressLastSentAt = 0;
   private progressSteps: Array<{ title: string; status: string }> = [];
@@ -1225,6 +1274,7 @@ export class TelegramGateway {
 
   private startTyping(chatId: number, threadId?: number): void {
     this.stopTyping();
+    const gen = ++this.spriteTurnGen;
     const sendTyping = () => {
       if (this.opts.bridge.getSnapshot().pendingApproval) return;
       if (!this.consumeEphemeralBudget(chatId)) return;
@@ -1236,9 +1286,36 @@ export class TelegramGateway {
     };
     sendTyping();
     this.typingTimer = setInterval(sendTyping, 3500);
+
+    // Schedule auto-cleaning live sprite `thinking` card if sprites are configured & enabled
+    const profileDir = this.getProfileDir();
+    const spriteCfg = loadSpriteActivityConfig(profileDir);
+    if (spriteCfg.enabled) {
+      const snap = this.opts.bridge.getSnapshot();
+      const thinkingAsset = resolveSpriteAsset("thinking", { profileDir, workspaceDir: snap.cwd });
+      if (thinkingAsset) {
+        this.thinkingSpriteTimer = setTimeout(() => {
+          this.thinkingSpriteTimer = null;
+          if (gen !== this.spriteTurnGen) return;
+          if (this.progressMessageId !== null || this.streamHasProse) return;
+          if (this.opts.bridge.getSnapshot().pendingApproval) return;
+          if (this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
+          void this.openOrMorphSpriteActivityCard(chatId, threadId, "thinking", undefined, gen);
+        }, spriteCfg.delayMs);
+      }
+    }
+  }
+
+  private clearThinkingSpriteTimer(): void {
+    if (this.thinkingSpriteTimer) {
+      clearTimeout(this.thinkingSpriteTimer);
+      this.thinkingSpriteTimer = null;
+    }
   }
 
   private stopTyping(): void {
+    this.spriteTurnGen += 1;
+    this.clearThinkingSpriteTimer();
     if (this.typingTimer) {
       clearInterval(this.typingTimer);
       this.typingTimer = null;
@@ -1404,12 +1481,130 @@ export class TelegramGateway {
   }
 
   private async retireProgressBubble(chatId: number): Promise<void> {
+    this.clearThinkingSpriteTimer();
     if (this.progressMessageId === null) return;
     const oldId = this.progressMessageId;
     this.progressMessageId = null;
+    this.progressIsAnimation = false;
+    this.progressSpriteState = null;
     this.progressBuried = false;
     this.progressLastSentAt = 0;
     await this.deleteMessageSafe(chatId, oldId);
+  }
+
+  private async openOrMorphSpriteActivityCard(
+    chatId: number,
+    threadId: number | undefined,
+    state: SpriteActivityState,
+    detailMarkdown: string | undefined,
+    turnGen: number,
+  ): Promise<boolean> {
+    if (this.spriteMorphInFlight) return false;
+    const profileDir = this.getProfileDir();
+    const spriteCfg = loadSpriteActivityConfig(profileDir);
+    if (!spriteCfg.enabled) return false;
+    const snap = this.opts.bridge.getSnapshot();
+    const asset = resolveSpriteAsset(state, { profileDir, workspaceDir: snap.cwd });
+    if (!asset) return false;
+
+    const captionMd = formatSpriteActivityCaption(state, detailMarkdown, 900);
+    const captionHtml = buildTelegramStreamingPreview(captionMd, 1000, "").html || escapeTelegramHtml(captionMd).slice(0, 1000);
+    const cachedFileId = this.spriteFileIds.get(asset);
+    this.spriteMorphInFlight = true;
+    try {
+      // Case 1: No card open yet -> sendAnimation (silent, cached file_id or multipart upload)
+      if (this.progressMessageId === null) {
+        const body: Record<string, unknown> = {
+          chat_id: chatId,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+          caption: captionHtml,
+          parse_mode: "HTML",
+          disable_notification: true,
+        };
+        if (cachedFileId) {
+          body.animation = cachedFileId;
+        } else {
+          body.content = new Uint8Array(readFileSync(asset.path));
+          body.filename = asset.filename;
+          body.mimeType = asset.mimeType;
+        }
+        const res = await this.api<{ message_id: number; animation?: { file_id?: string } }>(
+          "sendAnimation",
+          body,
+        );
+        if (!res.ok || !res.result?.message_id) return false;
+        const msgId = res.result.message_id;
+        if (res.result.animation?.file_id) {
+          this.spriteFileIds.set(asset, res.result.animation.file_id);
+        }
+        // Race guard: if the turn already finished or prose started streaming while uploading, clean up immediately!
+        if (turnGen !== this.spriteTurnGen || this.streamHasProse) {
+          await this.deleteMessageSafe(chatId, msgId);
+          return false;
+        }
+        this.progressMessageId = msgId;
+        this.progressIsAnimation = true;
+        this.progressSpriteState = state;
+        this.progressBuried = false;
+        return true;
+      }
+
+      // Case 2: Card is already open as an animation
+      if (this.progressIsAnimation) {
+        const msgId = this.progressMessageId;
+        // Same state -> update ONLY caption so animation loops smoothly without restarting!
+        if (this.progressSpriteState === state) {
+          const capRes = await this.api("editMessageCaption", {
+            chat_id: chatId,
+            message_id: msgId,
+            caption: captionHtml,
+            parse_mode: "HTML",
+          });
+          if (!capRes.ok && /message is not modified/i.test(capRes.description ?? "")) {
+            return true;
+          }
+          return capRes.ok;
+        }
+
+        // Different state (e.g. thinking -> working) -> live-morph in place via editMessageMedia!
+        const mediaBody: Record<string, unknown> = {
+          chat_id: chatId,
+          message_id: msgId,
+        };
+        if (cachedFileId) {
+          mediaBody.media = {
+            type: "animation",
+            media: cachedFileId,
+            caption: captionHtml,
+            parse_mode: "HTML",
+          };
+        } else {
+          mediaBody.content = new Uint8Array(readFileSync(asset.path));
+          mediaBody.filename = asset.filename;
+          mediaBody.mimeType = asset.mimeType;
+          mediaBody.caption = captionHtml;
+          mediaBody.parse_mode = "HTML";
+        }
+        const morphRes = await this.api<{ message_id?: number; animation?: { file_id?: string } }>(
+          "editMessageMedia",
+          mediaBody,
+        );
+        if (morphRes.ok) {
+          if (morphRes.result?.animation?.file_id) {
+            this.spriteFileIds.set(asset, morphRes.result.animation.file_id);
+          }
+          this.progressSpriteState = state;
+          return true;
+        }
+        return false;
+      }
+
+      return false;
+    } catch {
+      return false;
+    } finally {
+      this.spriteMorphInFlight = false;
+    }
   }
 
   private async detachBuriedStream(chatId: number): Promise<void> {
@@ -4005,6 +4200,98 @@ export class TelegramGateway {
       return;
     }
 
+    if (cmd === "/sprite") {
+      const dir = this.getProfileDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const tokens = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (tokens[0] ?? "status").toLowerCase();
+      const isMutating = sub === "on" || sub === "off" || sub === "enable" || sub === "disable" || sub === "delay";
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Changing `/sprite` settings is restricted to private DMs.",
+          threadOpt,
+        );
+        return;
+      }
+      if (sub === "on" || sub === "enable") {
+        const next = saveSpriteActivityConfig(dir, { enabled: true });
+        await this.sendTextSafe(
+          chatId,
+          `☀ Live companion activity card **enabled** (delay: \`${next.delayMs}ms\`).`,
+          threadOpt,
+        );
+        return;
+      }
+      if (sub === "off" || sub === "disable") {
+        saveSpriteActivityConfig(dir, { enabled: false });
+        await this.sendTextSafe(
+          chatId,
+          "🔇 Live companion activity card **disabled** (standard text progress bubbles restored).",
+          threadOpt,
+        );
+        return;
+      }
+      if (sub === "delay") {
+        const ms = Number.parseInt(tokens[1] ?? "", 10);
+        if (!Number.isFinite(ms) || ms < 0 || ms > 10_000) {
+          await this.sendTextSafe(chatId, "Usage: `/sprite delay <0..10000>` (milliseconds)", threadOpt);
+          return;
+        }
+        const next = saveSpriteActivityConfig(dir, { delayMs: ms });
+        await this.sendTextSafe(chatId, `☀ Sprite thinking-card delay set to \`${next.delayMs}ms\`.`, threadOpt);
+        return;
+      }
+      if (sub === "test") {
+        const requested = (tokens[1] ?? "celebrating").toLowerCase();
+        const st: SpriteActivityState = isSpriteActivityState(requested) ? requested : "celebrating";
+        const asset = resolveSpriteAsset(st, { profileDir: dir, workspaceDir: snap.cwd });
+        if (!asset) {
+          await this.sendTextSafe(
+            chatId,
+            `⚠ No sprite asset found for state \`${st}\`. Place \`manifest.json\` + \`.mp4\`/\`.gif\` files in \`${join(dir, "sprites")}\`.`,
+            threadOpt,
+          );
+          return;
+        }
+        const cached = this.spriteFileIds.get(asset);
+        const body: Record<string, unknown> = {
+          chat_id: chatId,
+          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+          caption: `☀ Sprite preview: ${st}`,
+          ...(cached
+            ? { animation: cached }
+            : {
+                content: new Uint8Array(readFileSync(asset.path)),
+                filename: asset.filename,
+                mimeType: asset.mimeType,
+              }),
+        };
+        const res = await this.api<{ message_id?: number; animation?: { file_id?: string } }>("sendAnimation", body);
+        if (res.ok && res.result?.animation?.file_id) {
+          this.spriteFileIds.set(asset, res.result.animation.file_id);
+        } else if (!res.ok) {
+          await this.sendTextSafe(chatId, `⚠ Sprite preview failed: ${this.scrub(res.description ?? "error")}`, threadOpt);
+        }
+        return;
+      }
+      const cfg = loadSpriteActivityConfig(dir);
+      const avail = listAvailableSpriteStates({ profileDir: dir, workspaceDir: snap.cwd });
+      const stateNames = Object.keys(avail);
+      const packDir = Object.values(avail)[0]?.packDir;
+      const lines = [
+        `☀ **Companion Sprite Activity Card**`,
+        `• Status: **${cfg.enabled ? "ON (auto-cleaning)" : "OFF"}**`,
+        `• Thinking delay: \`${cfg.delayMs}ms\``,
+        `• Loaded states: ${stateNames.length > 0 ? stateNames.map((s) => `\`${s}\``).join(", ") : "_none_"}`,
+        ...(packDir ? [`• Pack dir: \`${packDir}\``] : [`• Expected dir: \`${join(dir, "sprites")}\``]),
+        "",
+        "Commands: `/sprite on` · `/sprite off` · `/sprite delay <ms>` · `/sprite test [idle|thinking|working|celebrating]`",
+      ];
+      await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+      return;
+    }
+
     if (cmd === "/voice") {
       const dir = this.getProfileDir();
       const trimmed = arg.trim();
@@ -5873,7 +6160,10 @@ export class TelegramGateway {
 
   private resetStreamState(): void {
     this.resetProseSegmentState();
+    this.clearThinkingSpriteTimer();
     this.progressMessageId = null;
+    this.progressIsAnimation = false;
+    this.progressSpriteState = null;
     this.progressBuried = false;
     this.progressLastSentAt = 0;
     this.progressSteps = [];
@@ -6025,18 +6315,32 @@ export class TelegramGateway {
         return;
       }
       this.progressLastSentAt = now;
+      this.clearThinkingSpriteTimer();
       const preview = this.renderToolProgressPreview();
       if (this.progressBuried && this.progressMessageId !== null) {
         await this.retireProgressBubble(chatId);
       }
+      // Prefer auto-cleaning live-morphing sprite activity card when sprites are installed & enabled
+      const spriteHandled = await this.openOrMorphSpriteActivityCard(
+        chatId,
+        threadId,
+        "working",
+        preview,
+        this.spriteTurnGen,
+      );
+      if (spriteHandled) {
+        return;
+      }
       if (this.progressMessageId === null) {
         this.progressBuried = false;
+        this.progressIsAnimation = false;
+        this.progressSpriteState = null;
         this.progressMessageId = await this.sendTextSafe(chatId, preview, {
           ...threadOpt,
           isStreamBubble: true,
           disableNotification: silentProgress,
         });
-      } else {
+      } else if (!this.progressIsAnimation) {
         await this.editMessageSafe(chatId, this.progressMessageId, preview, undefined, {
           allowTruncatePreview: true,
         });
