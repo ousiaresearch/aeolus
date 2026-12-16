@@ -30,7 +30,7 @@ import {
   searchRecallVault,
   syncRecallSources,
 } from "./deepRecall.js";
-import { applyMissionCommand } from "./missions.js";
+import { applyMissionCommand, listMissions } from "./missions.js";
 import { applyJournalCommand } from "./journal.js";
 import { applyPeopleCommand } from "./people.js";
 import { applyFlowCommand } from "./flows.js";
@@ -77,7 +77,34 @@ export interface McpToolDefinition {
     properties: Record<string, unknown>;
     required?: string[];
   };
+  _meta?: {
+    ui?: {
+      resourceUri: string;
+    };
+  };
 }
+
+export interface McpUiResource {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string;
+}
+
+export const AEOLUS_MCP_UI_RESOURCES: readonly McpUiResource[] = [
+  {
+    uri: "ui://aeolus/briefing",
+    name: "Aeolus Daily Briefing Card",
+    description: "Interactive Elemental dark-mode Daily Briefing card for Antigravity App inline/aux_pane.",
+    mimeType: "text/html;profile=mcp-app",
+  },
+  {
+    uri: "ui://aeolus/missions",
+    name: "Aeolus Autonomous Missions Dashboard",
+    description: "Live Autonomous Missions status & worktree overview widget for Antigravity App.",
+    mimeType: "text/html;profile=mcp-app",
+  },
+];
 
 export interface McpToolCallResult {
   content: Array<{ type: "text"; text: string }>;
@@ -260,6 +287,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_daily_briefing",
     description:
       "Build a deterministic, zero-token Daily Briefing summarizing open threads, recent memory wins, failing watch probes, pending writes, fleet status/relays, briefing schedules, and voice readiness.",
+    _meta: { ui: { resourceUri: "ui://aeolus/briefing" } },
     inputSchema: {
       type: "object",
       properties: {
@@ -560,6 +588,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_mission",
     description:
       "Manage disk-checkpointed Autonomous Missions running on first-party agy quota (start, list, status, pause, resume, reply to blocker, cancel).",
+    _meta: { ui: { resourceUri: "ui://aeolus/missions" } },
     inputSchema: {
       type: "object",
       properties: {
@@ -2372,6 +2401,56 @@ export interface JsonRpcResponse {
   error?: { code: number; message: string };
 }
 
+export async function renderAeolusMcpUiResource(
+  uri: string,
+  opts: McpToolRuntimeOptions = {},
+): Promise<string | null> {
+  const dir = opts.dir ?? AEOLUS_DIR;
+  const theme = resolveActiveVisualTheme();
+  if (uri === "ui://aeolus/briefing") {
+    const brief = await buildDailyBriefing({
+      dir,
+      cwd: opts.cwd,
+      now: opts.now,
+      includeQuota: false,
+    });
+    return buildBriefingCardHtml(brief, theme);
+  }
+  if (uri === "ui://aeolus/missions") {
+    const missions = listMissions(dir);
+    const active = missions.filter((m) => m.status === "active" || m.status === "waiting_input");
+    const done = missions.filter((m) => m.status === "completed");
+    return buildSummaryCardHtml(
+      {
+        title: "Aeolus Autonomous Missions",
+        subtitle: `${missions.length} total · ${active.length} active · ${done.length} completed`,
+        badges: ["First-Party agy", "Disk Checkpointed", "Worktree-Ready"],
+        sections: [
+          {
+            heading: "Active & Waiting",
+            items:
+              active.length > 0
+                ? active.slice(0, 8).map(
+                    (m) =>
+                      `[${m.id}] ${m.title} (${m.currentStep}/${m.maxSteps})${m.worktreeBranch ? ` · ${m.worktreeBranch}` : ""}${m.remoteAgent ? " · ☁ remote" : ""}`,
+                  )
+                : ["No active missions — start one with /mission start <goal>"],
+          },
+          {
+            heading: "Recent Completed",
+            items:
+              done.length > 0
+                ? done.slice(0, 5).map((m) => `[${m.id}] ${m.title} (${m.currentStep} steps)`)
+                : ["None yet"],
+          },
+        ],
+      },
+      theme,
+    );
+  }
+  return null;
+}
+
 export async function handleMcpJsonRpcRequest(
   req: JsonRpcRequest,
   opts: McpToolRuntimeOptions = {},
@@ -2394,7 +2473,7 @@ export async function handleMcpJsonRpcRequest(
       id,
       result: {
         protocolVersion: clientProto,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {} },
         serverInfo: {
           name: AEOLUS_MCP_SERVER_NAME,
           version: AEOLUS_MCP_SERVER_VERSION,
@@ -2405,6 +2484,39 @@ export async function handleMcpJsonRpcRequest(
 
   if (method === "ping") {
     return { jsonrpc: "2.0", id, result: {} };
+  }
+
+  if (method === "resources/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { resources: [...AEOLUS_MCP_UI_RESOURCES] },
+    };
+  }
+
+  if (method === "resources/read") {
+    const uri = typeof req.params?.uri === "string" ? req.params.uri.trim() : "";
+    const html = await renderAeolusMcpUiResource(uri, opts);
+    if (!html) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        error: { code: -32602, message: `Unknown UI resource URI: ${uri}` },
+      };
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        contents: [
+          {
+            uri,
+            mimeType: "text/html;profile=mcp-app",
+            text: html,
+          },
+        ],
+      },
+    };
   }
 
   if (method === "tools/list") {

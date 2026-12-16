@@ -32,6 +32,7 @@ import {
 } from "./remote/tunnel.js";
 import type { SetupMode, SetupSectionId } from "./setup/cliArgs.js";
 import { needsSetupSchemaNudge } from "./setup/configBackup.js";
+import { writeOsc94Progress } from "./utils/osc94Progress.js";
 import {
   appReducer,
   createInitialAppState,
@@ -283,6 +284,18 @@ export function App({
     } catch {
       // ignore if unsupported
     }
+    if (state.activity === "thinking" || state.activity === "working" || state.activity === "tool_use") {
+      writeOsc94Progress("indeterminate");
+    } else if (state.activity === "approving") {
+      writeOsc94Progress("paused", 50);
+    } else if (state.activity === "error") {
+      writeOsc94Progress("error", 100);
+    } else {
+      writeOsc94Progress("clear");
+    }
+    return () => {
+      writeOsc94Progress("clear");
+    };
   }, [theme.elementBadge, state.sessionTitle, state.activity, cwd, renderer, isOffline]);
 
   // Load active Risomorphism-1911 .eikon asset (pinned override or auto-matched to active element & preset)
