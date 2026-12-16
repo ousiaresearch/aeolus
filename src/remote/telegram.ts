@@ -341,6 +341,10 @@ export interface TelegramGatewayOptions {
   routeDbPath?: string | null;
   /** Automatically run `/compact` on cold cache boundary when context >= softPinTokens (default: false; offers 1-tap button instead). */
   coldCacheAutoCompact?: boolean;
+  /** Initial persisted private-DM YOLO preference (never applies to shared groups; keeps hard-deny & ESTOP). */
+  privateDmYolo?: boolean;
+  /** Callback invoked when the owner toggles `/yolo` in a private DM so the preference persists across restarts. */
+  onPrivateDmYoloChange?: (enabled: boolean) => void;
   /** Optional directory for inbound Telegram photos/documents. */
   inboundDir?: string;
   /** Optional downloader override for hermetic media/album tests. */
@@ -815,6 +819,7 @@ export class TelegramGateway {
   > &
     TelegramGatewayOptions;
   private botUsername: string | undefined;
+  private privateDmYoloPreferred = false;
   private pairingStore: PairingStore;
   private callbackStore: CallbackStore;
   private toolVerbosity: ToolVerbosityMode;
@@ -881,6 +886,13 @@ export class TelegramGateway {
   private progressSpriteState: SpriteActivityState | null = null;
   private thinkingSpriteTimer: ReturnType<typeof setTimeout> | null = null;
   private spriteMorphInFlight = false;
+  private pendingSpriteUpdate: {
+    chatId: number;
+    threadId: number | undefined;
+    state: SpriteActivityState;
+    detailMarkdown: string | undefined;
+    turnGen: number;
+  } | null = null;
   private spriteTurnGen = 0;
   private spriteFileIds = new SpriteFileIdCache();
   private celebrateTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -928,6 +940,7 @@ export class TelegramGateway {
       ...opts,
     };
     this.botUsername = opts.botUsername?.replace(/^@/, "").trim() || undefined;
+    this.privateDmYoloPreferred = Boolean(opts.privateDmYolo);
     this.pairingStore = opts.pairingStore ?? new PairingStore();
     this.callbackStore = opts.callbackStore ?? new CallbackStore();
     this.toolVerbosity = this.opts.toolVerbosity;
@@ -1501,6 +1514,7 @@ export class TelegramGateway {
 
   private async retireProgressBubble(chatId: number): Promise<void> {
     this.clearThinkingSpriteTimer();
+    this.pendingSpriteUpdate = null;
     if (this.progressMessageId === null) return;
     const oldId = this.progressMessageId;
     this.progressMessageId = null;
@@ -1518,7 +1532,11 @@ export class TelegramGateway {
     detailMarkdown: string | undefined,
     turnGen: number,
   ): Promise<boolean> {
-    if (this.spriteMorphInFlight) return false;
+    if (this.spriteMorphInFlight) {
+      // Queue latest checklist/state update instead of opening a duplicate text bubble!
+      this.pendingSpriteUpdate = { chatId, threadId, state, detailMarkdown, turnGen };
+      return true;
+    }
     const profileDir = this.getProfileDir();
     const spriteCfg = loadSpriteActivityConfig(profileDir);
     if (!spriteCfg.enabled) return false;
@@ -1623,6 +1641,17 @@ export class TelegramGateway {
       return false;
     } finally {
       this.spriteMorphInFlight = false;
+      const queued = this.pendingSpriteUpdate;
+      this.pendingSpriteUpdate = null;
+      if (queued && queued.turnGen === this.spriteTurnGen && !this.streamHasProse) {
+        void this.openOrMorphSpriteActivityCard(
+          queued.chatId,
+          queued.threadId,
+          queued.state,
+          queued.detailMarkdown,
+          queued.turnGen,
+        );
+      }
     }
   }
 
@@ -2167,6 +2196,19 @@ export class TelegramGateway {
     while (next && this.running) {
       const { route, text, audio } = next;
       this.activeRoute = route;
+      // Enforce strict private-DM scoping for persisted YOLO mode (never allow YOLO in shared groups)
+      const preSnap = this.opts.bridge.getSnapshot();
+      if (!route.isPrivate && preSnap.yolo && typeof this.opts.bridge.setYolo === "function") {
+        this.opts.bridge.setYolo(false);
+      } else if (
+        route.isPrivate &&
+        this.privateDmYoloPreferred &&
+        !preSnap.paused &&
+        !preSnap.yolo &&
+        typeof this.opts.bridge.setYolo === "function"
+      ) {
+        this.opts.bridge.setYolo(true);
+      }
       this.activeTurnWasVoice = Boolean(audio && audio.length > 0);
       if (this.activeTurnWasVoice) {
         this.lastVoiceInputAtByChat.set(route.chatId, Date.now());
@@ -3498,17 +3540,20 @@ export class TelegramGateway {
       const sub = arg.toLowerCase();
       if (sub === "status") {
         const snap = this.opts.bridge.getSnapshot();
+        const persistNote = this.privateDmYoloPreferred
+          ? " · persisted ON for private DMs across restarts"
+          : "";
         await this.sendTextSafe(
           chatId,
           snap.yolo
-            ? "⚡ **YOLO mode is ON** (hard-deny floor, user denyRules, promptvars & ESTOP remain enforced). Run `/yolo off` to restore interactive approvals."
-            : "🛡 **YOLO mode is OFF** (interactive tool approvals active). Run `/yolo` or `/yolo on` to enable.",
+            ? `⚡ **YOLO mode is ON**${persistNote} (hard-deny floor, user denyRules, promptvars & ESTOP remain enforced). Run \`/yolo off\` to restore interactive approvals.`
+            : "🛡 **YOLO mode is OFF** (interactive tool approvals active). Run `/yolo` or `/yolo on` to enable (persists for private DMs).",
           threadOpt,
         );
         return;
       }
       const res =
-        sub === "on" || sub === "enable" || sub === "true" || sub === "1"
+        sub === "on" || sub === "enable" || sub === "true" || sub === "1" || sub === "always"
           ? this.opts.bridge.setYolo(true)
           : sub === "off" || sub === "disable" || sub === "false" || sub === "0"
             ? this.opts.bridge.setYolo(false)
@@ -3523,9 +3568,21 @@ export class TelegramGateway {
         );
         return;
       }
+      if (res.ok) {
+        this.privateDmYoloPreferred = res.yolo;
+        try {
+          this.opts.onPrivateDmYoloChange?.(res.yolo);
+        } catch {
+          // non-fatal persistence warning
+        }
+      }
       await this.sendTextSafe(
         chatId,
-        res.ok ? (res.yolo ? `⚡ **${res.message}**` : `🛡 ${res.message}`) : `⚠ ${res.message}`,
+        res.ok
+          ? res.yolo
+            ? `⚡ **${res.message}** _(persisted for private DMs across restarts)_`
+            : `🛡 ${res.message}`
+          : `⚠ ${res.message}`,
         threadOpt,
       );
       return;
@@ -6342,6 +6399,11 @@ export class TelegramGateway {
   private renderToolProgressPreview(): string {
     const sections: string[] = [];
     if (this.progressSteps.length > 0) {
+      const doneCount = this.progressSteps.filter((s) => s.status === "done" || s.status === "skipped").length;
+      const total = this.progressSteps.length;
+      const barWidth = Math.min(8, Math.max(4, total));
+      const filled = Math.round((doneCount / Math.max(1, total)) * barWidth);
+      const bar = `${"█".repeat(filled)}${"░".repeat(Math.max(0, barWidth - filled))}`;
       const stepLines = this.progressSteps.slice(0, 8).map((s) => {
         const glyph =
           s.status === "done"
@@ -6350,10 +6412,12 @@ export class TelegramGateway {
               ? "▸"
               : s.status === "failed"
                 ? "✕"
-                : "○";
+                : s.status === "skipped"
+                  ? "–"
+                  : "○";
         return `> ${glyph} ${s.title}`;
       });
-      sections.push(`_Milestones_\n${stepLines.join("\n")}`);
+      sections.push(`_Milestones (${doneCount}/${total})_ \`${bar}\`\n${stepLines.join("\n")}`);
     }
     const recent = this.streamTools.slice(-6);
     if (recent.length > 0) {
@@ -6462,16 +6526,19 @@ export class TelegramGateway {
           ? this.scrub(event.toolCall.outputText).replace(/\s+/g, " ").trim().slice(0, 140)
           : undefined;
 
-      const last = this.streamTools[this.streamTools.length - 1];
-      if (last && last.title === title) {
-        if (status === "in_progress" && last.status !== "in_progress") {
-          last.count += 1;
+      // Avoid cluttering the live checklist card with a redundant `update_steps` tool row
+      if (!hasMilestoneSteps) {
+        const last = this.streamTools[this.streamTools.length - 1];
+        if (last && last.title === title) {
+          if (status === "in_progress" && last.status !== "in_progress") {
+            last.count += 1;
+          }
+          last.status = status;
+          if (argsStr) last.args = argsStr;
+          if (snippetStr) last.snippet = snippetStr;
+        } else {
+          this.streamTools.push({ title, count: 1, status, args: argsStr, snippet: snippetStr });
         }
-        last.status = status;
-        if (argsStr) last.args = argsStr;
-        if (snippetStr) last.snippet = snippetStr;
-      } else {
-        this.streamTools.push({ title, count: 1, status, args: argsStr, snippet: snippetStr });
       }
       const now = Date.now();
       if (this.progressMessageId === null) {

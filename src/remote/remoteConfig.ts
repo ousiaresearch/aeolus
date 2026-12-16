@@ -67,6 +67,8 @@ export interface RemoteConfig {
   telegramApprovalTimeoutMs: number;
   /** Automatically run `/compact` before a Telegram turn when prompt cache is already cold and context >= softPinTokens (default: false). */
   telegramColdCacheAutoCompact?: boolean;
+  /** Persist private-DM YOLO auto-approval across daemon restarts (never applies to shared groups; keeps hard-deny & ESTOP). */
+  telegramPrivateDmYolo?: boolean;
   /** Optional outgoing Discord webhook URL for proactive schedule/goal/webhook alerts. */
   discordWebhookUrl?: string;
   /** Optional outgoing Slack webhook URL for proactive schedule/goal/webhook alerts. */
@@ -101,6 +103,7 @@ export const DEFAULT_REMOTE_CONFIG: RemoteConfig = {
   telegramStreamDebounceMs: 900,
   telegramApprovalTimeoutMs: 300_000,
   telegramColdCacheAutoCompact: false,
+  telegramPrivateDmYolo: false,
   redactRemoteOutputs: true,
 };
 

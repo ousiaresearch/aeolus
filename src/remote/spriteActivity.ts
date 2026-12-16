@@ -261,8 +261,11 @@ export function formatSpriteActivityCaption(
             : "☀ Ready";
   const cleanDetail = (detailText ?? "").trim();
   if (!cleanDetail) return header;
-  // Strip redundant leading `_Working…_` line from renderToolProgressPreview
-  const stripped = cleanDetail.replace(/^_Working…_\s*\n?/i, "").trim();
+  // Strip redundant `_Working…_` subheader lines so the sprite card caption stays crisp and uncluttered
+  const stripped = cleanDetail
+    .replace(/^_Working…_\s*\n?/i, "")
+    .replace(/\n\n_Working…_\s*\n/i, "\n\n")
+    .trim();
   if (!stripped) return header;
   const combined = `${header}\n${stripped}`;
   if (combined.length <= maxLen) return combined;
