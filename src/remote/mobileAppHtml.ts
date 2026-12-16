@@ -285,6 +285,7 @@ export function buildMobileAppHtml(): string {
 
   <main id="messages"></main>
 
+  <div id="liveStepsBar" style="display:none;margin:0 12px 6px;padding:8px 10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);font-size:12px;line-height:1.45"></div>
   <div id="onboardingHost"></div>
   <div id="approvalHost"></div>
 
@@ -1878,6 +1879,22 @@ export function buildMobileAppHtml(): string {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot" && msg.snapshot) renderSnapshot(msg.snapshot);
         else if (msg.type === "notice" && msg.message) showToast(msg.message);
+        else if (msg.type === "live_steps" && msg.steps) {
+          const bar = $("liveStepsBar");
+          if (bar) {
+            const st = msg.steps;
+            const rows = (st.steps || []).map((s) => {
+              const icon = s.status === "done" ? "✅" : s.status === "in_progress" ? "⏳" : s.status === "failed" ? "❌" : s.status === "skipped" ? "⏭" : "○";
+              return '<div>' + icon + ' ' + escHtml(s.title || "") + '</div>';
+            }).join("");
+            bar.innerHTML = '<div style="font-weight:700;margin-bottom:4px">📋 Live Progress · ' + (st.doneCount || 0) + '/' + (st.totalCount || 0) + ' (' + (st.percent || 0) + '%)</div>' + rows;
+            bar.style.display = "block";
+          }
+        }
+        else if (msg.type === "turn_done") {
+          const bar = $("liveStepsBar");
+          if (bar) bar.style.display = "none";
+        }
         else if (msg.type === "tool_call_delta" && msg.delta && snap) {
           const last = ensureLiveAssistantMsg(msg.messageId);
           if (last) {

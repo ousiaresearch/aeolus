@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { AgyAcpClient, type AcpClientOptions } from "../acp/client.js";
 import type {
   AcpInitializeResult,
@@ -1904,6 +1904,9 @@ export class RemoteAcpBridge {
     this.lastHardPinCompactAtUsed = null;
     this.cacheClock = resetCacheClock(this.cacheClock, sess.models?.currentModelId);
     this.applySessionResult(sess);
+    this.syncNativeConversationMetadata({
+      tags: ["aeolus", this.opts.channel ?? "remote", `project:${basename(this.opts.cwd)}`],
+    });
     await this.refreshSessions();
     this.broadcastSnapshot();
     return { ok: true, message: `Started fresh session ${sess.sessionId.slice(0, 8)}` };
