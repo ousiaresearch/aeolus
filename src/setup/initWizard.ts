@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { basename, join, resolve } from "node:path";
 import { homedir } from "node:os";
-import { AEOLUS_DIR } from "../store/discovery.js";
+import { AEOLUS_DIR, saveTuiConfig } from "../store/discovery.js";
+import { DEFAULT_TOKEN_GUARD_CONFIG, saveTokenGuardConfig } from "../store/tokenGuardConfig.js";
+import { CURRENT_CONFIG_VERSION } from "./configBackup.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
 import { applySpecialistPackToProfile } from "../store/packs.js";
 import { hasExistingIdentityFiles, startConversationalOnboarding } from "../store/onboarding.js";
@@ -40,6 +43,7 @@ export interface InitWizardArgs {
   telegramToken?: string;
   discordToken?: string;
   allowUser?: string;
+  allowDiscordUser?: string;
   importPlugins?: "claude" | "gemini";
 }
 
@@ -123,6 +127,7 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
   let telegramToken: string | undefined;
   let discordToken: string | undefined;
   let allowUser: string | undefined;
+  let allowDiscordUser: string | undefined;
   let importPlugins: "claude" | "gemini" | undefined;
 
   for (let i = 0; i < subArgs.length; i++) {
@@ -155,6 +160,10 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
       allowUser = subArgs[++i]!.trim();
     } else if (a.startsWith("--allow-user=")) {
       allowUser = a.slice("--allow-user=".length).trim();
+    } else if (a === "--allow-discord-user" && subArgs[i + 1]) {
+      allowDiscordUser = subArgs[++i]!.trim();
+    } else if (a.startsWith("--allow-discord-user=")) {
+      allowDiscordUser = a.slice("--allow-discord-user=".length).trim();
     } else if (a === "--import-plugins" && subArgs[i + 1]) {
       const v = subArgs[++i]!.trim().toLowerCase();
       if (v === "claude" || v === "gemini") importPlugins = v;
@@ -175,6 +184,7 @@ export function parseInitWizardArgs(subArgs: string[]): InitWizardArgs {
     telegramToken,
     discordToken,
     allowUser,
+    allowDiscordUser,
     importPlugins,
   };
 }
@@ -294,7 +304,7 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
     if (report.authenticated) {
       io.print("  ✓ First-party auth active (100% agy quota — zero LLM API keys needed)");
     } else {
-      io.print(`  ⚠ First-party auth not verified (${report.quota.error ?? "run `agy login`"})`);
+      io.print(`  ⚠ First-party auth not verified (${report.quota.error ?? "run `agy acp --login`"})`);
       warnings.push("First-party agy auth not yet verified");
     }
 
@@ -486,8 +496,9 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
         discordConfigured = true;
         discordBotUsername = dcVerified.bot.username;
         const prevCfg = loadRemoteConfig(remoteConfigPath);
-        const allowList = args.allowUser
-          ? Array.from(new Set([...(prevCfg.discordAllowedUsers ?? []), args.allowUser]))
+        const dcUser = args.allowDiscordUser;
+        const allowList = dcUser
+          ? Array.from(new Set([...(prevCfg.discordAllowedUsers ?? []), dcUser]))
           : prevCfg.discordAllowedUsers ?? [];
         saveRemoteConfig(
           {
@@ -573,6 +584,24 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
     io.print(
       `  ✓ Deep Recall vault ready (${syncRes.totalItems} items / ${syncRes.totalChunks} chunks indexed locally).`,
     );
+
+    // Stamp config.json & default token-guard.json so launching `aeolus` enters the cockpit directly
+    try {
+      const cfgPath = join(dir, "config.json");
+      saveTuiConfig(
+        {
+          configVersion: CURRENT_CONFIG_VERSION,
+          setupCompletedAt: new Date().toISOString(),
+        },
+        cfgPath,
+      );
+      const tgCfgPath = join(dir, "token-guard.json");
+      if (!existsSync(tgCfgPath)) {
+        saveTokenGuardConfig(DEFAULT_TOKEN_GUARD_CONFIG, tgCfgPath);
+      }
+    } catch {
+      // non-fatal config stamp
+    }
 
     // ── Launch Summary ───────────────────────────────────────────────────────
     io.print("\n────────────────────────────────────────────────────────────");

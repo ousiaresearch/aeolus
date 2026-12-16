@@ -271,9 +271,8 @@ async function probeTokenGuardPlugin(
   tokenGuardConfigPath: string,
 ): Promise<PluginProbe> {
   const configExists = existsSync(tokenGuardConfigPath);
-  const bundledDirExists = existsSync(
-    join(repoRoot, "plugins", "aeolus-guard", "plugin.json"),
-  );
+  const bundledPluginDir = resolveBundledPluginDir(repoRoot);
+  const bundledDirExists = existsSync(join(bundledPluginDir, "plugin.json"));
 
   // First try native `agy plugin list --json`
   const cli = await run(["agy", "plugin", "list", "--json"]);
@@ -394,7 +393,7 @@ export async function runSetupPreflight(deps: PreflightDeps = {}): Promise<Prefl
     foreignAgents: probeForeignAgents(homeDir),
     identityFiles: inspectIdentityFiles(identityDir),
     configExists: existsSync(configPath),
-    currentConfig: loadTuiConfig(),
+    currentConfig: loadTuiConfig(configPath),
     currentTokenGuard: loadTokenGuardConfig(tokenGuardConfigPath),
   };
 }

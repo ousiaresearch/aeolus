@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
 
 permissions:
@@ -35,10 +35,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: "1.4.5"
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
@@ -52,10 +54,20 @@ jobs:
         run: bun run build:binary --outfile dist/aeolus
 
       - name: Smoke-test standalone binary outside repo
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cp dist/aeolus /tmp/aeolus-smoke
           chmod +x /tmp/aeolus-smoke
-          (cd /tmp && /tmp/aeolus-smoke --version)
+          VER="$(cd /tmp && /tmp/aeolus-smoke --version)"
+          echo "$VER"
+          if [[ "$TAG" == v* ]]; then
+            EXPECTED="${TAG#v}"
+            echo "$VER" | grep -q "aeolus ${EXPECTED}" || {
+              echo "Version mismatch: binary reported '$VER', expected 'aeolus ${EXPECTED}'" >&2
+              exit 1
+            }
+          fi
           (cd /tmp && /tmp/aeolus-smoke --help | head -n 5)
           (cd /tmp && /tmp/aeolus-smoke plugin path)
           rm -f /tmp/aeolus-smoke
@@ -76,6 +88,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - uses: actions/download-artifact@v4
         with:
@@ -97,10 +111,18 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG="--prerelease"
           fi
-          gh release create "$TAG" \
-            release-artifacts/aeolus-*.tar.gz \
-            release-artifacts/checksums.txt \
-            install.sh \
-            --title "Aeolus $TAG" \
-            $PRERELEASE_FLAG \
-            --generate-notes
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              release-artifacts/aeolus-*.tar.gz \
+              release-artifacts/checksums.txt \
+              install.sh \
+              --clobber
+          else
+            gh release create "$TAG" \
+              release-artifacts/aeolus-*.tar.gz \
+              release-artifacts/checksums.txt \
+              install.sh \
+              --title "Aeolus $TAG" \
+              $PRERELEASE_FLAG \
+              --generate-notes
+          fi

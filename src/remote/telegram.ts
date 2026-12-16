@@ -3336,7 +3336,7 @@ export class TelegramGateway {
         `> Claude/GPT — 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
       ];
       if (cmd === "/quota") {
-        lines.push("_Autopilot controls: `/quota status`, `/quota reserve <pct>`, `/quota autopilot on|off`_");
+        lines.push("_Autopilot controls: `/quota status`, `/quota floor <pct>`, `/quota autopivot on|off`_");
       }
       if (cmd === "/usage") {
         const ctxPct =

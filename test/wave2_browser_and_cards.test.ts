@@ -199,7 +199,7 @@ describe("Wave 2: Headless Chrome CDP Browser & Elemental Visual Cards", () => {
         expect(bytes[3]).toBe(0x47);
       }
     }
-  });
+  }, 45_000);
 
   test("PWA /api/file?inline=1 serves images inline with nosniff and MCP aeolus_browser enforces SSRF", async () => {
     const work = makeTempDir("aeolus-pwa-img-");

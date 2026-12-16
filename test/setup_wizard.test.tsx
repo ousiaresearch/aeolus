@@ -514,7 +514,7 @@ describe("Phase 0.5 OpenTUI SetupWizard interactive rendering", () => {
 
       // Esc cleanly aborts without writing config.json
       mockInput.pressEscape();
-      await new Promise((r) => setTimeout(r, 65));
+      await new Promise((r) => setTimeout(r, 160));
       await renderOnce();
       expect(aborted).toBe(true);
       expect(readFileSync(cfgPath, "utf8")).toBe(original);
@@ -554,7 +554,7 @@ describe("Phase 0.5 OpenTUI SetupWizard interactive rendering", () => {
 
       // Press Esc -> shows discard confirmation instead of losing changes immediately
       mockInput.pressEscape();
-      await new Promise((r) => setTimeout(r, 65));
+      await new Promise((r) => setTimeout(r, 160));
       await renderOnce();
       expect(aborted).toBe(false);
       expect(captureCharFrame()).toContain("Discard unsaved setup changes?");

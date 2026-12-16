@@ -248,10 +248,11 @@ describe("aeolus-guard plugin validation", () => {
     expect(hooksCfg.PreInvocation).toBeDefined();
     expect(hooksCfg.Stop).toBeDefined();
 
-    // Verify all bundled Python hooks compile cleanly with python3
+    // Verify all bundled Python hooks compile cleanly with python3 (without dirtying __pycache__)
     const pyCompile = Bun.spawnSync(
       [
         "python3",
+        "-B",
         "-m",
         "py_compile",
         join(PLUGIN_DIR, "hooks", "read_guard.py"),
@@ -259,9 +260,11 @@ describe("aeolus-guard plugin validation", () => {
         join(PLUGIN_DIR, "hooks", "post_tool_guard.py"),
         join(PLUGIN_DIR, "hooks", "context_governor.py"),
         join(PLUGIN_DIR, "hooks", "verify_stop_guard.py"),
+        join(PLUGIN_DIR, "hooks", "session_start_hook.py"),
+        join(PLUGIN_DIR, "hooks", "post_invocation_hook.py"),
         join(PLUGIN_DIR, "hooks", "token_guard_config.py"),
       ],
-      { stdout: "pipe", stderr: "pipe" },
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } },
     );
     expect(pyCompile.exitCode).toBe(0);
 

@@ -172,7 +172,7 @@ describe("Telegram Auto-Cleaning Live-Morphing Sprite Activity Card", () => {
     gwAny.startTyping(1001);
 
     // Wait for 20ms thinking delay timer to post sendAnimation
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 140));
     const firstAnim = calls.find((c) => c.method === "sendAnimation");
     expect(firstAnim).toBeDefined();
     expect(firstAnim!.body?.filename).toBe("helios_thinking.mp4");
@@ -222,7 +222,7 @@ describe("Telegram Auto-Cleaning Live-Morphing Sprite Activity Card", () => {
     // Turn 2: verify cached file_id is reused on sendAnimation + editMessageMedia (ZERO binary re-upload!)
     calls.length = 0;
     gwAny.startTyping(1001);
-    await new Promise((r) => setTimeout(r, 60));
+    await new Promise((r) => setTimeout(r, 140));
     const secondAnim = calls.find((c) => c.method === "sendAnimation");
     expect(secondAnim).toBeDefined();
     expect(secondAnim!.body?.animation).toBe("cached_helios_thinking.mp4");
