@@ -44,6 +44,12 @@ import {
 } from "../store/cacheClock.js";
 import { resolveAgentTypeDefaults } from "../store/agentTypes.js";
 import {
+  parseAcpUsageReport,
+  syncAgyConversationMetadata,
+  type ParsedAcpUsageReport,
+} from "../store/agyConversations.js";
+import { extractLiveStepsFromToolCall, type LiveStepsSnapshot } from "./liveStepsCard.js";
+import {
   buildApprovalDetailPreview,
   classifyBlastRadius,
   type ApprovalDetailPreview,
@@ -172,6 +178,7 @@ export type BridgeEvent =
   | { type: "proactive_message"; message: BridgeMessage }
   | { type: "thought"; text: string; messageId?: string }
   | { type: "tool_call"; toolCall: AcpToolCall; delta?: ToolCallDelta; messageId?: string }
+  | { type: "live_steps"; steps: LiveStepsSnapshot; messageId?: string }
   | { type: "permission_request"; approval: PendingApproval }
   | { type: "permission_resolved"; approvalId: string; optionId: string | null; reason?: string }
   | {
@@ -968,6 +975,10 @@ export class RemoteAcpBridge {
       this.state.activity = "tool_use";
       this.state.statusNote = nextCall.title;
       this.emit({ type: "tool_call", toolCall: { ...nextCall }, delta, messageId: msg.id });
+      const liveSteps = extractLiveStepsFromToolCall(nextCall.title, nextCall.rawInput);
+      if (liveSteps) {
+        this.emit({ type: "live_steps", steps: liveSteps, messageId: msg.id });
+      }
       return;
     }
 
@@ -2007,6 +2018,52 @@ export class RemoteAcpBridge {
     } catch {
       return this.state.quota;
     }
+  }
+
+  /**
+   * Queries `agy acp 1.5.31`'s native zero-LLM-call `/usage` command when the live
+   * ACP session is idle, returning parsed cumulative token & refreshed quota telemetry.
+   */
+  async fetchAcpUsageReport(): Promise<ParsedAcpUsageReport | null> {
+    if (!this.client || !this.state.sessionId || this.isBusy()) return null;
+    try {
+      const beforeCount = this.state.messages.length;
+      const chunks: string[] = [];
+      const unsub = this.subscribe((ev) => {
+        if (ev.type === "delta" && ev.text) chunks.push(ev.text);
+      });
+      try {
+        await this.client.prompt(this.state.sessionId, "/usage");
+      } finally {
+        unsub();
+      }
+      const raw = chunks.join("").trim();
+      if (!raw) return null;
+      if (this.state.messages.length > beforeCount) {
+        const tail = this.state.messages[this.state.messages.length - 1];
+        if (tail?.role === "assistant" && tail.content.trim() === raw) {
+          this.state.messages.pop();
+        }
+      }
+      return parseAcpUsageReport(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Non-blocking sync of Aeolus session title/tags onto Antigravity's native local
+   * `ConversationService` HTTP API (safe no-op when LS env vars are absent).
+   */
+  syncNativeConversationMetadata(patch: {
+    title?: string;
+    tags?: string[];
+    pinned?: boolean;
+    starred?: boolean;
+  }): void {
+    const conversationId = this.state.sessionId ?? undefined;
+    if (!conversationId) return;
+    void syncAgyConversationMetadata({ conversationId, ...patch });
   }
 
   setPaused(paused: boolean, reason = "Paused remotely"): boolean {

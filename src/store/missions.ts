@@ -14,6 +14,8 @@ import { AEOLUS_DIR } from "./discovery.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 import { createWorktree, removeWorktree } from "./worktree.js";
+import { sharedStreamJsonPool, type StreamJsonWorkerOptions } from "../acp/streamJsonWorker.js";
+import { buildEphemeralAgySettings } from "./agySandboxSync.js";
 
 export const MISSIONS_FILENAME = "missions.json";
 export const MISSIONS_DIRNAME = "missions";
@@ -53,6 +55,8 @@ export interface MissionRecord {
   originCwd?: string;
   worktreePath?: string;
   worktreeBranch?: string;
+  /** Offload execution to Antigravity Cloud Remote Agents (`--remote-agent`). */
+  remoteAgent?: boolean;
   status: MissionStatus;
   maxSteps: number;
   currentStep: number;
@@ -183,16 +187,23 @@ export function parseStartMissionArgs(raw: string): {
   intervalMinutes: number;
   cwd?: string;
   worktree: boolean;
+  remoteAgent: boolean;
 } {
   let text = raw.trim();
   let maxSteps = DEFAULT_MAX_STEPS;
   let intervalMinutes = DEFAULT_INTERVAL_MINUTES;
   let cwd: string | undefined;
   let worktree = false;
+  let remoteAgent = false;
 
   if (/(?:^|\s)(?:--worktree|-w)(?=\s|$)/i.test(text)) {
     worktree = true;
     text = text.replace(/(?:^|\s)(?:--worktree|-w)(?=\s|$)/gi, " ");
+  }
+
+  if (/(?:^|\s)(?:--remote|--remote-agent)(?=\s|$)/i.test(text)) {
+    remoteAgent = true;
+    text = text.replace(/(?:^|\s)(?:--remote|--remote-agent)(?=\s|$)/gi, " ");
   }
 
   const stepsMatch = text.match(/(?:^|\s)--steps(?:=|\s+)(\d+)/i);
@@ -218,7 +229,7 @@ export function parseStartMissionArgs(raw: string): {
   }
 
   const goal = text.replace(/\s+/g, " ").trim();
-  return { goal, maxSteps, intervalMinutes, cwd, worktree };
+  return { goal, maxSteps, intervalMinutes, cwd, worktree, remoteAgent };
 }
 
 export function createMission(
@@ -227,6 +238,7 @@ export function createMission(
     title?: string;
     cwd?: string;
     worktree?: boolean;
+    remoteAgent?: boolean;
     maxSteps?: number;
     intervalMinutes?: number;
     now?: Date;
@@ -274,6 +286,7 @@ export function createMission(
     ...(originCwd ? { originCwd } : {}),
     ...(worktreePath ? { worktreePath } : {}),
     ...(worktreeBranch ? { worktreeBranch } : {}),
+    ...(input.remoteAgent ? { remoteAgent: true } : {}),
     status: "active",
     maxSteps,
     currentStep: 0,
@@ -751,7 +764,47 @@ export async function executeMissionStep(
   saveMissions(freshAll, dir);
   appendMissionJournal(fresh.id, checkpoint, dir);
 
+  if (fresh.status === "completed" || fresh.status === "failed" || fresh.status === "cancelled") {
+    sharedStreamJsonPool.close(`mission:${fresh.id}`);
+  }
+
   return { ok: true, mission: fresh, checkpoint };
+}
+
+/**
+ * Creates a persistent warm `agy --input-format stream-json --output-format stream-json`
+ * mission executor so multi-step missions keep a hot prompt cache across steps,
+ * apply scoped ephemeral `--settings` sandboxing, and honor `--remote-agent`.
+ */
+export function createWarmMissionExecutor(opts: {
+  model?: string;
+  effort?: string;
+  sandbox?: boolean;
+  timeoutMs?: number;
+  workerOpts?: Partial<StreamJsonWorkerOptions>;
+} = {}): MissionStepExecutor {
+  return async (prompt, mission) => {
+    const cwd = mission.cwd ?? process.cwd();
+    const ephemeralSettings = buildEphemeralAgySettings({
+      cwd,
+      sandbox: opts.sandbox ?? true,
+    });
+    const worker = sharedStreamJsonPool.getOrCreate(`mission:${mission.id}`, {
+      cwd,
+      model: opts.model,
+      effort: opts.effort,
+      sandbox: opts.sandbox ?? true,
+      remoteAgent: mission.remoteAgent,
+      ephemeralSettings,
+      ...opts.workerOpts,
+    });
+    const res = await worker.sendTurn(prompt, opts.timeoutMs ?? 180_000);
+    return {
+      ok: res.ok,
+      text: res.response,
+      error: res.error,
+    };
+  };
 }
 
 export async function tickDueMissions(opts: {
@@ -898,6 +951,7 @@ export function formatMissionDetail(mission: MissionRecord): string {
     `• Status: ${statusBadge(mission.status)} (${mission.currentStep}/${mission.maxSteps} steps · every ${mission.intervalMinutes}m)`,
     `• Goal: ${mission.goal}`,
     ...(mission.cwd ? [`• Workspace: \`${mission.cwd}\``] : []),
+    ...(mission.remoteAgent ? [`• Execution: ☁ Antigravity Remote Agent (\`--remote-agent\`)`] : []),
     ...(mission.blockerQuestion ? [`• ❓ Blocker: ${mission.blockerQuestion}`] : []),
     ...(mission.lastError ? [`• ⚠ Note: ${mission.lastError}`] : []),
   ];
@@ -943,6 +997,7 @@ export function applyMissionCommand(
         intervalMinutes: parsed.intervalMinutes,
         cwd: parsed.cwd ?? opts?.cwd,
         worktree: parsed.worktree,
+        remoteAgent: parsed.remoteAgent,
       },
       { dir },
     );
@@ -955,6 +1010,7 @@ export function applyMissionCommand(
       message: [
         `🚀 **Mission started** [\`${m.id}\`] — **${m.title}**`,
         ...(m.worktreeBranch ? [`• Isolated worktree: \`${m.worktreeBranch}\` (live branch stays untouched!)`] : []),
+        ...(m.remoteAgent ? [`• Execution: ☁ Antigravity Cloud Remote Agent (\`--remote-agent\`)`] : []),
         `• Budget: ${m.maxSteps} steps · cadence: every ${m.intervalMinutes}m (runs on first-party \`agy\` quota whenever idle)`,
         `• Respects \`/pause\` ESTOP instantly. Track with \`/mission status ${m.id}\`.`,
       ].join("\n"),

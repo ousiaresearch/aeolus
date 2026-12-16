@@ -34,6 +34,8 @@ import { applyVoiceCommand } from "../store/voice.js";
 import type { RemoteAcpBridge } from "./acpBridge.js";
 import { CallbackStore } from "./callbackStore.js";
 import { parseSendFileDirectives, resolveSafeOutboundFile } from "./fileTransfer.js";
+import { formatLiveStepsCard } from "./liveStepsCard.js";
+import { buildImaginePrompt } from "../store/memory.js";
 import { PairingStore } from "./pairing.js";
 import {
   isEstopActive,
@@ -712,7 +714,34 @@ export class DiscordGateway implements RemoteChannelGateway {
         await this.sendMessage(channelId, "🛑 Global ESTOP is active. Use `/unpause` in a DM to resume.");
         return;
       }
-      const res = await this.opts.bridge.sendPrompt(text);
+      let liveStepsMsgId: string | null = null;
+      let liveStepsStartedAt = Date.now();
+      let liveStepsUpdateChain: Promise<void> = Promise.resolve();
+      const unsubSteps = this.opts.bridge.subscribe((ev) => {
+        if (ev.type !== "live_steps") return;
+        const card = formatLiveStepsCard(ev.steps, {
+          elapsedMs: Date.now() - liveStepsStartedAt,
+        });
+        liveStepsUpdateChain = liveStepsUpdateChain.then(async () => {
+          if (!liveStepsMsgId) {
+            const created = await this.api<{ id?: string }>("POST", `/channels/${channelId}/messages`, {
+              body: { content: this.scrub(card).slice(0, 1950) },
+            });
+            if (created.ok && created.data?.id) liveStepsMsgId = String(created.data.id);
+          } else {
+            await this.api("PATCH", `/channels/${channelId}/messages/${liveStepsMsgId}`, {
+              body: { content: this.scrub(card).slice(0, 1950) },
+            });
+          }
+        });
+      });
+      let res: Awaited<ReturnType<RemoteAcpBridge["sendPrompt"]>>;
+      try {
+        res = await this.opts.bridge.sendPrompt(text);
+      } finally {
+        unsubSteps();
+        await liveStepsUpdateChain.catch(() => {});
+      }
       if (!res.ok) {
         await this.sendMessage(channelId, `⚠ ${res.error ?? "Turn failed"}`);
         return;
@@ -897,6 +926,53 @@ export class DiscordGateway implements RemoteChannelGateway {
         if (!(await requireDm("Presence settings"))) return true;
         await this.sendMessage(channelId, applyPresenceCommand(arg, { dir }).message);
         return true;
+      case "/imagine": {
+        if (!arg) {
+          await this.sendMessage(channelId, "🎨 Usage: `/imagine <brief> [--provider native|openai|fal]` (zero-key native Nano Banana by default).");
+          return true;
+        }
+        const built = buildImaginePrompt(arg);
+        await this.sendMessage(channelId, built.provider === "native" ? "🎨 Generating image via native `agy` Nano Banana…" : `🎨 Generating image via \`${built.provider}\`…`);
+        const res = await this.opts.bridge.sendPrompt(built.prompt);
+        if (res.ok && res.assistantText.trim()) {
+          const parsed = parseSendFileDirectives(res.assistantText);
+          if (parsed.cleanText.trim()) await this.sendMessage(channelId, parsed.cleanText.trim());
+          for (const f of parsed.files.slice(0, 4)) {
+            const resolved = resolveSafeOutboundFile(f.path, { cwd: snap.cwd, sessionId: snap.sessionId, maxBytes: 10 * 1024 * 1024 });
+            if (resolved.ok) {
+              await this.sendMessage(channelId, f.caption ? this.scrub(f.caption) : "", {
+                file: { filename: resolved.filename, content: resolved.bytes, mimeType: resolved.mimeType },
+              });
+            }
+          }
+        } else if (!res.ok) {
+          await this.sendMessage(channelId, `⚠ ${res.error ?? "Image generation failed"}`);
+        }
+        return true;
+      }
+      case "/swarm": {
+        const prompt = arg
+          ? `Coordinate a native Antigravity /swarm for: ${arg}\nUse the native \`swarm\` tool (workspace:"share" for parallel editors) and summarize worker states.`
+          : `Check active native /swarm status using \`swarm\` action="status".`;
+        await this.sendMessage(channelId, arg ? "🐝 Launching native `agy` `/swarm`…" : "🐝 Checking `/swarm` status…");
+        const res = await this.opts.bridge.sendPrompt(prompt);
+        if (res.ok && res.assistantText.trim()) await this.sendMessage(channelId, res.assistantText.trim());
+        else if (!res.ok) await this.sendMessage(channelId, `⚠ ${res.error ?? "Swarm command failed"}`);
+        return true;
+      }
+      case "/workflow": {
+        if (!arg) {
+          await this.sendMessage(channelId, "⚙ Usage: `/workflow <multi-file audit or staged pipeline task>`");
+          return true;
+        }
+        await this.sendMessage(channelId, "⚙ Launching native `agy` `run_workflow`…");
+        const res = await this.opts.bridge.sendPrompt(
+          `Use Antigravity's native \`run_workflow\` tool to orchestrate:\n${arg}`,
+        );
+        if (res.ok && res.assistantText.trim()) await this.sendMessage(channelId, res.assistantText.trim());
+        else if (!res.ok) await this.sendMessage(channelId, `⚠ ${res.error ?? "Workflow failed"}`);
+        return true;
+      }
       default:
         return false;
     }

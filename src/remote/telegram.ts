@@ -115,7 +115,7 @@ import {
   synthesizeSpeech,
   VOICE_FLOW_WINDOW_MS,
 } from "../store/voice.js";
-import { buildIdentitySystemPromptAppend } from "../store/memory.js";
+import { buildIdentitySystemPromptAppend, buildImaginePrompt } from "../store/memory.js";
 import {
   buildFirstBreathGreeting,
   commitPendingHatch,
@@ -3553,6 +3553,54 @@ export class TelegramGateway {
         threadOpt,
       );
       this.enqueuePrompt(route, buildLoopTickPrompt(state), { isLoopTick: true });
+      return;
+    }
+
+    if (cmd === "/imagine") {
+      if (!arg) {
+        await this.sendTextSafe(
+          chatId,
+          "🎨 Usage: `/imagine <prompt> [--provider native|openai|fal]`\nDefaults to zero-key native `agy` Nano Banana (`image-generator`).",
+          threadOpt,
+        );
+        return;
+      }
+      const built = buildImaginePrompt(arg);
+      await this.sendTextSafe(
+        chatId,
+        built.provider === "native"
+          ? "🎨 Generating image via native `agy` Nano Banana…"
+          : `🎨 Generating image via \`${built.provider}\`…`,
+        threadOpt,
+      );
+      this.enqueuePrompt(route, built.prompt, { recordForRetry: true });
+      return;
+    }
+
+    if (cmd === "/swarm") {
+      const prompt = arg
+        ? `Coordinate a native Antigravity /swarm for: ${arg}\nUse the native \`swarm\` tool (workspace:"share" for parallel editors) and summarize worker status & models cleanly.`
+        : `Check the active native /swarm status using \`swarm\` action="status" and report each worker's state and model.`;
+      await this.sendTextSafe(chatId, arg ? "🐝 Launching native `agy` `/swarm`…" : "🐝 Checking `/swarm` status…", threadOpt);
+      this.enqueuePrompt(route, prompt, { recordForRetry: true });
+      return;
+    }
+
+    if (cmd === "/workflow") {
+      if (!arg) {
+        await this.sendTextSafe(
+          chatId,
+          "⚙ Usage: `/workflow <multi-file audit, fan-out, or staged pipeline task>`",
+          threadOpt,
+        );
+        return;
+      }
+      await this.sendTextSafe(chatId, "⚙ Launching native `agy` `run_workflow`…", threadOpt);
+      this.enqueuePrompt(
+        route,
+        `Use Antigravity's native \`run_workflow\` tool (reading the \`run-workflow\` skill first if needed) to orchestrate:\n${arg}`,
+        { recordForRetry: true },
+      );
       return;
     }
 

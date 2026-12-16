@@ -92,6 +92,7 @@ import {
   distillSessionFacts,
   readIdentityFileText,
   writeSessionHandoff,
+  buildImaginePrompt,
 } from "../store/memory.js";
 import {
   buildFirstBreathGreeting,
@@ -928,6 +929,38 @@ export async function dispatchSlashCommand(
       });
     })();
     return { handled: true };
+  }
+  if (lower === "/imagine") {
+    if (!arg) {
+      showToast("Usage: /imagine <image brief> [--provider native|openai|fal]", "info");
+      return { handled: true };
+    }
+    const built = buildImaginePrompt(arg);
+    showToast(
+      built.provider === "native"
+        ? "🎨 Generating image via native agy image-generator (Nano Banana)…"
+        : `🎨 Generating image via ${built.provider}…`,
+      "info",
+    );
+    return { handled: false, forwardPrompt: built.prompt };
+  }
+  if (lower === "/swarm") {
+    const prompt = arg
+      ? `Coordinate a native Antigravity /swarm for: ${arg}\nUse the native \`swarm\` tool (workspace:"share" for parallel editors, clear briefs) and keep me updated.`
+      : `Inspect active native /swarm status using \`swarm\` action="status" and summarize worker states and models.`;
+    showToast("🐝 Forwarding to native agy /swarm…", "info");
+    return { handled: false, forwardPrompt: prompt };
+  }
+  if (lower === "/workflow") {
+    if (!arg) {
+      showToast("Usage: /workflow <multi-file or staged pipeline goal>", "info");
+      return { handled: true };
+    }
+    showToast("⚙ Launching native agy run_workflow…", "info");
+    return {
+      handled: false,
+      forwardPrompt: `Read the \`run-workflow\` skill if needed and orchestrate this task using Antigravity's native \`run_workflow\` tool:\n${arg}`,
+    };
   }
   if (lower === "/plan") {
     if (!arg) {

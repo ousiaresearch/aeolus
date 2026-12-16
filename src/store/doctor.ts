@@ -658,7 +658,7 @@ export async function runDoctorAutoFix(
       status: res.exitCode === 0 ? "fixed" : "failed",
       detail:
         res.exitCode === 0
-          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (8 built-in tools)`
+          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (28 built-in tools)`
           : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
     });
   } else {
@@ -667,6 +667,27 @@ export async function runDoctorAutoFix(
       label: "Built-In aeolus-tools MCP Server",
       status: "skipped",
       detail: "Already registered",
+    });
+  }
+
+  // 5. Compact idle saved agy conversations safely (preserves backups)
+  try {
+    const cmpRes = await runCommand(["agy", "conversations", "compact"]);
+    actions.push({
+      id: "conversations_compact",
+      label: "Compact Idle Conversations",
+      status: cmpRes.exitCode === 0 ? "fixed" : "skipped",
+      detail:
+        cmpRes.exitCode === 0
+          ? ((cmpRes.stdout || "Compacted idle agy conversations").trim().split("\n")[0] ?? "Compacted")
+          : `Skipped (exit ${cmpRes.exitCode})`,
+    });
+  } catch {
+    actions.push({
+      id: "conversations_compact",
+      label: "Compact Idle Conversations",
+      status: "skipped",
+      detail: "agy CLI unavailable",
     });
   }
 
