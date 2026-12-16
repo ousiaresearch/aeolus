@@ -1,6 +1,6 @@
 {
   "name": "aeolus",
-  "version": "0.2.0-rc3",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
   "type": "module",

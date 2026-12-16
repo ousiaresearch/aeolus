@@ -5,7 +5,7 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
-## [0.2.0] — Pre-Release Polish & Stable Release Candidate
+## [0.2.0] — Living Companion, 29-Tool Hub & Deep Native `agy` Integration
 
 ### Added
 - **Living Companion Embodiment (`/embody`, `/sprite`, MCP Tool #29 `aeolus_embody_compile`):**
