@@ -98,10 +98,11 @@ const SUPERVISED_DAEMON_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   },
 ];
 
-const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string; shellOnly?: boolean }> = [
   {
     re: /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/(?:\s|$|\*)|~(?:\s|\/|$)|\$HOME(?:\s|\/|$))/,
     reason: "Catastrophic recursive delete targeting root or home directory",
+    shellOnly: true,
   },
   {
     re: /(?:^|[\s'"`])(?:~\/|\/[^\s'"`]*\/)?\.hermes\/(?:\.env|auth\.json|credentials(?:\/|$))/i,
@@ -122,22 +123,27 @@ const HARD_DENY_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   {
     re: /\b(?:curl|wget)\b[^\n|]{1,200}\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/i,
     reason: "Piping remote script directly into shell is unsafe",
+    shellOnly: true,
   },
   {
     re: /\beval\s+["'`]?\$\(\s*(?:curl|wget)\b/i,
     reason: "Evaluating downloaded remote script directly is unsafe",
+    shellOnly: true,
   },
   {
     re: /\bsudo\s+[^\n]*-S\b/i,
     reason: "Piping passwords into sudo -S is prohibited",
+    shellOnly: true,
   },
   {
     re: /(?::\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:|mkfs\.|dd\s+if=.*of=\/dev\/)/i,
     reason: "Destructive system/disk command detected",
+    shellOnly: true,
   },
   {
     re: /\b(?:curl|wget)\b[^\n]*(?:(?:-d|--data(?:-[a-z]+)?|-F|--form|-T|--upload-file|--post-file)\s*=?\s*[^\s]*?(?:\$\{?[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]*\}?|@(?:~\/|\/[^\s]*)?(?:\.env(?:\.|\s|['"]|$)|\.ssh\/id_|telegram\.token|discord\.token|remote\.json|tool-secrets\.json|webhooks\.json|mcp_config\.json)))/i,
     reason: "Outbound upload of secret variable or credential file via curl/wget is prohibited",
+    shellOnly: true,
   },
 ];
 
@@ -344,19 +350,27 @@ function serializeRequestSummary(request: AcpPermissionRequest): {
       isShellCommand = true;
     } else {
       body = JSON.stringify(raw);
-      const targetPath = obj.Path ?? obj.TargetFile ?? obj.file_path ?? obj.path;
+      const argObj =
+        obj.Arguments && typeof obj.Arguments === "object" && !Array.isArray(obj.Arguments)
+          ? (obj.Arguments as Record<string, unknown>)
+          : obj;
+      const targetPath = argObj.Path ?? argObj.TargetFile ?? argObj.file_path ?? argObj.path;
       const hasFileBody =
-        "Replacement" in obj ||
-        "Content" in obj ||
-        "Edits" in obj ||
-        "CodeContent" in obj ||
-        "ReplacementContent" in obj ||
-        "ReplacementChunks" in obj;
+        "Replacement" in argObj ||
+        "Content" in argObj ||
+        "content" in argObj ||
+        "Edits" in argObj ||
+        "CodeContent" in argObj ||
+        "ReplacementContent" in argObj ||
+        "ReplacementChunks" in argObj;
       const kindStr = `${title} ${request.toolCall.kind ?? ""}`.toLowerCase();
-      if (
+      if (/\b(?:run_command|bash|shell|terminal)\b/.test(kindStr)) {
+        isShellCommand = true;
+      } else if (
         typeof targetPath === "string" &&
         targetPath.trim().length > 0 &&
-        (hasFileBody || /(write_file|edit_file|replace_file|multi_replace|create_file|patch)/.test(kindStr))
+        (hasFileBody ||
+          /(write_file|edit_file|replace_file|multi_replace|create_file|patch|aeolus_notes|aeolus_journal)/.test(kindStr))
       ) {
         fileMutationTarget = targetPath.trim();
       }
@@ -437,7 +451,10 @@ export function staticScreenPermission(
   }
 
   // 3. Hardline always-on blocklist (raw + quote-normalized variants)
+  //    Shell-execution rules (curl|sh, rm -rf /, eval, etc.) apply only to shell commands so
+  //    writing documentation or MCP notes that mention `curl | sh` never false-positives.
   for (const rule of HARD_DENY_PATTERNS) {
+    if (rule.shellOnly && !isShellCommand) continue;
     if (rule.re.test(hardDenySurface) || (isShellCommand && rule.re.test(normalizedBody))) {
       return {
         decision: "deny",
