@@ -297,6 +297,12 @@ describe("Living Telegram presence (listening fallback + celebrating milestone f
       writeFileSync(join(spritesDir, "helios_celebrating.mp4"), Buffer.from("fake-celebrating-mp4"));
 
       expect(formatSpriteActivityCaption("listening")).toBe("🎙 Listening…");
+      expect(
+        formatSpriteActivityCaption(
+          "working",
+          "_Milestones (2/4)_ `████░░░░`\n> ✓ Step 1\n> ▸ Step 2\n\n_Working…_\n> ▸ `read_file`",
+        ),
+      ).toBe("☀ Working…\n_Milestones (2/4)_ `████░░░░`\n> ✓ Step 1\n> ▸ Step 2\n\n> ▸ `read_file`");
       const fallback = resolveSpriteAssetWithFallback("listening", "thinking", { profileDir });
       expect(fallback?.state).toBe("thinking");
 

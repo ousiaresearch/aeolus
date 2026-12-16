@@ -478,6 +478,7 @@ export function findFfmpegBinary(): string | null {
     try {
       for (const entry of readdirSync(hermesTools)) {
         if (entry.startsWith("ffmpeg")) {
+          candidates.push(join(hermesTools, entry, "bin", "ffmpeg"));
           candidates.push(join(hermesTools, entry, "ffmpeg"));
         }
       }
