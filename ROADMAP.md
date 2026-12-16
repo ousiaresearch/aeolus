@@ -1,6 +1,6 @@
 # Aeolus — Product & Architecture Roadmap
 
-> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc2`) and upcoming explorations.
+> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc3`) and upcoming explorations.
 
 ---
 
@@ -68,7 +68,7 @@
 
 ---
 
-## Phase 5 (Shipped in `v0.2.0-rc1` → `v0.2.0-rc2`) — First-Party Brain, 28-Tool MCP Hub, Deep Recall, Autonomous Missions & Deep Native `agy 1.5.31` Integration
+## Phase 5 (Shipped in `v0.2.0-rc1` → `v0.2.0-rc3`) — First-Party Brain, 29-Tool MCP Hub, Deep Recall, Autonomous Missions, Native `agy 1.5.31` & Companion Embodiment
 
 All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** with **zero extra runtime npm dependencies**, while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
 
@@ -89,6 +89,11 @@ All reasoning, coding, dreaming, and proactive presence stay **100% on first-par
 - **Wave 2 — Full Hook Lifecycle, Bundled Plugin Ecosystem & OS Sandbox Sync:** Added `SessionStart` + `PostInvocation` hooks, bundled `aeolus-tools` MCP config + 5 specialist subagents + `aeolus-watch` App sidecar inside `plugins/aeolus-guard/` (passing `agy plugin validate --strict`), `aeolus init --import-plugins claude|gemini`, and `.aeolus/policy.json` → `agy` OS sandbox `settings.json` sync (`aeolus sandbox [--dry-run]`) + ephemeral `--settings`.
 - **Wave 3 — Live Mobile Orchestration & `ConversationService` Sync:** Live `update_steps` progress cards streaming onto Discord and Mobile Web PWA (`#liveStepsBar`), `/swarm` & `/workflow` dispatch across all channels, and loopback-guarded native `ConversationService` title/tag sync with Antigravity Desktop.
 - **Wave 4 — Remote Mic, Cloud Missions, `OSC 9;4` & `ui://` MCP Apps:** `aeolus remote mic` (`agy mic-serve` SSH tunnel helper), `--remote` (`--remote-agent`) cloud mission delegation, `OSC 9;4` native terminal progress bars (`AGY_CLI_OSC94`-aware), and `ui://aeolus/briefing` & `ui://aeolus/missions` interactive MCP Apps resources.
+
+### The `v0.2.0-rc3` Living Companion Embodiment & Telegram Polish
+- **One-Command `/embody` Pipeline (`aeolus embody`, `/embody`, MCP Tool #29 `aeolus_embody_compile`, bundled `embody` skill):** Zero-dependency pure-TS 2×2 sprite slicer, background normalizer, centerline/baseline aligner (with parabolic jump arcs), lossless PNG sheet + looping GIF89a encoder (plus automatic `ffmpeg` H.264 `.mp4`), and atomic `manifest.json` sync — all on first-party `agy` quota.
+- **Auto-Cleaning Live-Morphing Telegram Activity Card (`/sprite`):** Single inline card that morphs live (`listening` on voice notes / `thinking` → `working` with fused `_Milestones (k/n)_` progress bar via `editMessageMedia` + cached `file_id`), auto-deletes when prose lands, and flashes a silent auto-cleaning `celebrating` leap on `/goal` & `/mission` wins.
+- **Persistent Private-DM YOLO, MCP Dedupe & Guardian Scoping:** Private-DM `/yolo` persists cleanly across daemon restarts (`telegramPrivateDmYolo`) while enforcing strict non-YOLO isolation in shared groups; `aeolus plugin install` & `aeolus doctor --fix` automatically deduplicate global vs bundled `aeolus-tools` MCP entries; Guardian file-mutation hard-deny rules scope to target file paths so source-code edits never false-trigger.
 
 ---
 

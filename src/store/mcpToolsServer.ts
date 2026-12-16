@@ -70,7 +70,7 @@ import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
  */
 
 export const AEOLUS_MCP_SERVER_NAME = "aeolus-tools";
-export const AEOLUS_MCP_SERVER_VERSION = "0.2.0-rc2";
+export const AEOLUS_MCP_SERVER_VERSION = "0.2.0-rc3";
 
 export interface McpToolDefinition {
   name: string;
