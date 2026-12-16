@@ -377,7 +377,7 @@ const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 export const TELEGRAM_BOT_COMMANDS = [
   { command: "help", description: "Show grouped command reference" },
   { command: "status", description: "Session, context, cache, quotas & quick actions" },
-  { command: "quota", description: "Live Gemini & Claude/GPT dual-pool headroom" },
+  { command: "quota", description: "Live Gemini & Claude/GPT pools + autopilot floor" },
   { command: "usage", description: "Dual-pool quota + session context/cache stats" },
   { command: "context", description: "Context window, pin thresholds & cache warmth" },
   { command: "compress", description: "Compact session context (alias: /compact)" },
@@ -420,7 +420,10 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "journal", description: "Companion journal, voice-to-vault & habit streaks" },
   { command: "people", description: "People cards & open commitments continuity graph" },
   { command: "flow", description: "Event-driven automation flows (watch/webhook/mission -> actions)" },
-  { command: "quota", description: "Smart first-party agy quota floor & pool autopilot" },
+  { command: "imagine", description: "Generate an image on zero-key native agy Nano Banana" },
+  { command: "swarm", description: "Coordinate parallel native agy /swarm agents" },
+  { command: "workflow", description: "Run a native agy multi-stage Python workflow" },
+  { command: "council", description: "Convene a multi-specialist council deliberation" },
   { command: "pack", description: "Browse, inspect, install & export Specialist Packs" },
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
@@ -895,7 +898,11 @@ export class TelegramGateway {
   } | null = null;
   private spriteTurnGen = 0;
   private spriteFileIds = new SpriteFileIdCache();
-  private celebrateTimers = new Set<ReturnType<typeof setTimeout>>();
+  private celebrateTimers = new Set<{
+    timer: ReturnType<typeof setTimeout>;
+    chatId: number;
+    msgId: number;
+  }>();
   private progressBuried = false;
   private progressLastSentAt = 0;
   private progressSteps: Array<{ title: string; status: string }> = [];
@@ -1174,8 +1181,17 @@ export class TelegramGateway {
     this.pollAbort?.abort();
     this.pollAbort = null;
     this.stopTyping();
-    for (const t of this.celebrateTimers) {
-      clearTimeout(t);
+    if (this.progressMessageId !== null && this.activeRoute) {
+      const chatId = this.activeRoute.chatId;
+      const oldId = this.progressMessageId;
+      this.progressMessageId = null;
+      this.progressIsAnimation = false;
+      this.progressSpriteState = null;
+      void this.deleteMessageSafe(chatId, oldId);
+    }
+    for (const entry of this.celebrateTimers) {
+      clearTimeout(entry.timer);
+      void this.deleteMessageSafe(entry.chatId, entry.msgId);
     }
     this.celebrateTimers.clear();
     this.promptQueue = [];
@@ -1515,6 +1531,7 @@ export class TelegramGateway {
   private async retireProgressBubble(chatId: number): Promise<void> {
     this.clearThinkingSpriteTimer();
     this.pendingSpriteUpdate = null;
+    this.spriteTurnGen += 1;
     if (this.progressMessageId === null) return;
     const oldId = this.progressMessageId;
     this.progressMessageId = null;
@@ -1544,31 +1561,42 @@ export class TelegramGateway {
     const asset = resolveSpriteAsset(state, { profileDir, workspaceDir: snap.cwd });
     if (!asset) return false;
 
-    const captionMd = formatSpriteActivityCaption(state, detailMarkdown, 900);
-    const captionHtml = buildTelegramStreamingPreview(captionMd, 1000, "").html || escapeTelegramHtml(captionMd).slice(0, 1000);
+    const captionMd = formatSpriteActivityCaption(state, detailMarkdown, 820, asset.sigil ?? "☀");
+    const renderedHtml = buildTelegramStreamingPreview(captionMd, 960, "").html || escapeTelegramHtml(captionMd);
+    const captionPlain = captionMd.slice(0, 1000);
+    const useHtml = renderedHtml.length <= 1024;
+    const captionPayload = useHtml ? renderedHtml : captionPlain;
+    const parseModeObj = useHtml ? { parse_mode: "HTML" as const } : {};
     const cachedFileId = this.spriteFileIds.get(asset);
     this.spriteMorphInFlight = true;
     try {
       // Case 1: No card open yet -> sendAnimation (silent, cached file_id or multipart upload)
       if (this.progressMessageId === null) {
-        const body: Record<string, unknown> = {
-          chat_id: chatId,
-          ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
-          caption: captionHtml,
-          parse_mode: "HTML",
-          disable_notification: true,
+        const sendOnce = async (useCache: boolean, plainFallback: boolean) => {
+          const body: Record<string, unknown> = {
+            chat_id: chatId,
+            ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+            caption: plainFallback ? captionPlain : captionPayload,
+            ...(plainFallback ? {} : parseModeObj),
+            disable_notification: true,
+          };
+          if (useCache && cachedFileId) {
+            body.animation = cachedFileId;
+          } else {
+            body.content = new Uint8Array(readFileSync(asset.path));
+            body.filename = asset.filename;
+            body.mimeType = asset.mimeType;
+          }
+          return this.api<{ message_id: number; animation?: { file_id?: string } }>("sendAnimation", body);
         };
-        if (cachedFileId) {
-          body.animation = cachedFileId;
-        } else {
-          body.content = new Uint8Array(readFileSync(asset.path));
-          body.filename = asset.filename;
-          body.mimeType = asset.mimeType;
+        let res = await sendOnce(Boolean(cachedFileId), false);
+        if (!res.ok && cachedFileId && !/parse entities/i.test(res.description ?? "")) {
+          this.spriteFileIds.delete(asset);
+          res = await sendOnce(false, false);
         }
-        const res = await this.api<{ message_id: number; animation?: { file_id?: string } }>(
-          "sendAnimation",
-          body,
-        );
+        if (!res.ok && /parse entities/i.test(res.description ?? "")) {
+          res = await sendOnce(Boolean(this.spriteFileIds.get(asset)), true);
+        }
         if (!res.ok || !res.result?.message_id) return false;
         const msgId = res.result.message_id;
         if (res.result.animation?.file_id) {
@@ -1591,12 +1619,19 @@ export class TelegramGateway {
         const msgId = this.progressMessageId;
         // Same state -> update ONLY caption so animation loops smoothly without restarting!
         if (this.progressSpriteState === state) {
-          const capRes = await this.api("editMessageCaption", {
+          let capRes = await this.api("editMessageCaption", {
             chat_id: chatId,
             message_id: msgId,
-            caption: captionHtml,
-            parse_mode: "HTML",
+            caption: captionPayload,
+            ...parseModeObj,
           });
+          if (!capRes.ok && /parse entities/i.test(capRes.description ?? "")) {
+            capRes = await this.api("editMessageCaption", {
+              chat_id: chatId,
+              message_id: msgId,
+              caption: captionPlain,
+            });
+          }
           if (!capRes.ok && /message is not modified/i.test(capRes.description ?? "")) {
             return true;
           }
@@ -1604,28 +1639,37 @@ export class TelegramGateway {
         }
 
         // Different state (e.g. thinking -> working) -> live-morph in place via editMessageMedia!
-        const mediaBody: Record<string, unknown> = {
-          chat_id: chatId,
-          message_id: msgId,
-        };
-        if (cachedFileId) {
-          mediaBody.media = {
-            type: "animation",
-            media: cachedFileId,
-            caption: captionHtml,
-            parse_mode: "HTML",
+        const morphOnce = async (useCache: boolean, plainFallback: boolean) => {
+          const cap = plainFallback ? captionPlain : captionPayload;
+          const pm = plainFallback ? {} : parseModeObj;
+          const mediaBody: Record<string, unknown> = {
+            chat_id: chatId,
+            message_id: msgId,
           };
-        } else {
-          mediaBody.content = new Uint8Array(readFileSync(asset.path));
-          mediaBody.filename = asset.filename;
-          mediaBody.mimeType = asset.mimeType;
-          mediaBody.caption = captionHtml;
-          mediaBody.parse_mode = "HTML";
+          if (useCache && cachedFileId) {
+            mediaBody.media = {
+              type: "animation",
+              media: cachedFileId,
+              caption: cap,
+              ...pm,
+            };
+          } else {
+            mediaBody.content = new Uint8Array(readFileSync(asset.path));
+            mediaBody.filename = asset.filename;
+            mediaBody.mimeType = asset.mimeType;
+            mediaBody.caption = cap;
+            Object.assign(mediaBody, pm);
+          }
+          return this.api<{ message_id?: number; animation?: { file_id?: string } }>("editMessageMedia", mediaBody);
+        };
+        let morphRes = await morphOnce(Boolean(cachedFileId), false);
+        if (!morphRes.ok && cachedFileId && !/parse entities/i.test(morphRes.description ?? "")) {
+          this.spriteFileIds.delete(asset);
+          morphRes = await morphOnce(false, false);
         }
-        const morphRes = await this.api<{ message_id?: number; animation?: { file_id?: string } }>(
-          "editMessageMedia",
-          mediaBody,
-        );
+        if (!morphRes.ok && /parse entities/i.test(morphRes.description ?? "")) {
+          morphRes = await morphOnce(Boolean(this.spriteFileIds.get(asset)), true);
+        }
         if (morphRes.ok) {
           if (morphRes.result?.animation?.file_id) {
             this.spriteFileIds.set(asset, morphRes.result.animation.file_id);
@@ -1672,7 +1716,7 @@ export class TelegramGateway {
       const asset = resolveSpriteAsset("celebrating", { profileDir, workspaceDir: snap.cwd });
       if (!asset) return;
 
-      const captionMd = formatSpriteActivityCaption("celebrating", detailText ? this.scrub(detailText) : undefined, 260);
+      const captionMd = formatSpriteActivityCaption("celebrating", detailText ? this.scrub(detailText) : undefined, 260, asset.sigil ?? "☀");
       const captionHtml =
         buildTelegramStreamingPreview(captionMd, 260, "").html || escapeTelegramHtml(captionMd).slice(0, 260);
       const cached = this.spriteFileIds.get(asset);
@@ -1697,11 +1741,15 @@ export class TelegramGateway {
       }
       const msgId = res.result?.message_id;
       if (typeof msgId === "number") {
-        const timer = setTimeout(() => {
-          this.celebrateTimers.delete(timer);
-          void this.api("deleteMessage", { chat_id: chatId, message_id: msgId }).catch(() => {});
-        }, cfg.celebrateMs);
-        this.celebrateTimers.add(timer);
+        const entry = {
+          chatId,
+          msgId,
+          timer: setTimeout(() => {
+            this.celebrateTimers.delete(entry);
+            void this.api("deleteMessage", { chat_id: chatId, message_id: msgId }).catch(() => {});
+          }, cfg.celebrateMs),
+        };
+        this.celebrateTimers.add(entry);
       }
     } catch {
       // non-fatal celebratory flash error
@@ -1880,6 +1928,11 @@ export class TelegramGateway {
     const dir = this.getProfileDir();
     const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
     try {
+      void this.api("sendChatAction", {
+        chat_id: chatId,
+        ...(opts?.threadId !== undefined ? { message_thread_id: opts.threadId } : {}),
+        action: "record_voice",
+      }).catch(() => {});
       const synth = await synthFn(text, { dir });
       if (!synth.ok) {
         return { ok: false, error: synth.error };
@@ -2213,11 +2266,12 @@ export class TelegramGateway {
       if (this.activeTurnWasVoice) {
         this.lastVoiceInputAtByChat.set(route.chatId, Date.now());
       }
+      await this.retireProgressBubble(route.chatId);
       this.resetStreamState();
-      this.startTyping(route.chatId, route.threadId);
       try {
         await this.ensureSessionForRoute(route);
         await this.bridgeEventQueue;
+        await this.retireProgressBubble(route.chatId);
         this.resetStreamState();
         const isCompactCmd = /^\/(?:compact|compress)(?:\s|$)/i.test(text.trim());
         const hardCheck =
@@ -2235,6 +2289,7 @@ export class TelegramGateway {
             compactTimeoutMs: 60_000,
           });
           await this.bridgeEventQueue;
+          await this.retireProgressBubble(route.chatId);
           this.resetStreamState();
           if (!compactRes.ok) {
             await this.sendTextSafe(
@@ -2259,6 +2314,7 @@ export class TelegramGateway {
             );
             await this.opts.bridge.sendPrompt("/compact");
             await this.bridgeEventQueue;
+            await this.retireProgressBubble(route.chatId);
             this.resetStreamState();
           } else {
             const activeSid = this.opts.bridge.getSnapshot().sessionId ?? route.key;
@@ -2285,6 +2341,7 @@ export class TelegramGateway {
             }
           }
         }
+        this.startTyping(route.chatId, route.threadId);
         const res = await this.opts.bridge.sendPrompt(
           text,
           audio && audio.length > 0 ? { audio } : undefined,
@@ -2293,6 +2350,7 @@ export class TelegramGateway {
         await this.bridgeEventQueue;
         this.stopTyping();
         if (!res.ok && res.error) {
+          await this.retireProgressBubble(route.chatId);
           if (this.streamMessageId !== null && !this.streamHasProse) {
             await this.deleteMessageSafe(route.chatId, this.streamMessageId);
           }
@@ -2377,6 +2435,7 @@ export class TelegramGateway {
       } catch (err) {
         await this.bridgeEventQueue;
         this.stopTyping();
+        await this.retireProgressBubble(route.chatId);
         if (this.streamMessageId !== null && !this.streamHasProse) {
           await this.deleteMessageSafe(route.chatId, this.streamMessageId);
         }
@@ -3069,11 +3128,17 @@ export class TelegramGateway {
           "- `/approvals [status|clear]` · `/approve` · `/always` · `/deny`",
           "- `/stop` (`/cancel`) · `/pause` / `/unpause` (ESTOP)",
           "",
-          "**Autonomy, Code & Knowledge**",
-          "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]`",
+          "**Companion, Presence & Embodiment**",
+          "- `/onboard` · `/presence` · `/briefing [--card]` · `/remind <when task>`",
+          "- `/voice [mode]` · `/sprite [on|off|test]` · `/embody [brief|status]` · `/imagine <brief>`",
+          "- `/journal` · `/people` · `/recall [query]` · `/project` · `/connect` · `/tools`",
+          "",
+          "**Autonomy, Fleet & Code**",
+          "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]` · `/mission`",
+          "- `/flow` · `/fleet` · `/spawn` · `/council <q>` · `/swarm` · `/workflow` · `/watch`",
           "- `/plan [task]` · `/artifact [name]` · `/sendfile <path>` · `/diff` · `/pr` · `/ci` · `/lsp`",
           "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
-          "- `/memory [show|remember|pending|approve|reject]` · `/remember <fact>` · `/onboard` · `/pack`",
+          "- `/memory [show|timeline|digest|dream|undo]` · `/remember <fact>` · `/pack`",
           "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
           "",
           "**Cockpit & Daemon Ops**",
@@ -3239,6 +3304,22 @@ export class TelegramGateway {
     }
 
     if (cmd === "/quota" || cmd === "/usage") {
+      if (cmd === "/quota" && arg.trim()) {
+        const dir = this.getProfileDir();
+        const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+        const isReadOnly = sub === "status" || sub === "help";
+        if (!isReadOnly && !route.isPrivate) {
+          await this.sendTextSafe(
+            chatId,
+            "🔒 Changing Quota Autopilot settings is restricted to a private DM.",
+            threadOpt,
+          );
+          return;
+        }
+        const outcome = applyQuotaAutopilotCommand(arg, { dir });
+        await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+        return;
+      }
       const quota = await this.opts.bridge.refreshQuota();
       const snap = this.opts.bridge.getSnapshot();
       if (!quota || quota.error) {
@@ -3254,6 +3335,9 @@ export class TelegramGateway {
         `> Gemini — 5h: \`${formatBucketSummary(quota.gemini?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.gemini?.weekly)}\``,
         `> Claude/GPT — 5h: \`${formatBucketSummary(quota.thirdParty?.fiveHour)}\` · Weekly: \`${formatBucketSummary(quota.thirdParty?.weekly)}\``,
       ];
+      if (cmd === "/quota") {
+        lines.push("_Autopilot controls: `/quota status`, `/quota reserve <pct>`, `/quota autopilot on|off`_");
+      }
       if (cmd === "/usage") {
         const ctxPct =
           snap.contextUsage.size > 0
@@ -3692,6 +3776,7 @@ export class TelegramGateway {
       this.promptQueue = [];
       this.opts.bridge.cancelTurn();
       this.stopTyping();
+      await this.retireProgressBubble(chatId);
       const extras: string[] = [];
       if (dropped > 0) extras.push(`cleared ${dropped} queued prompt(s)`);
       if (stoppedLoop) extras.push("stopped active /loop");
@@ -3708,6 +3793,8 @@ export class TelegramGateway {
     if (cmd === "/pause") {
       this.promptQueue = [];
       this.cancelActiveLoop();
+      this.stopTyping();
+      await this.retireProgressBubble(chatId);
       this.opts.bridge.setPaused(true, "Paused from Telegram /pause");
       await this.sendTextSafe(
         chatId,
@@ -4120,19 +4207,6 @@ export class TelegramGateway {
       return;
     }
 
-    if (cmd === "/quota") {
-      const dir = this.getProfileDir();
-      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
-      const isReadOnly = !arg.trim() || sub === "status" || sub === "help";
-      if (!isReadOnly && !route.isPrivate) {
-        await this.sendTextSafe(chatId, "🔒 Changing Quota Autopilot settings is restricted to a private DM.", threadOpt);
-        return;
-      }
-      const outcome = applyQuotaAutopilotCommand(arg, { dir });
-      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
-      return;
-    }
-
     if (cmd === "/mission" || cmd === "/missions") {
       const dir = this.getProfileDir();
       const snap = this.opts.bridge.getSnapshot();
@@ -4400,7 +4474,15 @@ export class TelegramGateway {
       }
       if (sub === "test") {
         const requested = (tokens[1] ?? "celebrating").toLowerCase();
-        const st: SpriteActivityState = isSpriteActivityState(requested) ? requested : "celebrating";
+        if (!isSpriteActivityState(requested)) {
+          await this.sendTextSafe(
+            chatId,
+            `⚠ Unknown sprite state \`${requested}\`. Valid states: \`idle\`, \`thinking\`, \`working\`, \`listening\`, \`celebrating\`.`,
+            threadOpt,
+          );
+          return;
+        }
+        const st: SpriteActivityState = requested;
         const asset = resolveSpriteAsset(st, { profileDir: dir, workspaceDir: snap.cwd });
         if (!asset) {
           await this.sendTextSafe(
@@ -4414,7 +4496,7 @@ export class TelegramGateway {
         const body: Record<string, unknown> = {
           chat_id: chatId,
           ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
-          caption: `☀ Sprite preview: ${st}`,
+          caption: `${asset.sigil ?? "☀"} Sprite preview: ${st}`,
           ...(cached
             ? { animation: cached }
             : {
@@ -4444,7 +4526,32 @@ export class TelegramGateway {
         "",
         "Commands: `/sprite on` · `/sprite off` · `/sprite delay <ms>` · `/sprite celebrate <ms|off>` · `/sprite test [idle|thinking|working|listening|celebrating]`",
       ];
-      await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+      const spriteKeyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+      if (route.isPrivate) {
+        const ownerUserId = chatId > 0 ? String(chatId) : undefined;
+        const mkSpriteBtn = (text: string, op: string, st?: string) => ({
+          text,
+          callback_data: this.callbackStore.register({
+            action: "sprite_action",
+            payload: st ? { op, state: st } : { op },
+            ownerUserId,
+            chatId,
+            threadId,
+          }),
+        });
+        spriteKeyboard.push([
+          mkSpriteBtn(cfg.enabled ? "🔇 Turn OFF" : "☀ Turn ON", cfg.enabled ? "off" : "on"),
+          mkSpriteBtn("✨ /embody status", "embody_status"),
+        ]);
+        const previewStates = (["thinking", "working", "listening", "celebrating"] as const).filter((s) => Boolean(avail[s]));
+        if (previewStates.length > 0) {
+          spriteKeyboard.push(previewStates.map((s) => mkSpriteBtn(`▶ ${s}`, "test", s)));
+        }
+      }
+      await this.sendTextSafe(chatId, lines.join("\n"), {
+        ...threadOpt,
+        ...(spriteKeyboard.length > 0 ? { reply_markup: { inline_keyboard: spriteKeyboard } } : {}),
+      });
       return;
     }
 
@@ -4590,11 +4697,16 @@ export class TelegramGateway {
       return;
     }
 
-    if (cmd === "/fleet" || cmd === "/spawn") {
+    if (cmd === "/fleet" || cmd === "/spawn" || cmd === "/council") {
       const snap = this.opts.bridge.getSnapshot();
       const tokens = arg.trim().split(/\s+/).filter(Boolean);
-      const sub = cmd === "/spawn" ? "spawn" : (tokens[0] ?? "status").toLowerCase();
-      const rest = cmd === "/spawn" ? tokens : tokens.slice(1);
+      const sub =
+        cmd === "/spawn"
+          ? "spawn"
+          : cmd === "/council"
+            ? "council"
+            : (tokens[0] ?? "status").toLowerCase();
+      const rest = cmd === "/spawn" || cmd === "/council" ? tokens : tokens.slice(1);
 
       if (sub === "status" || sub === "list" || sub === "ls") {
         const agents = listFleetProfiles({ cwd: snap.cwd });
@@ -5171,6 +5283,12 @@ export class TelegramGateway {
       if (isDuplicateRestartUpdate(updateId, this.stateDir)) {
         this.log(`[restart] Ignoring redelivered /restart update_id=${updateId}`);
         return;
+      }
+      await this.retireProgressBubble(chatId);
+      for (const entry of Array.from(this.celebrateTimers)) {
+        clearTimeout(entry.timer);
+        this.celebrateTimers.delete(entry);
+        await this.deleteMessageSafe(entry.chatId, entry.msgId);
       }
       writeRestartMarkers(
         { chatId, threadId, updateId, reason: "telegram /restart" },
@@ -6044,6 +6162,71 @@ export class TelegramGateway {
           await this.sendTextSafe(rec.chatId, this.scrub(res.message), { threadId: rec.threadId });
           return;
         }
+        case "sprite_action": {
+          const op = String(rec.payload.op ?? "");
+          const dir = this.getProfileDir();
+          const snap = this.opts.bridge.getSnapshot();
+          if (op === "on" || op === "off") {
+            const next = saveSpriteActivityConfig(dir, { enabled: op === "on" });
+            await this.answerCallbackSafe(cb.id, next.enabled ? "Sprite card ON" : "Sprite card OFF");
+            if (msgId) {
+              await this.api("editMessageReplyMarkup", {
+                chat_id: rec.chatId,
+                message_id: msgId,
+                reply_markup: { inline_keyboard: [] },
+              });
+            }
+            await this.sendTextSafe(
+              rec.chatId,
+              next.enabled
+                ? `☀ Live companion activity card **enabled** (delay: \`${next.delayMs}ms\`).`
+                : "🔇 Live companion activity card **disabled**.",
+              { threadId: rec.threadId },
+            );
+            return;
+          }
+          if (op === "embody_status") {
+            await this.answerCallbackSafe(cb.id, "Checking embodiment status");
+            await this.sendTextSafe(
+              rec.chatId,
+              this.scrub(formatEmbodyStatus(getEmbodyStatus({ profileDir: dir, workspaceDir: snap.cwd }))),
+              { threadId: rec.threadId },
+            );
+            return;
+          }
+          if (op === "test") {
+            const st = String(rec.payload.state ?? "celebrating");
+            if (!isSpriteActivityState(st)) {
+              await this.answerCallbackSafe(cb.id, "Unknown sprite state");
+              return;
+            }
+            const asset = resolveSpriteAsset(st, { profileDir: dir, workspaceDir: snap.cwd });
+            if (!asset) {
+              await this.answerCallbackSafe(cb.id, `No ${st} sprite installed`);
+              return;
+            }
+            await this.answerCallbackSafe(cb.id, `Previewing ${st}`);
+            const cached = this.spriteFileIds.get(asset);
+            const res = await this.api<{ message_id?: number; animation?: { file_id?: string } }>("sendAnimation", {
+              chat_id: rec.chatId,
+              ...(rec.threadId !== undefined ? { message_thread_id: rec.threadId } : {}),
+              caption: `${asset.sigil ?? "☀"} Sprite preview: ${st}`,
+              ...(cached
+                ? { animation: cached }
+                : {
+                    content: new Uint8Array(readFileSync(asset.path)),
+                    filename: asset.filename,
+                    mimeType: asset.mimeType,
+                  }),
+            });
+            if (res.ok && res.result?.animation?.file_id) {
+              this.spriteFileIds.set(asset, res.result.animation.file_id);
+            }
+            return;
+          }
+          await this.answerCallbackSafe(cb.id, "Unknown sprite action");
+          return;
+        }
         case "voice_action": {
           const op = String(rec.payload.op ?? "");
           const dir = this.getProfileDir();
@@ -6564,6 +6747,10 @@ export class TelegramGateway {
       );
       if (spriteHandled) {
         return;
+      }
+      if (this.progressMessageId !== null && this.progressIsAnimation) {
+        // Morph failed on an active animation card -> retire stale card cleanly before falling back to text
+        await this.retireProgressBubble(chatId);
       }
       if (this.progressMessageId === null) {
         this.progressBuried = false;

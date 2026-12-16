@@ -331,21 +331,37 @@ export function resolveDiscordGuildPolicy(
   env: Record<string, string | undefined> = process.env,
 ): DiscordGuildPolicy {
   const cfg = loadRemoteConfig(configPath);
-  const guilds = new Set<string>(cfg.discordAllowedGuilds ?? []);
+  const guilds = new Set<string>(
+    (cfg.discordAllowedGuilds ?? []).map((g) => String(g).trim()).filter(Boolean),
+  );
   for (const part of (env.AEOLUS_DISCORD_ALLOWED_GUILDS ?? "").split(",")) {
     const t = part.trim();
     if (t) guilds.add(t);
   }
-  const channels = new Set<string>(cfg.discordAllowedChannels ?? []);
+  const channels = new Set<string>(
+    (cfg.discordAllowedChannels ?? []).map((c) => String(c).trim()).filter(Boolean),
+  );
   for (const part of (env.AEOLUS_DISCORD_ALLOWED_CHANNELS ?? "").split(",")) {
     const t = part.trim();
     if (t) channels.add(t);
   }
+  const envReqMention = (env.AEOLUS_DISCORD_REQUIRE_MENTION ?? "").trim().toLowerCase();
+  const requireMention =
+    envReqMention === "0" || envReqMention === "false"
+      ? false
+      : envReqMention === "1" || envReqMention === "true"
+        ? true
+        : cfg.discordRequireMention !== false;
+  const envDm = (env.AEOLUS_DISCORD_DM_POLICY ?? "").trim().toLowerCase();
+  const unauthorizedDmBehavior: UnauthorizedDmBehavior =
+    envDm === "ignore" || envDm === "pair" || envDm === "decline"
+      ? envDm
+      : cfg.discordUnauthorizedDmBehavior ?? "ignore";
   return {
     allowedGuilds: [...guilds],
     allowedChannels: [...channels],
-    requireMention: cfg.discordRequireMention !== false,
-    unauthorizedDmBehavior: cfg.discordUnauthorizedDmBehavior ?? "ignore",
+    requireMention,
+    unauthorizedDmBehavior,
   };
 }
 

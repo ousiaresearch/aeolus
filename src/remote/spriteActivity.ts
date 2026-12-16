@@ -21,6 +21,7 @@ export interface ResolvedSpriteAsset {
   mtimeMs: number;
   sizeBytes: number;
   packDir: string;
+  sigil?: string;
 }
 
 export interface SpritePackManifest {
@@ -158,6 +159,7 @@ export function resolveSpriteAsset(
             mtimeMs: st.mtimeMs,
             sizeBytes: st.size,
             packDir: dir,
+            sigil: typeof manifest.sigil === "string" && manifest.sigil.trim() ? manifest.sigil.trim().slice(0, 8) : undefined,
           };
         }
       } catch {
@@ -236,6 +238,10 @@ export class SpriteFileIdCache {
     this.cache.set(this.key(asset), clean);
   }
 
+  delete(asset: ResolvedSpriteAsset): void {
+    this.cache.delete(this.key(asset));
+  }
+
   clear(): void {
     this.cache.clear();
   }
@@ -248,17 +254,19 @@ export function formatSpriteActivityCaption(
   state: SpriteActivityState,
   detailText?: string,
   maxLen = 900,
+  sigil = "☀",
 ): string {
+  const s = sigil.trim() || "☀";
   const header =
     state === "thinking"
-      ? "☀ Thinking…"
+      ? `${s} Thinking…`
       : state === "working"
-        ? "☀ Working…"
+        ? `${s} Working…`
         : state === "listening"
           ? "🎙 Listening…"
           : state === "celebrating"
-            ? "☀ Done!"
-            : "☀ Ready";
+            ? `${s} Done!`
+            : `${s} Ready`;
   const cleanDetail = (detailText ?? "").trim();
   if (!cleanDetail) return header;
   // Strip redundant `_Working…_` subheader lines so the sprite card caption stays crisp and uncluttered

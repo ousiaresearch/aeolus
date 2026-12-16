@@ -79,7 +79,7 @@ import {
   scanSpecialistPack,
 } from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
-import { applyVoiceCommand, synthesizeSpeech } from "../store/voice.js";
+import { applyVoiceCommand, synthesizeSpeech, type VoiceProviderPreference } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -1418,7 +1418,12 @@ export function createMobileWebFetchHandler(opts: {
 
     // Inbound HMAC-SHA256 verified webhook triggers (`POST /api/webhook/:id`)
     if (url.pathname.startsWith("/api/webhook/") && req.method === "POST") {
-      const triggerId = decodeURIComponent(url.pathname.slice("/api/webhook/".length)).trim();
+      let triggerId = "";
+      try {
+        triggerId = decodeURIComponent(url.pathname.slice("/api/webhook/".length)).trim();
+      } catch {
+        return wrap(Response.json({ ok: false, error: "Malformed webhook ID" }, { status: 400 }));
+      }
       const trigger = loadWebhookTriggers(opts.webhooksPath).find(
         (w) => w.enabled && w.id === triggerId,
       );
@@ -1461,9 +1466,14 @@ export function createMobileWebFetchHandler(opts: {
       if (!constantTimeTokenEqual(provided, opts.token)) {
         return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
-      return req
-        .json()
-        .then(async (raw) => {
+      return (async () => {
+        let raw: unknown;
+        try {
+          raw = await req.json();
+        } catch {
+          return wrap(Response.json({ ok: false, error: "Invalid upload payload" }, { status: 400 }));
+        }
+        try {
           const body = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
           const mimeType = String(body.mimeType ?? "application/octet-stream").trim();
           const dataBase64 = String(body.dataBase64 ?? "").trim();
@@ -1499,8 +1509,15 @@ export function createMobileWebFetchHandler(opts: {
             return wrap(Response.json({ ok: res.ok, path: savedPath, message: res.error ?? "Uploaded & sent" }));
           }
           return wrap(Response.json({ ok: true, path: savedPath }));
-        })
-        .catch(() => wrap(Response.json({ ok: false, error: "Invalid upload payload" }, { status: 400 })));
+        } catch (err) {
+          return wrap(
+            Response.json(
+              { ok: false, error: err instanceof Error ? err.message : "Upload failed" },
+              { status: 500 },
+            ),
+          );
+        }
+      })();
     }
 
     if (url.pathname === "/api/voice/speak" && req.method === "POST") {
@@ -1511,9 +1528,14 @@ export function createMobileWebFetchHandler(opts: {
       if (!constantTimeTokenEqual(provided, opts.token)) {
         return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
-      return req
-        .json()
-        .then(async (rawBody) => {
+      return (async () => {
+        let rawBody: unknown;
+        try {
+          rawBody = await req.json();
+        } catch {
+          return wrap(Response.json({ ok: false, error: "Invalid voice payload" }, { status: 400 }));
+        }
+        try {
           const body = (rawBody && typeof rawBody === "object" ? rawBody : {}) as {
             text?: string;
             provider?: string;
@@ -1523,12 +1545,19 @@ export function createMobileWebFetchHandler(opts: {
           if (!text) {
             return wrap(Response.json({ ok: false, error: "Missing text to speak" }, { status: 400 }));
           }
+          const validProviders = new Set(["auto", "elevenlabs", "openai", "edge-tts", "local"]);
+          const providerOverride =
+            typeof body.provider === "string" && validProviders.has(body.provider.trim().toLowerCase())
+              ? (body.provider.trim().toLowerCase() as VoiceProviderPreference)
+              : undefined;
+          const voiceIdOverride =
+            typeof body.voiceId === "string" && body.voiceId.trim() ? body.voiceId.trim().slice(0, 128) : undefined;
           const dir =
             typeof opts.bridge.getOnboardingDir === "function"
               ? opts.bridge.getOnboardingDir()
               : AEOLUS_DIR;
           const synthFn = opts.synthesizeSpeechFn ?? synthesizeSpeech;
-          const synth = await synthFn(text, { dir });
+          const synth = await synthFn(text, { dir, providerOverride, voiceIdOverride });
           if (!synth.ok) {
             return wrap(Response.json({ ok: false, error: synth.error }, { status: 503 }));
           }
@@ -1543,8 +1572,15 @@ export function createMobileWebFetchHandler(opts: {
               },
             }),
           );
-        })
-        .catch(() => wrap(Response.json({ ok: false, error: "Invalid voice payload" }, { status: 400 })));
+        } catch (err) {
+          return wrap(
+            Response.json(
+              { ok: false, error: err instanceof Error ? err.message : "Voice synthesis failed" },
+              { status: 500 },
+            ),
+          );
+        }
+      })();
     }
 
     if (url.pathname === "/api/action" && req.method === "POST") {
@@ -1555,9 +1591,14 @@ export function createMobileWebFetchHandler(opts: {
       if (!constantTimeTokenEqual(provided, opts.token)) {
         return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
       }
-      return req
-        .json()
-        .then(async (body) => {
+      return (async () => {
+        let body: unknown;
+        try {
+          body = await req.json();
+        } catch {
+          return wrap(Response.json({ ok: false, message: "Invalid JSON body" }, { status: 400 }));
+        }
+        try {
           const res = await dispatchRemoteAction(
             opts.bridge,
             (body && typeof body === "object" ? body : {}) as Record<string, unknown>,
@@ -1568,8 +1609,15 @@ export function createMobileWebFetchHandler(opts: {
               { headers: { "Cache-Control": "no-store" } },
             ),
           );
-        })
-        .catch(() => wrap(Response.json({ ok: false, message: "Invalid JSON body" }, { status: 400 })));
+        } catch (err) {
+          return wrap(
+            Response.json(
+              { ok: false, message: err instanceof Error ? err.message : "Action failed" },
+              { status: 500 },
+            ),
+          );
+        }
+      })();
     }
 
     return wrap(new Response("Not Found", { status: 404 }));
@@ -1629,24 +1677,33 @@ export function startMobileWebServer(opts: MobileWebServerOptions): MobileWebSer
     websocket: {
       open(ws) {
         sockets.add(ws);
-        ws.send(JSON.stringify({ type: "snapshot", snapshot: opts.bridge.getSnapshot() }));
+        try {
+          ws.send(JSON.stringify({ type: "snapshot", snapshot: opts.bridge.getSnapshot() }));
+        } catch {
+          sockets.delete(ws);
+        }
       },
       async message(ws, raw) {
+        const safeSend = (payload: Record<string, unknown>) => {
+          try {
+            ws.send(JSON.stringify(payload));
+          } catch {
+            sockets.delete(ws);
+          }
+        };
         try {
           const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
           const parsed = JSON.parse(text) as Record<string, unknown>;
           const res = await dispatchRemoteAction(opts.bridge, parsed);
           if (res.message) {
-            ws.send(
-              JSON.stringify({
-                type: "notice",
-                level: res.ok ? "info" : "warning",
-                message: res.message,
-              }),
-            );
+            safeSend({
+              type: "notice",
+              level: res.ok ? "info" : "warning",
+              message: res.message,
+            });
           }
         } catch {
-          ws.send(JSON.stringify({ type: "notice", level: "error", message: "Invalid message" }));
+          safeSend({ type: "notice", level: "error", message: "Invalid message" });
         }
       },
       close(ws) {

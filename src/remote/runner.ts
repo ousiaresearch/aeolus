@@ -163,6 +163,24 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
     configuredSomething = true;
   }
 
+  if (opts.remote.setDiscordToken) {
+    saveDiscordBotToken(opts.remote.setDiscordToken);
+    console.log("✓ Saved Discord bot token securely (0o600).");
+    configuredSomething = true;
+  }
+  if (opts.remote.allowDiscordUsers.length > 0 || opts.remote.allowDiscordGuilds.length > 0) {
+    const preCfg = loadRemoteConfig();
+    saveRemoteConfig({
+      discordAllowedUsers: Array.from(
+        new Set([...(preCfg.discordAllowedUsers ?? []), ...opts.remote.allowDiscordUsers]),
+      ),
+      discordAllowedGuilds: Array.from(
+        new Set([...(preCfg.discordAllowedGuilds ?? []), ...opts.remote.allowDiscordGuilds]),
+      ),
+    });
+    configuredSomething = true;
+  }
+
   const cfg = loadRemoteConfig();
   const action = opts.remote.action;
 
@@ -206,7 +224,8 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
     // Enable both Mobile Web PWA + Telegram + Discord whenever tokens are configured (or explicitly requested)
     const hasTg = Boolean(loadTelegramBotToken());
     const hasDiscord = Boolean(loadDiscordBotToken());
-    const withWeb = opts.command === "daemon" ? true : opts.remote.withWeb || true;
+    // Daemon hub always hosts the Mobile Web PWA alongside any configured bot gateways
+    const withWeb = true;
     const withTelegram =
       opts.command === "daemon" ? hasTg : opts.remote.withTelegram || hasTg;
     const withDiscord =
@@ -304,21 +323,6 @@ export async function runRemoteDaemon(opts: ParsedCliArgs): Promise<void> {
   const wantDiscord = opts.remote.withDiscord || Boolean(loadDiscordBotToken());
   const tunnelMode: TunnelMode = (opts.remote.tunnelMode ?? cfg.tunnelMode ?? "auto") as TunnelMode;
 
-  if (opts.remote.setDiscordToken) {
-    saveDiscordBotToken(opts.remote.setDiscordToken);
-    console.log("✓ Saved Discord bot token (0o600).");
-  }
-  if (opts.remote.allowDiscordUsers.length > 0 || opts.remote.allowDiscordGuilds.length > 0) {
-    saveRemoteConfig({
-      discordAllowedUsers: Array.from(
-        new Set([...(cfg.discordAllowedUsers ?? []), ...opts.remote.allowDiscordUsers]),
-      ),
-      discordAllowedGuilds: Array.from(
-        new Set([...(cfg.discordAllowedGuilds ?? []), ...opts.remote.allowDiscordGuilds]),
-      ),
-    });
-  }
-
   const tgToken = wantTelegram ? loadTelegramBotToken() : null;
   const tgAllowed = wantTelegram ? resolveTelegramAllowedUsers() : [];
   const discordToken = wantDiscord ? loadDiscordBotToken() : null;
@@ -391,7 +395,12 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     },
   });
 
-  await bridge.start();
+  try {
+    await bridge.start();
+  } catch (err) {
+    releaseDaemonPidLock();
+    throw err;
+  }
   if (cfg.telegramPrivateDmYolo && !isEstopActive()) {
     bridge.setYolo(true);
     console.log("⚡ Restored persistent private-DM YOLO mode (hard-deny floor, denyRules & ESTOP active)");
@@ -411,10 +420,11 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   let publicUrlWithToken: string | null = null;
   let telegramBotUsername: string | null = null;
 
+  const daemonStartedAt = new Date().toISOString();
   const persistState = () => {
     writeRemoteDaemonState({
       pid: process.pid,
-      startedAt: new Date().toISOString(),
+      startedAt: daemonStartedAt,
       cwd: opts.cwd,
       port: webHandle?.port ?? null,
       localUrl: webHandle?.localUrl ?? null,
@@ -588,41 +598,45 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   };
 
   const triggerFlows = async (event: FlowEventPayload) => {
-    const dir = bridge.getOnboardingDir();
-    await dispatchFlowEvent(event, {
-      dir,
-      estopActive: isEstopActive(),
-      executors: {
-        notify: async (m) => {
-          await notifyAllGateways(m);
+    try {
+      const dir = bridge.getOnboardingDir();
+      await dispatchFlowEvent(event, {
+        dir,
+        estopActive: isEstopActive(),
+        executors: {
+          notify: async (m) => {
+            await notifyAllGateways(m);
+          },
+          briefing: async () => {
+            const b = await buildDailyBriefing({ dir });
+            const text = formatDailyBriefing(b);
+            await notifyAllGateways(text);
+            return text;
+          },
+          recallSync: async () => {
+            const r = syncRecallSources({ dir, cwd: opts.cwd });
+            return `synced ${r.indexed} item(s)`;
+          },
+          startMission: async (goal) => {
+            const c = createMission({ goal, cwd: opts.cwd }, { dir });
+            return c.ok ? `started ${c.mission.id}` : c.error;
+          },
+          runCouncil: async (question) => {
+            const c = await runFleetCouncil({ question, cwd: opts.cwd });
+            if (c.ok) await notifyAllGateways(c.message);
+            return c.ok ? c.message.slice(0, 200) : c.error ?? "council failed";
+          },
+          prompt: async (p) => {
+            if (bridge.isBusy()) return "skipped: busy";
+            const r = await bridge.runProactiveCheckIn(p, { timeoutMs: 90_000 });
+            if (r.ok && !r.silent && r.text) await notifyAllGateways(r.text);
+            return r.text || "done";
+          },
         },
-        briefing: async () => {
-          const b = await buildDailyBriefing({ dir });
-          const text = formatDailyBriefing(b);
-          await notifyAllGateways(text);
-          return text;
-        },
-        recallSync: async () => {
-          const r = syncRecallSources({ dir, cwd: opts.cwd });
-          return `synced ${r.indexed} item(s)`;
-        },
-        startMission: async (goal) => {
-          const c = createMission({ goal, cwd: opts.cwd }, { dir });
-          return c.ok ? `started ${c.mission.id}` : c.error;
-        },
-        runCouncil: async (question) => {
-          const c = await runFleetCouncil({ question, cwd: opts.cwd });
-          if (c.ok) await notifyAllGateways(c.message);
-          return c.ok ? c.message.slice(0, 200) : c.error ?? "council failed";
-        },
-        prompt: async (p) => {
-          if (bridge.isBusy()) return "skipped: busy";
-          const r = await bridge.runProactiveCheckIn(p, { timeoutMs: 90_000 });
-          if (r.ok && !r.silent && r.text) await notifyAllGateways(r.text);
-          return r.text || "done";
-        },
-      },
-    });
+      });
+    } catch (err) {
+      console.error(`[flow] trigger error: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   persistState();
@@ -658,14 +672,11 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         if (isBriefingSchedule(res.job) && res.ok && res.output.trim()) {
           const voiceScript = briefingVoiceScripts.get(res.job.id);
           const wantVoice = isVoiceBriefingSchedule(res.job) && Boolean(voiceScript);
-          if (tgGateway) {
-            void tgGateway.notifyOwners(res.output, {
-              isProactiveCheckIn: true,
-              forceVoice: wantVoice,
-              voiceText: voiceScript,
-            });
-          }
-          void relayProactiveNotification(res.output);
+          void notifyAllGateways(res.output, {
+            isProactiveCheckIn: true,
+            forceVoice: wantVoice,
+            voiceText: voiceScript,
+          });
           return;
         }
         const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
@@ -677,10 +688,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         ]
           .filter(Boolean)
           .join("\n");
-        if (tgGateway) {
-          void tgGateway.notifyOwners(alertText);
-        }
-        void relayProactiveNotification(alertText);
+        void notifyAllGateways(alertText);
       },
     })
       .catch((err) => {
@@ -699,163 +707,184 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     const dir = bridge.getOnboardingDir();
     void (async () => {
       // 0. Zero-token natural-language reminders ticker
-      if (!isEstopActive()) {
-        const dueReminders = evaluateDueReminders({ dir });
-        for (const rem of dueReminders.fired) {
-          console.log(`[remind] delivered due reminder ${rem.id}: ${rem.text}`);
-          if (tgGateway) {
-            await tgGateway.notifyReminderDue(rem);
+      try {
+        if (!isEstopActive()) {
+          const dueReminders = evaluateDueReminders({ dir });
+          for (const rem of dueReminders.fired) {
+            console.log(`[remind] delivered due reminder ${rem.id}: ${rem.text}`);
+            if (tgGateway) {
+              await tgGateway.notifyReminderDue(rem);
+            }
+            if (discordGateway) {
+              await discordGateway.notifyReminderDue(rem);
+            }
+            void relayProactiveNotification(`⏰ Reminder: ${rem.text}`);
           }
-          if (discordGateway) {
-            await discordGateway.notifyReminderDue(rem);
-          }
-          void relayProactiveNotification(`⏰ Reminder: ${rem.text}`);
         }
+      } catch (err) {
+        console.error(`[remind] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // 1. Zero-token watch probes (only wakes the LLM on confirmed failure/recovery/change)
-      if (!isEstopActive()) {
-        const watchReport = await evaluateDueWatchProbes({ dir });
-        for (const ev of watchReport.events) {
-          const trig =
-            ev.eventType === "failure"
-              ? "watch_fail"
-              : ev.eventType === "recovery"
-                ? "watch_recover"
-                : "watch_change";
-          void triggerFlows({ trigger: trig, source: ev.probe.name, summary: ev.summary });
-        }
-        if (watchReport.events.length > 0 && !bridge.isBusy()) {
-          const now = new Date();
-          const pFile = loadProactivePresence(dir);
-          const inQuiet = Boolean(
-            pFile && isWithinQuietHours(now, pFile.config.quietHours, pFile.config.timezone),
-          );
-          if (!inQuiet) {
-            const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
-            const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
-            if (wRes.ok && !wRes.silent && wRes.text) {
-              console.log(`[watch] delivered triage alert for ${watchReport.events.length} event(s)`);
-              if (tgGateway) await tgGateway.notifyOwners(wRes.text);
-              void relayProactiveNotification(wRes.text);
-            }
-          } else {
-            const urgentEvents = watchReport.events.filter((e) => e.urgent);
-            const urgentGate = canDeliverUrgentInQuietHours(pFile, now);
-            if (urgentEvents.length > 0 && urgentGate.allowed) {
-              const prompt = buildWatchAlertPulsePrompt(urgentEvents, {
-                inQuietHours: true,
-                allowUrgentBreakGlass: true,
-              });
-              const wRes = await bridge.runProactiveCheckIn(prompt, {
-                timeoutMs: 90_000,
-                requireUrgent: true,
-              });
+      try {
+        if (!isEstopActive()) {
+          const watchReport = await evaluateDueWatchProbes({ dir });
+          for (const ev of watchReport.events) {
+            const trig =
+              ev.eventType === "failure"
+                ? "watch_fail"
+                : ev.eventType === "recovery"
+                  ? "watch_recover"
+                  : "watch_change";
+            void triggerFlows({ trigger: trig, source: ev.probe.name, summary: ev.summary });
+          }
+          if (watchReport.events.length > 0 && !bridge.isBusy()) {
+            const now = new Date();
+            const pFile = loadProactivePresence(dir);
+            const inQuiet = Boolean(
+              pFile && isWithinQuietHours(now, pFile.config.quietHours, pFile.config.timezone),
+            );
+            if (!inQuiet) {
+              const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
+              const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
               if (wRes.ok && !wRes.silent && wRes.text) {
-                recordUrgentBreakGlassDelivery(urgentGate.localDate, wRes.text, dir, now);
-                console.log(`[watch] 🚨 delivered urgent quiet-hours alert`);
-                if (tgGateway) await tgGateway.notifyOwners(wRes.text);
-                void relayProactiveNotification(wRes.text);
+                console.log(`[watch] delivered triage alert for ${watchReport.events.length} event(s)`);
+                await notifyAllGateways(wRes.text);
+              }
+            } else {
+              const urgentEvents = watchReport.events.filter((e) => e.urgent);
+              const urgentGate = canDeliverUrgentInQuietHours(pFile, now);
+              if (urgentEvents.length > 0 && urgentGate.allowed) {
+                const prompt = buildWatchAlertPulsePrompt(urgentEvents, {
+                  inQuietHours: true,
+                  allowUrgentBreakGlass: true,
+                });
+                const wRes = await bridge.runProactiveCheckIn(prompt, {
+                  timeoutMs: 90_000,
+                  requireUrgent: true,
+                });
+                if (wRes.ok && !wRes.silent && wRes.text) {
+                  recordUrgentBreakGlassDelivery(urgentGate.localDate, wRes.text, dir, now);
+                  console.log(`[watch] 🚨 delivered urgent quiet-hours alert`);
+                  await notifyAllGateways(wRes.text);
+                }
               }
             }
           }
         }
+      } catch (err) {
+        console.error(`[watch] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // 1.4 Smart Quota & Pool Autopilot background gate
-      const preSnap = bridge.getSnapshot();
-      const quotaDecision = evaluateQuotaAutopilot({
-        quota: preSnap.quota,
-        currentModelId: preSnap.currentModelId,
-        models: preSnap.models,
-        dir,
-      });
-      if (!quotaDecision.allowBackground) {
-        const apCfg = loadQuotaAutopilotConfig(dir);
-        if (apCfg.autoPivotOnFloor && quotaDecision.pivotSuggestion && !bridge.isBusy()) {
-          const pv = await bridge.pivotModel();
-          console.log(`[quota-autopilot] auto-pivoted: ${pv.message}`);
-          await notifyAllGateways(`🔋 **Quota Autopilot** auto-pivoted pool: ${pv.message}`);
-        } else {
-          console.log(`[quota-autopilot] ${quotaDecision.reason}`);
-          return;
+      let allowBackground = true;
+      try {
+        const preSnap = bridge.getSnapshot();
+        const quotaDecision = evaluateQuotaAutopilot({
+          quota: preSnap.quota,
+          currentModelId: preSnap.currentModelId,
+          models: preSnap.models,
+          dir,
+        });
+        if (!quotaDecision.allowBackground) {
+          const apCfg = loadQuotaAutopilotConfig(dir);
+          if (apCfg.autoPivotOnFloor && quotaDecision.pivotSuggestion && !bridge.isBusy()) {
+            const pv = await bridge.pivotModel();
+            console.log(`[quota-autopilot] auto-pivoted: ${pv.message}`);
+            await notifyAllGateways(`🔋 **Quota Autopilot** auto-pivoted pool: ${pv.message}`);
+          } else {
+            console.log(`[quota-autopilot] ${quotaDecision.reason}`);
+            allowBackground = false;
+          }
         }
+      } catch (err) {
+        console.error(`[quota-autopilot] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
+      if (!allowBackground) return;
 
       // 1.5 Autonomous Missions multi-step background runner (respects ESTOP & yields to live user chat)
-      const missionTick = await tickDueMissions({
-        dir,
-        estopActive: isEstopActive(),
-        bridgeBusy: bridge.isBusy(),
-        invokeStep: async (prompt) => {
-          const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
-          return { ok: r.ok, text: r.text, error: r.error };
-        },
-      });
-      if (missionTick.estopPaused.length > 0) {
-        const notice = `🛑 ESTOP paused ${missionTick.estopPaused.length} active autonomous mission(s): ${missionTick.estopPaused.map((m) => m.id).join(", ")}.`;
-        console.log(`[mission] ${notice}`);
-        await notifyAllGateways(notice);
-      } else if (missionTick.ran) {
-        const { mission, checkpoint } = missionTick.ran;
-        console.log(
-          `[mission] stepped ${mission.id} (${checkpoint.step}/${mission.maxSteps} -> ${mission.status})`,
-        );
-        if (tgGateway) {
-          await tgGateway.notifyMissionUpdate(mission, checkpoint);
+      try {
+        const missionTick = await tickDueMissions({
+          dir,
+          estopActive: isEstopActive(),
+          bridgeBusy: bridge.isBusy(),
+          invokeStep: async (prompt) => {
+            const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
+            return { ok: r.ok, text: r.text, error: r.error };
+          },
+        });
+        if (missionTick.estopPaused.length > 0) {
+          const notice = `🛑 ESTOP paused ${missionTick.estopPaused.length} active autonomous mission(s): ${missionTick.estopPaused.map((m) => m.id).join(", ")}.`;
+          console.log(`[mission] ${notice}`);
+          await notifyAllGateways(notice);
+        } else if (missionTick.ran) {
+          const { mission, checkpoint } = missionTick.ran;
+          console.log(
+            `[mission] stepped ${mission.id} (${checkpoint.step}/${mission.maxSteps} -> ${mission.status})`,
+          );
+          if (tgGateway) {
+            await tgGateway.notifyMissionUpdate(mission, checkpoint);
+          }
+          if (discordGateway) {
+            await discordGateway.notifyMissionUpdate(mission, checkpoint);
+          }
+          void relayProactiveNotification(formatMissionTelegramCard(mission, checkpoint));
+          if (mission.status === "completed") {
+            void triggerFlows({
+              trigger: "mission_done",
+              source: mission.title,
+              summary: checkpoint.summary,
+            });
+          } else if (mission.status === "waiting_input") {
+            void triggerFlows({
+              trigger: "mission_blocked",
+              source: mission.title,
+              summary: mission.blockerQuestion ?? checkpoint.summary,
+            });
+          }
         }
-        if (discordGateway) {
-          await discordGateway.notifyMissionUpdate(mission, checkpoint);
-        }
-        void relayProactiveNotification(formatMissionTelegramCard(mission, checkpoint));
-        if (mission.status === "completed") {
-          void triggerFlows({
-            trigger: "mission_done",
-            source: mission.title,
-            summary: checkpoint.summary,
-          });
-        } else if (mission.status === "waiting_input") {
-          void triggerFlows({
-            trigger: "mission_blocked",
-            source: mission.title,
-            summary: mission.blockerQuestion ?? checkpoint.summary,
-          });
-        }
+      } catch (err) {
+        console.error(`[mission] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // 2. Scheduled cadence proactive presence check-in
-      const res = await runProactivePresenceTick({
-        dir,
-        estopActive: isEstopActive(),
-        bridgeBusy: bridge.isBusy(),
-        invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
-        onDeliver: async (text, file) => {
-          console.log(
-            `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
-          );
-          if (tgGateway) {
-            await tgGateway.notifyOwners(text, { isProactiveCheckIn: true });
-          }
-          void relayProactiveNotification(text);
-        },
-      });
-      if (res.ran && res.silent) {
-        console.log(`[presence] silent tick (${res.reason})`);
-      } else if (res.ran && res.status === "error") {
-        console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+      try {
+        const res = await runProactivePresenceTick({
+          dir,
+          estopActive: isEstopActive(),
+          bridgeBusy: bridge.isBusy(),
+          invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+          onDeliver: async (text, file) => {
+            console.log(
+              `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
+            );
+            await notifyAllGateways(text, { isProactiveCheckIn: true });
+          },
+        });
+        if (res.ran && res.silent) {
+          console.log(`[presence] silent tick (${res.reason})`);
+        } else if (res.ran && res.status === "error") {
+          console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+        }
+      } catch (err) {
+        console.error(`[presence] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // 3. Quiet background dream consolidation (safe even during quiet hours, 0 user pings)
-      const snap = bridge.getSnapshot();
-      const dreamRes = await runProactiveDreamTick({
-        messages: snap.messages,
-        dir,
-        estopActive: isEstopActive(),
-        bridgeBusy: bridge.isBusy(),
-      });
-      if (dreamRes.ran && dreamRes.result?.changed) {
-        console.log(`[dream] ${dreamRes.result.message}`);
-        bridge.broadcastSnapshot();
+      try {
+        const snap = bridge.getSnapshot();
+        const dreamRes = await runProactiveDreamTick({
+          messages: snap.messages,
+          dir,
+          estopActive: isEstopActive(),
+          bridgeBusy: bridge.isBusy(),
+        });
+        if (dreamRes.ran && dreamRes.result?.changed) {
+          console.log(`[dream] ${dreamRes.result.message}`);
+          bridge.broadcastSnapshot();
+        }
+      } catch (err) {
+        console.error(`[dream] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
     })()
       .catch((err) => {
@@ -882,6 +911,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     if (proactiveTimer) clearInterval(proactiveTimer);
     console.log("\nShutting down Aeolus Remote Hub…");
     tgGateway?.stop();
+    discordGateway?.stop();
     tunnelHandle?.stop();
     webHandle?.stop();
     bridge.close();

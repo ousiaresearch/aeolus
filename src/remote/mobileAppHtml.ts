@@ -398,6 +398,13 @@ export function buildMobileAppHtml(): string {
   function esc(s) {
     return String(s || "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
   }
+  const escHtml = esc;
+  function appendSheetNote(sc, html, style) {
+    const p = document.createElement("p");
+    p.style.cssText = style || "color:var(--muted);font-size:13px";
+    p.innerHTML = html;
+    sc.appendChild(p);
+  }
 
   function renderRichBody(content) {
     const frag = document.createDocumentFragment();
@@ -543,11 +550,16 @@ export function buildMobileAppHtml(): string {
   }
 
   let activeVoiceAudio = null;
+  let activeVoiceUrl = null;
   async function speakMessageText(text, btn) {
     if (!text) return;
     if (activeVoiceAudio) {
       try { activeVoiceAudio.pause(); } catch {}
       activeVoiceAudio = null;
+    }
+    if (activeVoiceUrl) {
+      try { URL.revokeObjectURL(activeVoiceUrl); } catch {}
+      activeVoiceUrl = null;
     }
     const prevLabel = btn ? btn.textContent : "🔊";
     if (btn) { btn.disabled = true; btn.textContent = "…"; }
@@ -567,8 +579,14 @@ export function buildMobileAppHtml(): string {
       const audioUrl = URL.createObjectURL(blob);
       const audio = new Audio(audioUrl);
       activeVoiceAudio = audio;
-      audio.onended = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
-      audio.onerror = () => { URL.revokeObjectURL(audioUrl); activeVoiceAudio = null; };
+      activeVoiceUrl = audioUrl;
+      const cleanup = () => {
+        if (activeVoiceUrl === audioUrl) activeVoiceUrl = null;
+        if (activeVoiceAudio === audio) activeVoiceAudio = null;
+        try { URL.revokeObjectURL(audioUrl); } catch {}
+      };
+      audio.onended = cleanup;
+      audio.onerror = cleanup;
       await audio.play();
     } catch {
       showToast("Could not play voice audio");
@@ -1189,7 +1207,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!flows.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No flows configured yet.</p>";
+        appendSheetNote(sc, "No flows configured yet.");
         return;
       }
       for (const f of flows) {
@@ -1256,7 +1274,7 @@ export function buildMobileAppHtml(): string {
         sc.appendChild(row);
       }
       if (s.latestSnippet) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;margin-top:8px'>Latest: " + escHtml(s.latestSnippet) + "</p>";
+        appendSheetNote(sc, "Latest: " + escHtml(s.latestSnippet), "color:var(--muted);font-size:12px;margin-top:8px");
       }
     } catch {
       sc.innerHTML = "<h3>📓 Journal</h3><p style='color:var(--err)'>Failed to load journal.</p>";
@@ -1282,7 +1300,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(startBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No missions yet. Start one above.</p>";
+        appendSheetNote(sc, "No missions yet. Start one above.");
         return;
       }
       for (const m of items) {
@@ -1371,7 +1389,7 @@ export function buildMobileAppHtml(): string {
       if (queryText) {
         const hits = data.hits || [];
         if (!hits.length) {
-          sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No matches for \"" + escHtml(queryText) + "\".</p>";
+          appendSheetNote(sc, "No matches for \"" + escHtml(queryText) + "\".");
           return;
         }
         for (const h of hits) {
@@ -1384,7 +1402,7 @@ export function buildMobileAppHtml(): string {
       }
       const items = data.items || [];
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>Vault is empty — tap Sync or Save Note.</p>";
+        appendSheetNote(sc, "Vault is empty — tap Sync or Save Note.");
         return;
       }
       for (const it of items) {
@@ -1425,7 +1443,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No projects bookmarked yet.</p>";
+        appendSheetNote(sc, "No projects bookmarked yet.");
         return;
       }
       for (const p of items) {
@@ -1456,7 +1474,7 @@ export function buildMobileAppHtml(): string {
       const data = await res.json();
       sc.innerHTML = "<h3>🔌 Connect Apps (Composio)</h3>";
       if (!data.configured) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:12px;line-height:1.45'>Connect 250+ OAuth apps (Gmail, Calendar, Notion, Slack, Spotify…) with one key while keeping 100% of reasoning on first-party agy quota.<br><br>Run <code>/tools set composio &lt;KEY&gt;</code> first.</p>";
+        appendSheetNote(sc, "Connect 250+ OAuth apps (Gmail, Calendar, Notion, Slack, Spotify…) with one key while keeping 100% of reasoning on first-party agy quota.<br><br>Run <code>/tools set composio &lt;KEY&gt;</code> first.", "color:var(--muted);font-size:12px;line-height:1.45");
         return;
       }
       const accounts = data.accounts || [];
@@ -1513,7 +1531,7 @@ export function buildMobileAppHtml(): string {
       };
       sc.appendChild(addBtn);
       if (!items.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No active reminders yet.</p>";
+        appendSheetNote(sc, "No active reminders yet.");
         return;
       }
       for (const r of items) {
@@ -1597,7 +1615,7 @@ export function buildMobileAppHtml(): string {
       councilBar.appendChild(councilBtn);
       sc.appendChild(councilBar);
       if (!profiles.length) {
-        sc.innerHTML += "<p style='color:var(--muted);font-size:13px'>No profiles found yet. Open 📦 Packs to spawn a specialist.</p>";
+        appendSheetNote(sc, "No profiles found yet. Open 📦 Packs to spawn a specialist.");
       } else {
         for (const p of profiles) {
           const row = document.createElement("div");
@@ -1875,7 +1893,12 @@ export function buildMobileAppHtml(): string {
     return res.ok;
   }
 
+  let reconnectTimer = null;
   async function connect() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (urlToken) {
       const oneTime = urlToken;
       urlToken = null;
@@ -1900,9 +1923,16 @@ export function buildMobileAppHtml(): string {
       // Fall through to WebSocket reconnect loop
     }
     $("authGate").classList.remove("open");
+    if (ws) {
+      const prev = ws;
+      ws = null;
+      try { prev.onclose = null; prev.close(); } catch {}
+    }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    ws = new WebSocket(proto + "//" + location.host + "/ws");
-    ws.onopen = () => {
+    const sock = new WebSocket(proto + "//" + location.host + "/ws");
+    ws = sock;
+    sock.onopen = () => {
+      if (ws !== sock) return;
       reconnectMs = 1000;
       $("connDot").className = "dot ok";
     };
@@ -2005,7 +2035,8 @@ export function buildMobileAppHtml(): string {
         }
       } catch {}
     };
-    ws.onclose = (ev) => {
+    sock.onclose = (ev) => {
+      if (ws !== sock) return;
       $("connDot").className = "dot err";
       if (ev.code === 4401) {
         $("authGate").classList.add("open");
@@ -2013,7 +2044,8 @@ export function buildMobileAppHtml(): string {
         return;
       }
       $("statusText").textContent = "Reconnecting…";
-      setTimeout(connect, reconnectMs);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, reconnectMs);
       reconnectMs = Math.min(8000, reconnectMs * 1.5);
     };
   }

@@ -38,6 +38,7 @@ export type CallbackActionKind =
   | "hatch_tweak"
   | "hatch_skip"
   | "onboard_pick"
+  | "sprite_action"
   | "onboard_packs"
   | "onboard_pack_pick"
   | "presence_action"

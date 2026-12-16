@@ -301,6 +301,7 @@ export class DiscordGateway implements RemoteChannelGateway {
   private ws: DiscordSocketLike | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
   private stopped = false;
   private seq: number | null = null;
   private sessionId: string | null = null;
@@ -341,7 +342,9 @@ export class DiscordGateway implements RemoteChannelGateway {
 
   async start(): Promise<void> {
     this.stopped = false;
-    await this.verifyBot();
+    if (!this.botUserId) {
+      await this.verifyBot();
+    }
     this.connectGateway(this.resumeGatewayUrl ?? DISCORD_GATEWAY_URL);
   }
 
@@ -375,11 +378,21 @@ export class DiscordGateway implements RemoteChannelGateway {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.ws) {
+      const prev = this.ws;
+      this.ws = null;
+      try {
+        prev.close(1000, "Reconnecting");
+      } catch {
+        // ignore
+      }
+    }
 
     const ws = this.opts.wsFactory ? this.opts.wsFactory(url) : (new WebSocket(url) as unknown as DiscordSocketLike);
     this.ws = ws;
 
     ws.addEventListener("message", (ev: any) => {
+      if (this.ws !== ws) return;
       const raw = typeof ev.data === "string" ? ev.data : String(ev.data ?? "");
       let payload: any;
       try {
@@ -390,7 +403,13 @@ export class DiscordGateway implements RemoteChannelGateway {
       void this.handleGatewayPayload(payload);
     });
 
+    ws.addEventListener("error", () => {
+      if (this.ws !== ws) return;
+      this.log("[discord] Gateway WebSocket error");
+    });
+
     ws.addEventListener("close", (ev: any) => {
+      if (this.ws !== ws) return;
       if (this.heartbeatTimer) {
         clearInterval(this.heartbeatTimer);
         this.heartbeatTimer = null;
@@ -402,6 +421,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         this.usePrivilegedContentIntent = false;
         this.sessionId = null;
         this.seq = null;
+        this.reconnectAttempts = 0;
         this.log(
           "[discord] MESSAGE_CONTENT intent not enabled in Developer Portal (4014) — falling back to DMs + @mentions mode.",
         );
@@ -412,7 +432,8 @@ export class DiscordGateway implements RemoteChannelGateway {
         this.log("[discord] Fatal authentication failure (4004) — check discord.token.");
         return;
       }
-      this.scheduleReconnect(2500);
+      const backoff = Math.min(30_000, 1500 * Math.pow(2, Math.min(4, this.reconnectAttempts++)));
+      this.scheduleReconnect(backoff);
     });
   }
 
@@ -505,11 +526,21 @@ export class DiscordGateway implements RemoteChannelGateway {
           this.sessionId = null;
           this.seq = null;
         }
+        if (this.ws) {
+          const old = this.ws;
+          this.ws = null;
+          try {
+            old.close(4000, "Invalid session");
+          } catch {
+            // ignore
+          }
+        }
         this.scheduleReconnect(1500);
         return;
       }
       case 0: {
         if (payload.t === "READY") {
+          this.reconnectAttempts = 0;
           this.sessionId = payload.d?.session_id ?? null;
           this.resumeGatewayUrl = payload.d?.resume_gateway_url ?? null;
           if (payload.d?.user?.id) this.botUserId = String(payload.d.user.id);
@@ -715,37 +746,56 @@ export class DiscordGateway implements RemoteChannelGateway {
       if (handled) return;
     }
 
-    // Queue turn on the shared ACP bridge
-    this.turnQueue = this.turnQueue.then(async () => {
+    // Queue turn on the shared ACP bridge (isolated so an error never poisons future turns)
+    await this.enqueuePromptTurn(channelId, text);
+  }
+
+  private cleanDiscordReply(raw: string): string {
+    return raw
+      .replace(/<aeolus-hatch\b[^>]*>[\s\S]*?<\/aeolus-hatch>/gi, "")
+      .replace(/<aeolus-choices\b[^>]*>[\s\S]*?<\/aeolus-choices>/gi, "")
+      .trim();
+  }
+
+  private async enqueuePromptTurn(channelId: string, promptText: string): Promise<void> {
+    const run = this.turnQueue.then(async () => {
       if (isEstopActive()) {
         await this.sendMessage(channelId, "🛑 Global ESTOP is active. Use `/unpause` in a DM to resume.");
         return;
       }
       let liveStepsMsgId: string | null = null;
-      let liveStepsStartedAt = Date.now();
+      const liveStepsStartedAt = Date.now();
       let liveStepsUpdateChain: Promise<void> = Promise.resolve();
+      const emitTyping = () => {
+        void this.api("POST", `/channels/${channelId}/typing`).catch(() => {});
+      };
+      emitTyping();
+      const typingTimer = setInterval(emitTyping, 7500);
       const unsubSteps = this.opts.bridge.subscribe((ev) => {
         if (ev.type !== "live_steps") return;
         const card = formatLiveStepsCard(ev.steps, {
           elapsedMs: Date.now() - liveStepsStartedAt,
         });
-        liveStepsUpdateChain = liveStepsUpdateChain.then(async () => {
-          if (!liveStepsMsgId) {
-            const created = await this.api<{ id?: string }>("POST", `/channels/${channelId}/messages`, {
-              body: { content: this.scrub(card).slice(0, 1950) },
-            });
-            if (created.ok && created.data?.id) liveStepsMsgId = String(created.data.id);
-          } else {
-            await this.api("PATCH", `/channels/${channelId}/messages/${liveStepsMsgId}`, {
-              body: { content: this.scrub(card).slice(0, 1950) },
-            });
-          }
-        });
+        liveStepsUpdateChain = liveStepsUpdateChain
+          .then(async () => {
+            if (!liveStepsMsgId) {
+              const created = await this.api<{ id?: string }>("POST", `/channels/${channelId}/messages`, {
+                body: { content: this.scrub(card).slice(0, 1950) },
+              });
+              if (created.ok && created.data?.id) liveStepsMsgId = String(created.data.id);
+            } else {
+              await this.api("PATCH", `/channels/${channelId}/messages/${liveStepsMsgId}`, {
+                body: { content: this.scrub(card).slice(0, 1950) },
+              });
+            }
+          })
+          .catch(() => {});
       });
       let res: Awaited<ReturnType<RemoteAcpBridge["sendPrompt"]>>;
       try {
-        res = await this.opts.bridge.sendPrompt(text);
+        res = await this.opts.bridge.sendPrompt(promptText);
       } finally {
+        clearInterval(typingTimer);
         unsubSteps();
         await liveStepsUpdateChain.catch(() => {});
       }
@@ -754,7 +804,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         return;
       }
       const parsedFiles = parseSendFileDirectives(res.assistantText);
-      const replyBody = parsedFiles.cleanText.trim();
+      const replyBody = this.cleanDiscordReply(parsedFiles.cleanText);
       if (replyBody) {
         await this.sendMessage(channelId, replyBody);
       }
@@ -775,8 +825,17 @@ export class DiscordGateway implements RemoteChannelGateway {
           });
         }
       }
+    }).catch(async (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.log(`[discord] turn error: ${msg}`);
+      try {
+        await this.sendMessage(channelId, `⚠ Turn failed: ${msg}`);
+      } catch {
+        // ignore secondary send failure
+      }
     });
-    await this.turnQueue;
+    this.turnQueue = run;
+    await run;
   }
 
   async handleCommand(channelId: string, rawText: string, isPrivate: boolean): Promise<boolean> {
@@ -977,12 +1036,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         }
         const prompt = buildEmbodyPrompt(arg.trim(), { profileDir: dir, workspaceDir: snap.cwd });
         await this.sendMessage(channelId, "✨ Launching companion `/embody` pipeline on first-party `agy` quota…");
-        const res = await this.opts.bridge.sendPrompt(prompt);
-        if (res.ok && res.assistantText.trim()) {
-          await this.sendMessage(channelId, res.assistantText.trim());
-        } else if (!res.ok) {
-          await this.sendMessage(channelId, `⚠ ${res.error ?? "Embody command failed"}`);
-        }
+        await this.enqueuePromptTurn(channelId, prompt);
         return true;
       }
       case "/imagine": {
@@ -992,21 +1046,7 @@ export class DiscordGateway implements RemoteChannelGateway {
         }
         const built = buildImaginePrompt(arg);
         await this.sendMessage(channelId, built.provider === "native" ? "🎨 Generating image via native `agy` Nano Banana…" : `🎨 Generating image via \`${built.provider}\`…`);
-        const res = await this.opts.bridge.sendPrompt(built.prompt);
-        if (res.ok && res.assistantText.trim()) {
-          const parsed = parseSendFileDirectives(res.assistantText);
-          if (parsed.cleanText.trim()) await this.sendMessage(channelId, parsed.cleanText.trim());
-          for (const f of parsed.files.slice(0, 4)) {
-            const resolved = resolveSafeOutboundFile(f.path, { cwd: snap.cwd, sessionId: snap.sessionId, maxBytes: 10 * 1024 * 1024 });
-            if (resolved.ok) {
-              await this.sendMessage(channelId, f.caption ? this.scrub(f.caption) : "", {
-                file: { filename: resolved.filename, content: resolved.bytes, mimeType: resolved.mimeType },
-              });
-            }
-          }
-        } else if (!res.ok) {
-          await this.sendMessage(channelId, `⚠ ${res.error ?? "Image generation failed"}`);
-        }
+        await this.enqueuePromptTurn(channelId, built.prompt);
         return true;
       }
       case "/swarm": {
@@ -1014,9 +1054,7 @@ export class DiscordGateway implements RemoteChannelGateway {
           ? `Coordinate a native Antigravity /swarm for: ${arg}\nUse the native \`swarm\` tool (workspace:"share" for parallel editors) and summarize worker states.`
           : `Check active native /swarm status using \`swarm\` action="status".`;
         await this.sendMessage(channelId, arg ? "🐝 Launching native `agy` `/swarm`…" : "🐝 Checking `/swarm` status…");
-        const res = await this.opts.bridge.sendPrompt(prompt);
-        if (res.ok && res.assistantText.trim()) await this.sendMessage(channelId, res.assistantText.trim());
-        else if (!res.ok) await this.sendMessage(channelId, `⚠ ${res.error ?? "Swarm command failed"}`);
+        await this.enqueuePromptTurn(channelId, prompt);
         return true;
       }
       case "/workflow": {
@@ -1025,11 +1063,10 @@ export class DiscordGateway implements RemoteChannelGateway {
           return true;
         }
         await this.sendMessage(channelId, "⚙ Launching native `agy` `run_workflow`…");
-        const res = await this.opts.bridge.sendPrompt(
+        await this.enqueuePromptTurn(
+          channelId,
           `Use Antigravity's native \`run_workflow\` tool to orchestrate:\n${arg}`,
         );
-        if (res.ok && res.assistantText.trim()) await this.sendMessage(channelId, res.assistantText.trim());
-        else if (!res.ok) await this.sendMessage(channelId, `⚠ ${res.error ?? "Workflow failed"}`);
         return true;
       }
       default:
