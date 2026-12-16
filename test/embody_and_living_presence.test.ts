@@ -369,4 +369,68 @@ describe("Living Telegram presence (listening fallback + celebrating milestone f
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("persists private-DM /yolo across restarts and strictly enforces non-YOLO on shared group turns", async () => {
+    const tmp = makeTempDir("aeolus-persist-yolo-");
+    try {
+      const persisted: boolean[] = [];
+      let yoloState = false;
+      const fakeBridge = {
+        getSnapshot: () => ({ cwd: tmp, pendingApproval: null, sessionId: "s1", yolo: yoloState, paused: false }),
+        getOnboardingDir: () => tmp,
+        setYolo: (v: boolean) => {
+          yoloState = v;
+          return { ok: true, yolo: v, message: v ? "YOLO mode ON" : "YOLO mode OFF" };
+        },
+        toggleYolo: () => {
+          yoloState = !yoloState;
+          return { ok: true, yolo: yoloState, message: yoloState ? "YOLO mode ON" : "YOLO mode OFF" };
+        },
+        sendPrompt: async () => ({ ok: true, text: "done" }),
+        subscribe: () => () => {},
+        onEvent: () => () => {},
+      } as unknown as ConstructorParameters<typeof TelegramGateway>[0]["bridge"];
+
+      const gw = new TelegramGateway({
+        token: "test-token",
+        allowedUsers: ["42"],
+        groupAllowedUsers: ["42"],
+        groupAllowedChats: ["-100999"],
+        requireMention: false,
+        privateDmYolo: false,
+        onPrivateDmYoloChange: (v) => persisted.push(v),
+        bridge: fakeBridge,
+        receiptsPath: join(tmp, "receipts.json"),
+        routeDbPath: null,
+        apiCall: async <T>() => ({ ok: true, result: { message_id: 1 } as T }),
+      });
+
+      // Private DM `/yolo on` persists true
+      await gw.handleUpdate({
+        update_id: 1,
+        message: { message_id: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo on" },
+      });
+      expect(yoloState).toBe(true);
+      expect(persisted).toEqual([true]);
+
+      // Group `/yolo off` is refused and does NOT touch persisted preference
+      await gw.handleUpdate({
+        update_id: 2,
+        message: { message_id: 2, from: { id: 42 }, chat: { id: -100999, type: "supergroup" }, text: "/yolo off" },
+      });
+      expect(persisted).toEqual([true]);
+
+      // Private DM `/yolo off` persists false
+      await gw.handleUpdate({
+        update_id: 3,
+        message: { message_id: 3, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "/yolo off" },
+      });
+      expect(yoloState).toBe(false);
+      expect(persisted).toEqual([true, false]);
+
+      gw.stop();
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

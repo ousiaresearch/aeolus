@@ -392,6 +392,10 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   });
 
   await bridge.start();
+  if (cfg.telegramPrivateDmYolo && !isEstopActive()) {
+    bridge.setYolo(true);
+    console.log("⚡ Restored persistent private-DM YOLO mode (hard-deny floor, denyRules & ESTOP active)");
+  }
   const snap = bridge.getSnapshot();
   console.log(
     `✓ Connected to ${snap.agentInfo} · session ${snap.sessionId?.slice(0, 8) ?? "?"} · model ${snap.currentModelId || "default"}`,
@@ -512,6 +516,10 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       cleanupProgress: cfg.telegramCleanupProgress,
       streamingTransport: cfg.telegramStreamingTransport,
       coldCacheAutoCompact: cfg.telegramColdCacheAutoCompact ?? false,
+      privateDmYolo: cfg.telegramPrivateDmYolo ?? false,
+      onPrivateDmYoloChange: (enabled) => {
+        saveRemoteConfig({ telegramPrivateDmYolo: enabled });
+      },
       bridge,
       streamDebounceMs: cfg.telegramStreamDebounceMs,
       redactOutputs: cfg.redactRemoteOutputs,
