@@ -1,6 +1,6 @@
 # Aeolus — Product & Architecture Roadmap
 
-> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc1`) and upcoming explorations.
+> Public roadmap tracking shipped architecture milestones (`v0.1.0-rc1` → `v0.2.0-rc2`) and upcoming explorations.
 
 ---
 
@@ -68,7 +68,7 @@
 
 ---
 
-## Phase 5 (Shipped in `v0.2.0-rc1`) — First-Party Brain, 28-Tool MCP Hub, Deep Recall, Autonomous Missions & Multi-Channel Reach
+## Phase 5 (Shipped in `v0.2.0-rc1` → `v0.2.0-rc2`) — First-Party Brain, 28-Tool MCP Hub, Deep Recall, Autonomous Missions & Deep Native `agy 1.5.31` Integration
 
 All reasoning, coding, dreaming, and proactive presence stay **100% on first-party `agy` quota** with **zero extra runtime npm dependencies**, while optional BYO tooling keys unlock studio-grade voice, deep research, and real-world connectors:
 
@@ -83,6 +83,12 @@ All reasoning, coding, dreaming, and proactive presence stay **100% on first-par
 - **Wave 2 — Visual Intelligence & Raw Chrome CDP:** Zero-dependency headless Chrome/Chromium CDP tool (`aeolus_browser` with strict SSRF-safe defaults + opt-in localhost), Elemental Visual Cards (`aeolus_render`, `/briefing --card` 2x retina PNG dashboards & SVG flowcharts), and inline image previews across Telegram (`sendPhoto`) and Mobile Web PWA (`/api/file?inline=1`).
 - **Wave 3 — Multi-Channel Reach & Composable Autonomy:** Native Discord Bridge (`aeolus discord` via pure-Bun Gateway v10 + REST v10, Buttons, `4014` intent fallback, pure DM YOLO), Event-Driven Flows (`/flow` chaining watch/webhook/mission/schedule triggers), Smart Quota & Pool Autopilot (`/quota` reserve floors + pool pivots), and Isolated Worktree Missions (`--worktree` + 1-tap Merge/Diff/Discard).
 - **Wave 4 — Trust, Portability & Spaceship Cockpit:** Audited Skill Installer (`aeolus skill`, 5 Grade-A built-in recipes + fail-closed `SG-01`..`SG-12` sandbox), Encrypted Portable Backup (`aeolus backup`, `AES-256`-GCM + `scrypt` + atomic SQLite `VACUUM INTO`, secrets excluded by default), and Live TUI Mission Control Overlay (`/hub` / `Alt+H` 5-tab cockpit).
+
+### The `v0.2.0-rc2` Deep Native `agy 1.5.31` Integration (10 Pillars)
+- **Wave 1 — Quota & Latency Wins:** Zero-key native Nano Banana `/imagine` across TUI/Telegram/Discord/PWA, warm persistent `--input-format stream-json --output-format stream-json` mission worker pool keeping first-party prompt caches hot, zero-LLM ACP `/usage`, and automated overnight `agy conversations compact` inside `/dream` + `/doctor --fix`.
+- **Wave 2 — Full Hook Lifecycle, Bundled Plugin Ecosystem & OS Sandbox Sync:** Added `SessionStart` + `PostInvocation` hooks, bundled `aeolus-tools` MCP config + 5 specialist subagents + `aeolus-watch` App sidecar inside `plugins/aeolus-guard/` (passing `agy plugin validate --strict`), `aeolus init --import-plugins claude|gemini`, and `.aeolus/policy.json` → `agy` OS sandbox `settings.json` sync (`aeolus sandbox [--dry-run]`) + ephemeral `--settings`.
+- **Wave 3 — Live Mobile Orchestration & `ConversationService` Sync:** Live `update_steps` progress cards streaming onto Discord and Mobile Web PWA (`#liveStepsBar`), `/swarm` & `/workflow` dispatch across all channels, and loopback-guarded native `ConversationService` title/tag sync with Antigravity Desktop.
+- **Wave 4 — Remote Mic, Cloud Missions, `OSC 9;4` & `ui://` MCP Apps:** `aeolus remote mic` (`agy mic-serve` SSH tunnel helper), `--remote` (`--remote-agent`) cloud mission delegation, `OSC 9;4` native terminal progress bars (`AGY_CLI_OSC94`-aware), and `ui://aeolus/briefing` & `ui://aeolus/missions` interactive MCP Apps resources.
 
 ---
 

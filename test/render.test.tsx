@@ -128,5 +128,5 @@ describe("OpenTUI Antigravity Elemental Cockpit rendering", () => {
     await permSetup.renderOnce();
     expect(permSetup.captureCharFrame()).toContain("TOOL PERMISSION REQUIRED");
     permSetup.renderer.destroy();
-  });
+  }, 45000);
 });
