@@ -15,6 +15,7 @@ import {
   describeEffectiveAcpCommand,
   type AgyTuiConfig,
 } from "../store/discovery.js";
+import { syncAeolusPolicyToAgySettings } from "../store/agySandboxSync.js";
 import { classifyModelPool } from "../store/quota.js";
 import type { SecurityGuardAction, TokenGuardConfig } from "../store/tokenGuardConfig.js";
 import { getAllThemes } from "../themes/builtins.js";
@@ -421,6 +422,16 @@ export function ConfigView({
       value: "autoRemoteControl",
     },
     {
+      name: `Cloud Remote Agent      [${tuiConfig.acpRemoteAgent ? "ON" : "off"}]`,
+      description: "CLI --remote-agent — offload sessions to Antigravity Cloud Remote Agents",
+      value: "acpRemoteAgent",
+    },
+    {
+      name: "Sync OS Sandbox Rules   [settings.json]",
+      description: "Merge Aeolus workspace & deny rules into native agy settings.json sandbox permissions",
+      value: "syncAgySandbox",
+    },
+    {
       name: `Host IDE MCP Port       [${tuiConfig.acpIdeMcpPort ? String(tuiConfig.acpIdeMcpPort) : "off"}]`,
       description: "CLI --ide-mcp-port <port> — connect ACP to a host IDE MCP server",
       value: "acpIdeMcpPort",
@@ -503,6 +514,25 @@ export function ConfigView({
       case "autoRemoteControl": {
         const next = !tuiConfig.autoRemoteControl;
         onUpdateTuiConfig?.({ autoRemoteControl: next }, `Auto --remote-control ${next ? "ON" : "off"}`);
+        break;
+      }
+      case "acpRemoteAgent": {
+        const next = !tuiConfig.acpRemoteAgent;
+        onUpdateTuiConfig?.(
+          { acpRemoteAgent: next },
+          `--remote-agent ${next ? "ON" : "off"} (press r to restart ACP)`,
+        );
+        break;
+      }
+      case "syncAgySandbox": {
+        const sync = syncAeolusPolicyToAgySettings({
+          enableTerminalSandbox: tuiConfig.acpSandbox ?? true,
+          deniedCommands: guardConfig.denyRules,
+        });
+        onUpdateTuiConfig?.(
+          {},
+          `Synced OS sandbox to settings.json (+${sync.addedAllow} allow / +${sync.addedDeny} deny)`,
+        );
         break;
       }
       case "acpIdeMcpPort": {

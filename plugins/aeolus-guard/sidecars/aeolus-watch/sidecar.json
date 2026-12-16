@@ -1,0 +1,7 @@
+{
+  "command": "aeolus",
+  "args": ["watch", "tick"],
+  "restart_policy": "on-failure",
+  "display_name": "Aeolus Watch Probes",
+  "description": "Runs Aeolus zero-token HTTP and command watch probe ticks alongside Antigravity App."
+}

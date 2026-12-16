@@ -1,6 +1,13 @@
 {
   "aeolus-guard": {
     "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/session_start_hook.py",
+        "timeout": 5
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "read_file|view_file",
@@ -39,6 +46,13 @@
       {
         "type": "command",
         "command": "python3 ./hooks/context_governor.py",
+        "timeout": 5
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/post_invocation_hook.py",
         "timeout": 5
       }
     ],

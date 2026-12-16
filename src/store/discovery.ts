@@ -53,6 +53,7 @@ export interface AgyTuiConfig {
   acpLogFile?: string;
   defaultWorktree?: boolean;
   autoRemoteControl?: boolean;
+  acpRemoteAgent?: boolean;
 }
 
 /**
@@ -111,6 +112,9 @@ export function buildAcpArgsFromConfig(
   }
   if (cfg.acpLogFile && cfg.acpLogFile.trim() && !hasFlag("--log-file")) {
     args.push("--log-file", cfg.acpLogFile.trim());
+  }
+  if (cfg.acpRemoteAgent && !hasFlag("--remote-agent")) {
+    args.push("--remote-agent");
   }
 
   return [...args, ...cliExtraArgs];

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "aeolus-tools": {
+      "command": "aeolus",
+      "args": ["mcp-tools"]
+    }
+  }
+}
