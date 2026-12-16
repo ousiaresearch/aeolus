@@ -258,6 +258,33 @@ export interface TelegramAudio {
   file_size?: number;
 }
 
+export interface TelegramVideo {
+  file_id: string;
+  width?: number;
+  height?: number;
+  duration?: number;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
+export interface TelegramVideoNote {
+  file_id: string;
+  length?: number;
+  duration?: number;
+  file_size?: number;
+}
+
+export interface TelegramAnimation {
+  file_id: string;
+  width?: number;
+  height?: number;
+  duration?: number;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   message_thread_id?: number;
@@ -268,6 +295,9 @@ export interface TelegramMessage {
   text?: string;
   caption?: string;
   photo?: TelegramPhotoSize[];
+  video?: TelegramVideo;
+  video_note?: TelegramVideoNote;
+  animation?: TelegramAnimation;
   document?: TelegramDocument;
   voice?: TelegramVoice;
   audio?: TelegramAudio;
@@ -370,7 +400,7 @@ const MAX_STREAM_INLINE_FLOOD_WAIT_MS = 5_000;
 const MAX_FLOOD_STRIKES = 3;
 const MAX_QUEUED_PROMPTS = 5;
 const MAX_RECEIPTS = 2048;
-const MAX_INBOUND_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_INBOUND_FILE_BYTES = 20 * 1024 * 1024;
 const POLL_STALL_WATCHDOG_MS = 90_000;
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -2571,21 +2601,72 @@ export class TelegramGateway {
     let attachmentLine: string | null = null;
     let inboundAudio: Array<{ mimeType: string; data: string }> | undefined;
 
-    // Handle iPhone photos, documents & native zero-dependency voice/audio notes
+    // Handle photos, videos/video notes, animations, documents & native zero-dependency voice/audio notes
+    let mediaTooLargeBytes: number | null = null;
     if (msg.photo && msg.photo.length > 0) {
       const largest = msg.photo[msg.photo.length - 1]!;
-      const saved = await this.downloadInboundMedia(largest.file_id, "photo.jpg", largest.file_size);
-      if (saved) {
-        attachmentLine = `[Attached image saved at ${saved}]`;
+      if (largest.file_size && largest.file_size > MAX_INBOUND_FILE_BYTES) {
+        mediaTooLargeBytes = largest.file_size;
+      } else {
+        const saved = await this.downloadInboundMedia(largest.file_id, "photo.jpg", largest.file_size);
+        if (saved) {
+          attachmentLine = `[Attached image saved at ${saved}]`;
+        }
+      }
+    } else if (msg.video || msg.video_note) {
+      const video = msg.video;
+      const note = msg.video_note;
+      const fileId = (video ?? note)!.file_id;
+      const fileSize = (video ?? note)!.file_size;
+      const duration = (video ?? note)!.duration;
+      const mimeType = video?.mime_type || "video/mp4";
+      const ext = mimeType.includes("quicktime") || mimeType.includes("mov")
+        ? "mov"
+        : mimeType.includes("webm")
+          ? "webm"
+          : mimeType.includes("x-matroska") || mimeType.includes("mkv")
+            ? "mkv"
+            : "mp4";
+      const fileName = video?.file_name || (note ? `video_note.${ext}` : `video.${ext}`);
+      if (fileSize && fileSize > MAX_INBOUND_FILE_BYTES) {
+        mediaTooLargeBytes = fileSize;
+      } else {
+        const saved = await this.downloadInboundMedia(fileId, fileName, fileSize);
+        if (saved) {
+          const durLabel = typeof duration === "number" ? ` (${duration}s)` : "";
+          attachmentLine = `[Attached ${note ? "video note" : "video"}${durLabel} saved at ${saved}]`;
+        }
+      }
+    } else if (msg.animation) {
+      const anim = msg.animation;
+      const mimeType = anim.mime_type || "video/mp4";
+      const ext = mimeType.includes("gif")
+        ? "gif"
+        : mimeType.includes("webm")
+          ? "webm"
+          : "mp4";
+      const fileName = anim.file_name || `animation.${ext}`;
+      if (anim.file_size && anim.file_size > MAX_INBOUND_FILE_BYTES) {
+        mediaTooLargeBytes = anim.file_size;
+      } else {
+        const saved = await this.downloadInboundMedia(anim.file_id, fileName, anim.file_size);
+        if (saved) {
+          const durLabel = typeof anim.duration === "number" ? ` (${anim.duration}s)` : "";
+          attachmentLine = `[Attached animation${durLabel} saved at ${saved}]`;
+        }
       }
     } else if (msg.document) {
-      const saved = await this.downloadInboundMedia(
-        msg.document.file_id,
-        msg.document.file_name || "document.bin",
-        msg.document.file_size,
-      );
-      if (saved) {
-        attachmentLine = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]`;
+      if (msg.document.file_size && msg.document.file_size > MAX_INBOUND_FILE_BYTES) {
+        mediaTooLargeBytes = msg.document.file_size;
+      } else {
+        const saved = await this.downloadInboundMedia(
+          msg.document.file_id,
+          msg.document.file_name || "document.bin",
+          msg.document.file_size,
+        );
+        if (saved) {
+          attachmentLine = `[Attached file "${msg.document.file_name ?? "file"}" saved at ${saved}]`;
+        }
       }
     } else if (msg.voice || msg.audio) {
       const media = msg.voice ?? msg.audio!;
@@ -2598,20 +2679,34 @@ export class TelegramGateway {
             ? "wav"
             : "mp3";
       const fileName = msg.audio?.file_name || `voice.${ext}`;
-      const saved = await this.downloadInboundMedia(media.file_id, fileName, media.file_size);
-      if (saved) {
-        const durLabel = typeof media.duration === "number" ? ` (${media.duration}s)` : "";
-        attachmentLine = `[Voice note${durLabel} saved at ${saved}]`;
-        try {
-          const rawBytes = readFileSync(saved);
-          // Inline native ACP audio block when <= 10 MB (verified supported by agy acp promptCapabilities.audio)
-          if (rawBytes.byteLength > 0 && rawBytes.byteLength <= 10 * 1024 * 1024) {
-            inboundAudio = [{ mimeType, data: rawBytes.toString("base64") }];
+      if (media.file_size && media.file_size > MAX_INBOUND_FILE_BYTES) {
+        mediaTooLargeBytes = media.file_size;
+      } else {
+        const saved = await this.downloadInboundMedia(media.file_id, fileName, media.file_size);
+        if (saved) {
+          const durLabel = typeof media.duration === "number" ? ` (${media.duration}s)` : "";
+          attachmentLine = `[Voice note${durLabel} saved at ${saved}]`;
+          try {
+            const rawBytes = readFileSync(saved);
+            // Inline native ACP audio block when <= 10 MB (verified supported by agy acp promptCapabilities.audio)
+            if (rawBytes.byteLength > 0 && rawBytes.byteLength <= 10 * 1024 * 1024) {
+              inboundAudio = [{ mimeType, data: rawBytes.toString("base64") }];
+            }
+          } catch {
+            // fallback to saved file path annotation
           }
-        } catch {
-          // fallback to saved file path annotation
         }
       }
+    }
+
+    if (mediaTooLargeBytes !== null) {
+      const mb = (mediaTooLargeBytes / (1024 * 1024)).toFixed(1);
+      await this.sendTextSafe(
+        msg.chat.id,
+        `⚠ That attachment (${mb} MB) exceeds Telegram's 20 MB bot download limit — try trimming/compressing it or sharing a link so I can inspect it.`,
+        { threadId: msg.message_thread_id, disableHtml: true },
+      );
+      if (!captionOrText) return;
     }
 
     // Batch Telegram media albums (`media_group_id`) so N screenshots become 1 combined turn
@@ -2639,9 +2734,13 @@ export class TelegramGateway {
     if (attachmentLine) {
       const fallback = msg.photo
         ? "Inspect this image."
-        : msg.voice || msg.audio
-          ? "Listen to this voice note from the operator and respond or act on it directly."
-          : "Inspect this file.";
+        : msg.video || msg.video_note
+          ? "Inspect this video using read_file and respond to what you see and hear."
+          : msg.animation
+            ? "Inspect this animation using read_file and respond to what you see."
+            : msg.voice || msg.audio
+              ? "Listen to this voice note from the operator and respond or act on it directly."
+              : "Inspect this file.";
       text = `${attachmentLine}\n${text || fallback}`;
     }
 
