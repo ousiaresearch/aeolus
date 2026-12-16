@@ -88,7 +88,7 @@ describe("v0.2.0-rc2 Wave 4: Remote Mic, OSC 9;4 Terminal Progress & Antigravity
 
     // Tool definitions annotate briefing & missions with _meta.ui.resourceUri
     const tools = listAeolusMcpTools();
-    expect(tools.length).toBe(28);
+    expect(tools.length).toBe(29);
     const briefTool = tools.find((t) => t.name === "aeolus_daily_briefing");
     const missionTool = tools.find((t) => t.name === "aeolus_mission");
     expect(briefTool?._meta?.ui?.resourceUri).toBe("ui://aeolus/briefing");

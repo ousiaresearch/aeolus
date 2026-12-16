@@ -31,6 +31,13 @@ import {
   runAeolusMcpToolsServer,
 } from "./store/mcpToolsServer.js";
 import { applyToolsCommand } from "./store/toolVault.js";
+import {
+  buildEmbodyPrompt,
+  compileSpriteSheet,
+  formatEmbodyStatus,
+  getEmbodyStatus,
+} from "./store/embody.js";
+import { isSpriteActivityState } from "./remote/spriteActivity.js";
 import { applyVoiceCommand, synthesizeSpeech } from "./store/voice.js";
 import { checkForAeolusUpdate, formatUpdateCheckSummary } from "./store/updateCheck.js";
 import {
@@ -1043,6 +1050,55 @@ async function main() {
     }
     console.log(outcome.message);
     if (!outcome.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "embody") {
+    const sub = (opts.subArgs[0] ?? "status").toLowerCase();
+    if (sub === "status" || sub === "list") {
+      const status = getEmbodyStatus({ workspaceDir: opts.cwd });
+      console.log(formatEmbodyStatus(status));
+      return;
+    }
+    if (sub === "compile") {
+      const stateArg = (opts.subArgs[1] ?? "").toLowerCase();
+      const keysPath = opts.subArgs[2] ?? "";
+      const inbetweensPath = opts.subArgs[3];
+      if (!isSpriteActivityState(stateArg) || !keysPath) {
+        console.error(
+          "Usage: aeolus embody compile <idle|thinking|working|listening|celebrating> <keys_2x2> [inbetweens_2x2]",
+        );
+        process.exit(1);
+      }
+      try {
+        const res = compileSpriteSheet({ state: stateArg, keysPath, inbetweensPath });
+        console.log(
+          [
+            `✓ Compiled ${res.state} (${res.frames} frames, ${(res.cycleMs / 1000).toFixed(2)}s, ${res.tileWidth}x${res.tileHeight})`,
+            `  GIF:      ${res.gifPath}`,
+            ...(res.mp4Path ? [`  MP4:      ${res.mp4Path}`] : ["  MP4:      skipped (ffmpeg not found)"]),
+            `  Sheet:    ${res.sheetPath}`,
+            `  Manifest: ${res.manifestPath}`,
+          ].join("\n"),
+        );
+      } catch (err) {
+        console.error(`✖ Embody compile failed: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+      return;
+    }
+    if (sub === "guide" || sub === "prompt") {
+      console.log(buildEmbodyPrompt(opts.subArgs.slice(1).join(" "), { workspaceDir: opts.cwd }));
+      return;
+    }
+    console.log(
+      [
+        "Usage: aeolus embody <command>",
+        "  status                                     Show installed companion sprite states",
+        "  compile <state> <keys_2x2> [inbetweens]    Slice, align & export .gif/.mp4/_sheet.png + manifest.json",
+        "  guide [concept]                            Print guided /embody prompt",
+      ].join("\n"),
+    );
     return;
   }
 

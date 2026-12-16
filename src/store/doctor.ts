@@ -14,6 +14,7 @@ import {
 import { CURRENT_CONFIG_VERSION } from "../setup/configBackup.js";
 import {
   defaultCommandRunner,
+  probeAeolusMcpToolsRegistration,
   runSetupPreflight,
   type CommandRunner,
   type PreflightDeps,
@@ -496,29 +497,25 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
   });
 
   // 9. Built-In aeolus-tools MCP Registration (read-only key check, zero secrets read)
-  const globalMcpPath = join(homeDir, ".gemini", "config", "mcp_config.json");
-  let mcpToolsRegistered = false;
-  if (existsSync(globalMcpPath)) {
-    try {
-      const parsedMcp = JSON.parse(readFileSync(globalMcpPath, "utf8")) as {
-        mcpServers?: Record<string, unknown>;
-      };
-      mcpToolsRegistered = Boolean(parsedMcp?.mcpServers?.[AEOLUS_MCP_SERVER_NAME]);
-    } catch {
-      // handled by json_integrity / mcp_security
-    }
-  }
+  const mcpReg = probeAeolusMcpToolsRegistration(homeDir);
+  const mcpToolsRegistered = mcpReg.bundledInPlugin || mcpReg.registeredGlobally;
   checks.push({
     id: "mcp_tools",
     category: "Tools",
     label: "Built-In aeolus-tools MCP Server",
-    severity: mcpToolsRegistered ? "pass" : "warn",
-    detail: mcpToolsRegistered
-      ? `Registered (${AEOLUS_MCP_SERVER_NAME}: 8 built-in tools)`
-      : `Not registered in ~/.gemini/config/mcp_config.json`,
-    fixHint: mcpToolsRegistered
-      ? undefined
-      : "Run `aeolus doctor --fix` or `aeolus tools mcp-install`",
+    severity: mcpReg.duplicate ? "warn" : mcpToolsRegistered ? "pass" : "warn",
+    detail: mcpReg.duplicate
+      ? `Duplicate ${AEOLUS_MCP_SERVER_NAME} detected (bundled in aeolus-guard + global config — wastes prompt tokens)`
+      : mcpReg.bundledInPlugin
+        ? `Active via bundled aeolus-guard plugin (29 built-in tools)`
+        : mcpReg.registeredGlobally
+          ? `Registered globally (${AEOLUS_MCP_SERVER_NAME}: 29 built-in tools)`
+          : `Not registered (neither bundled aeolus-guard nor global MCP config)`,
+    fixHint: mcpReg.duplicate
+      ? "Run `aeolus doctor --fix` or `aeolus tools mcp-remove` to deduplicate"
+      : mcpToolsRegistered
+        ? undefined
+        : "Run `aeolus doctor --fix` or `aeolus plugin install`",
   });
 
   const passCount = checks.filter((c) => c.severity === "pass").length;
@@ -647,9 +644,21 @@ export async function runDoctorAutoFix(
     });
   }
 
-  // 4. Register built-in aeolus-tools MCP server if missing
+  // 4. Register or deduplicate built-in aeolus-tools MCP server
   const mcpCheck = before.checks.find((c) => c.id === "mcp_tools");
-  if (mcpCheck && mcpCheck.severity !== "pass") {
+  const liveMcpReg = probeAeolusMcpToolsRegistration(homeDir);
+  if (liveMcpReg.duplicate) {
+    const res = await runCommand(["agy", "mcp", "remove", AEOLUS_MCP_SERVER_NAME]);
+    actions.push({
+      id: "mcp_tools",
+      label: "Built-In aeolus-tools MCP Server",
+      status: res.exitCode === 0 ? "fixed" : "failed",
+      detail:
+        res.exitCode === 0
+          ? `Deduplicated global ${AEOLUS_MCP_SERVER_NAME} entry (bundled aeolus-guard already provides all 29 tools)`
+          : `Failed to deduplicate (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
+    });
+  } else if (mcpCheck && mcpCheck.severity !== "pass" && !liveMcpReg.bundledInPlugin && !liveMcpReg.registeredGlobally) {
     const cmd = buildRegisterMcpToolsCommand();
     const res = await runCommand(cmd);
     actions.push({
@@ -658,7 +667,7 @@ export async function runDoctorAutoFix(
       status: res.exitCode === 0 ? "fixed" : "failed",
       detail:
         res.exitCode === 0
-          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (28 built-in tools)`
+          ? `Registered ${AEOLUS_MCP_SERVER_NAME} MCP server (29 built-in tools)`
           : `Failed (exit ${res.exitCode}): ${(res.stderr || res.stdout).trim().slice(0, 140)}`,
     });
   } else {
@@ -666,7 +675,7 @@ export async function runDoctorAutoFix(
       id: "mcp_tools",
       label: "Built-In aeolus-tools MCP Server",
       status: "skipped",
-      detail: "Already registered",
+      detail: liveMcpReg.bundledInPlugin ? "Active via bundled aeolus-guard plugin" : "Already registered",
     });
   }
 

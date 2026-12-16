@@ -153,7 +153,7 @@ describe("Richer MCP Tools, Natural-Language Reminders & Voice Flow", () => {
 
   test("5 new built-in MCP tools (image gen, github, notes, notify channel, remind) work end-to-end", async () => {
     const names = listAeolusMcpTools().map((t) => t.name);
-    expect(names.length).toBe(28);
+    expect(names.length).toBe(29);
     expect(names).toContain("aeolus_generate_image");
     expect(names).toContain("aeolus_github");
     expect(names).toContain("aeolus_notes");

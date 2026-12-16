@@ -189,7 +189,7 @@ describe("Composio v3 Universal OAuth Hub + Weather & RSS MCP Tools", () => {
 
   test("20-tool MCP server includes Composio x3, zero-key weather & SSRF-guarded RSS + PWA /api/connect", async () => {
     const toolNames = listAeolusMcpTools().map((t) => t.name);
-    expect(toolNames.length).toBe(28);
+    expect(toolNames.length).toBe(29);
     expect(toolNames).toContain("aeolus_composio_apps");
     expect(toolNames).toContain("aeolus_composio_search");
     expect(toolNames).toContain("aeolus_composio_exec");

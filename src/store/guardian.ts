@@ -325,11 +325,13 @@ function serializeRequestSummary(request: AcpPermissionRequest): {
   title: string;
   sanitizedBody: string;
   isShellCommand: boolean;
+  fileMutationTarget: string | null;
 } {
   const title = request.toolCall.title ?? request.toolCall.kind ?? "tool";
   const raw = request.toolCall.rawInput;
   let body = "";
   let isShellCommand = false;
+  let fileMutationTarget: string | null = null;
 
   if (typeof raw === "string") {
     body = stripShellComments(raw);
@@ -342,12 +344,29 @@ function serializeRequestSummary(request: AcpPermissionRequest): {
       isShellCommand = true;
     } else {
       body = JSON.stringify(raw);
+      const targetPath = obj.Path ?? obj.TargetFile ?? obj.file_path ?? obj.path;
+      const hasFileBody =
+        "Replacement" in obj ||
+        "Content" in obj ||
+        "Edits" in obj ||
+        "CodeContent" in obj ||
+        "ReplacementContent" in obj ||
+        "ReplacementChunks" in obj;
+      const kindStr = `${title} ${request.toolCall.kind ?? ""}`.toLowerCase();
+      if (
+        typeof targetPath === "string" &&
+        targetPath.trim().length > 0 &&
+        (hasFileBody || /(write_file|edit_file|replace_file|multi_replace|create_file|patch)/.test(kindStr))
+      ) {
+        fileMutationTarget = targetPath.trim();
+      }
     }
   }
   return {
     title: String(title).slice(0, 120),
     sanitizedBody: body.slice(0, 1200),
     isShellCommand,
+    fileMutationTarget,
   };
 }
 
@@ -387,8 +406,10 @@ export function staticScreenPermission(
   request: AcpPermissionRequest,
   options?: StaticScreenOptions,
 ): GuardianVerdict | null {
-  const { title, sanitizedBody, isShellCommand } = serializeRequestSummary(request);
-  const serialized = `${title}: ${sanitizedBody}`;
+  const { title, sanitizedBody, isShellCommand, fileMutationTarget } = serializeRequestSummary(request);
+  // For file-edit/write tools, evaluate hard-deny path rules against the target path
+  // rather than arbitrary source code or comments inside Replacement/Content payloads.
+  const hardDenySurface = fileMutationTarget ? `${title}: ${fileMutationTarget}` : `${title}: ${sanitizedBody}`;
   const normalizedBody = isShellCommand ? normalizeCommandForMatching(sanitizedBody) : sanitizedBody;
 
   // 1. Always-on Trojan-Source / invisible bidirectional Unicode check on shell commands
@@ -417,7 +438,7 @@ export function staticScreenPermission(
 
   // 3. Hardline always-on blocklist (raw + quote-normalized variants)
   for (const rule of HARD_DENY_PATTERNS) {
-    if (rule.re.test(serialized) || (isShellCommand && rule.re.test(normalizedBody))) {
+    if (rule.re.test(hardDenySurface) || (isShellCommand && rule.re.test(normalizedBody))) {
       return {
         decision: "deny",
         risk: "high",

@@ -137,6 +137,7 @@ export interface ParsedCliArgs {
     | "init"
     | "setup"
     | "onboard"
+    | "embody"
     | "presence"
     | "spawn"
     | "fleet"
@@ -574,6 +575,7 @@ export function parseCliArgs(
   } else if (
     first === "init" ||
     first === "onboard" ||
+    first === "embody" ||
     first === "presence" ||
     first === "spawn" ||
     first === "fleet" ||
@@ -703,6 +705,7 @@ export function parseCliArgs(
     } else if (
       command === "init" ||
       command === "onboard" ||
+      command === "embody" ||
       command === "presence" ||
       command === "spawn" ||
       command === "fleet" ||

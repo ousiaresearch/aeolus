@@ -2,13 +2,15 @@ import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSyn
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 
-export type SpriteActivityState = "idle" | "thinking" | "working" | "celebrating";
+export type SpriteActivityState = "idle" | "thinking" | "working" | "listening" | "celebrating";
 
 export interface SpriteActivityConfig {
   /** Whether the auto-cleaning live-morphing Telegram activity card is enabled when sprites exist. */
   enabled: boolean;
   /** Delay before posting the initial `thinking` animation so quick 1s replies never flash a card. */
   delayMs: number;
+  /** Duration (ms) to display the auto-cleaning `celebrating` flash on goal/mission wins (0 = off). */
+  celebrateMs: number;
 }
 
 export interface ResolvedSpriteAsset {
@@ -39,9 +41,10 @@ export interface SpritePackManifest {
 const DEFAULT_CONFIG: SpriteActivityConfig = {
   enabled: true,
   delayMs: 1600,
+  celebrateMs: 3200,
 };
 
-const VALID_STATES: readonly SpriteActivityState[] = ["idle", "thinking", "working", "celebrating"];
+const VALID_STATES: readonly SpriteActivityState[] = ["idle", "thinking", "working", "listening", "celebrating"];
 
 export function isSpriteActivityState(v: string): v is SpriteActivityState {
   return (VALID_STATES as readonly string[]).includes(v);
@@ -62,6 +65,10 @@ export function loadSpriteActivityConfig(profileDir: string): SpriteActivityConf
         typeof raw.delayMs === "number" && Number.isFinite(raw.delayMs)
           ? Math.max(0, Math.min(10_000, Math.round(raw.delayMs)))
           : DEFAULT_CONFIG.delayMs,
+      celebrateMs:
+        typeof raw.celebrateMs === "number" && Number.isFinite(raw.celebrateMs)
+          ? Math.max(0, Math.min(15_000, Math.round(raw.celebrateMs)))
+          : DEFAULT_CONFIG.celebrateMs,
     };
   } catch {
     return { ...DEFAULT_CONFIG };
@@ -184,6 +191,14 @@ export function resolveSpriteAsset(
   return null;
 }
 
+export function resolveSpriteAssetWithFallback(
+  preferred: SpriteActivityState,
+  fallback: SpriteActivityState,
+  opts: { profileDir: string; workspaceDir?: string },
+): ResolvedSpriteAsset | null {
+  return resolveSpriteAsset(preferred, opts) ?? resolveSpriteAsset(fallback, opts);
+}
+
 export function listAvailableSpriteStates(opts: {
   profileDir: string;
   workspaceDir?: string;
@@ -239,9 +254,11 @@ export function formatSpriteActivityCaption(
       ? "☀ Thinking…"
       : state === "working"
         ? "☀ Working…"
-        : state === "celebrating"
-          ? "☀ Done!"
-          : "☀ Ready";
+        : state === "listening"
+          ? "🎙 Listening…"
+          : state === "celebrating"
+            ? "☀ Done!"
+            : "☀ Ready";
   const cleanDetail = (detailText ?? "").trim();
   if (!cleanDetail) return header;
   // Strip redundant leading `_Working…_` line from renderToolProgressPreview
