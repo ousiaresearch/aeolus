@@ -700,6 +700,13 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/embody",
+    usage: "[concept | status | compile <state> <keys_2x2> [inbetweens_2x2]]",
+    desc: "Design, animate & compile your companion's 8-frame pixel-art sprite pack on first-party agy quota",
+    source: "cockpit",
+    insertSpace: true,
+  },
+  {
     cmd: "/swarm",
     usage: "<goal> | status | model <name> <model>",
     desc: "Launch or steer a native agy multi-agent /swarm on the shared board",

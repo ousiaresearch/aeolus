@@ -9,9 +9,16 @@ import {
   listAvailableSpriteStates,
   loadSpriteActivityConfig,
   resolveSpriteAsset,
+  resolveSpriteAssetWithFallback,
   saveSpriteActivityConfig,
   type SpriteActivityState,
 } from "./spriteActivity.js";
+import {
+  buildEmbodyPrompt,
+  compileSpriteSheet,
+  formatEmbodyStatus,
+  getEmbodyStatus,
+} from "../store/embody.js";
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import {
   buildCiFixPrompt,
@@ -416,6 +423,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "tools", description: "Manage optional BYO tooling keys (voice, search, ops)" },
   { command: "voice", description: "Voice Presence (voice-note replies & TTS settings)" },
   { command: "sprite", description: "Live animated companion activity card (on/off/test)" },
+  { command: "embody", description: "Design, animate & compile your companion's 8-frame pixel form" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
@@ -875,6 +883,7 @@ export class TelegramGateway {
   private spriteMorphInFlight = false;
   private spriteTurnGen = 0;
   private spriteFileIds = new SpriteFileIdCache();
+  private celebrateTimers = new Set<ReturnType<typeof setTimeout>>();
   private progressBuried = false;
   private progressLastSentAt = 0;
   private progressSteps: Array<{ title: string; status: string }> = [];
@@ -1152,6 +1161,10 @@ export class TelegramGateway {
     this.pollAbort?.abort();
     this.pollAbort = null;
     this.stopTyping();
+    for (const t of this.celebrateTimers) {
+      clearTimeout(t);
+    }
+    this.celebrateTimers.clear();
     this.promptQueue = [];
     this.unsubscribeBridge?.();
     this.unsubscribeBridge = null;
@@ -1287,21 +1300,27 @@ export class TelegramGateway {
     sendTyping();
     this.typingTimer = setInterval(sendTyping, 3500);
 
-    // Schedule auto-cleaning live sprite `thinking` card if sprites are configured & enabled
+    // Schedule auto-cleaning live sprite card (`listening` for voice notes, `thinking` otherwise)
     const profileDir = this.getProfileDir();
     const spriteCfg = loadSpriteActivityConfig(profileDir);
     if (spriteCfg.enabled) {
       const snap = this.opts.bridge.getSnapshot();
-      const thinkingAsset = resolveSpriteAsset("thinking", { profileDir, workspaceDir: snap.cwd });
-      if (thinkingAsset) {
+      const preferredState: SpriteActivityState = this.activeTurnWasVoice ? "listening" : "thinking";
+      const initialAsset = this.activeTurnWasVoice
+        ? resolveSpriteAssetWithFallback("listening", "thinking", { profileDir, workspaceDir: snap.cwd })
+        : resolveSpriteAsset("thinking", { profileDir, workspaceDir: snap.cwd });
+      if (initialAsset) {
+        const delayMs = this.activeTurnWasVoice ? Math.min(spriteCfg.delayMs, 350) : spriteCfg.delayMs;
         this.thinkingSpriteTimer = setTimeout(() => {
           this.thinkingSpriteTimer = null;
           if (gen !== this.spriteTurnGen) return;
           if (this.progressMessageId !== null || this.streamHasProse) return;
           if (this.opts.bridge.getSnapshot().pendingApproval) return;
           if (this.streamFloodStrikes >= MAX_FLOOD_STRIKES) return;
-          void this.openOrMorphSpriteActivityCard(chatId, threadId, "thinking", undefined, gen);
-        }, spriteCfg.delayMs);
+          void this.openOrMorphSpriteActivityCard(chatId, threadId, initialAsset.state, undefined, gen);
+        }, delayMs);
+      } else if (preferredState === "listening") {
+        // No sprite assets installed yet; standard typing indicator remains active.
       }
     }
   }
@@ -1604,6 +1623,59 @@ export class TelegramGateway {
       return false;
     } finally {
       this.spriteMorphInFlight = false;
+    }
+  }
+
+  /**
+   * Flashes a brief, silent, auto-cleaning `celebrating` sprite animation on milestone completions
+   * (e.g. `/goal` achieved or `/mission` completed), then deletes itself so chat scrollback stays clean.
+   */
+  private async flashCelebratingSprite(
+    chatId: number,
+    threadId: number | undefined,
+    detailText?: string,
+  ): Promise<void> {
+    try {
+      const profileDir = this.getProfileDir();
+      const cfg = loadSpriteActivityConfig(profileDir);
+      if (!cfg.enabled || cfg.celebrateMs <= 0) return;
+      const snap = this.opts.bridge.getSnapshot();
+      const asset = resolveSpriteAsset("celebrating", { profileDir, workspaceDir: snap.cwd });
+      if (!asset) return;
+
+      const captionMd = formatSpriteActivityCaption("celebrating", detailText ? this.scrub(detailText) : undefined, 260);
+      const captionHtml =
+        buildTelegramStreamingPreview(captionMd, 260, "").html || escapeTelegramHtml(captionMd).slice(0, 260);
+      const cached = this.spriteFileIds.get(asset);
+      const body: Record<string, unknown> = {
+        chat_id: chatId,
+        ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+        disable_notification: true,
+        caption: captionHtml,
+        parse_mode: "HTML",
+        ...(cached
+          ? { animation: cached }
+          : {
+              content: new Uint8Array(readFileSync(asset.path)),
+              filename: asset.filename,
+              mimeType: asset.mimeType,
+            }),
+      };
+      const res = await this.api<{ message_id?: number; animation?: { file_id?: string } }>("sendAnimation", body);
+      if (!res.ok) return;
+      if (res.result?.animation?.file_id) {
+        this.spriteFileIds.set(asset, res.result.animation.file_id);
+      }
+      const msgId = res.result?.message_id;
+      if (typeof msgId === "number") {
+        const timer = setTimeout(() => {
+          this.celebrateTimers.delete(timer);
+          void this.api("deleteMessage", { chat_id: chatId, message_id: msgId }).catch(() => {});
+        }, cfg.celebrateMs);
+        this.celebrateTimers.add(timer);
+      }
+    } catch {
+      // non-fatal celebratory flash error
     }
   }
 
@@ -1986,7 +2058,12 @@ export class TelegramGateway {
           disableNotification: false,
           ...(buttons.length > 0 ? { reply_markup: { inline_keyboard: [buttons] } } : {}),
         });
-        if (msgId !== null) delivered++;
+        if (msgId !== null) {
+          delivered++;
+          if (mission.status === "completed") {
+            void this.flashCelebratingSprite(chatId, undefined, `Mission completed: ${mission.title}`);
+          }
+        }
       } catch {
         // non-fatal mission push error
       }
@@ -2207,6 +2284,7 @@ export class TelegramGateway {
                 `🎯 **Goal achieved** (\`${evaluated.iterations}/${evaluated.maxIterations}\`): ${evaluated.objective}\n> ${gate.summary}`,
                 { threadId: route.threadId },
               );
+              void this.flashCelebratingSprite(route.chatId, route.threadId, `Goal achieved: ${evaluated.objective}`);
             } else if (
               evaluated.status === "active" &&
               evaluated.iterations < evaluated.maxIterations &&
@@ -4036,6 +4114,9 @@ export class TelegramGateway {
             this.scrub(formatMissionTelegramCard(stepped.mission, stepped.checkpoint)),
             threadOpt,
           );
+          if (stepped.mission.status === "completed") {
+            void this.flashCelebratingSprite(chatId, threadId, `Mission completed: ${stepped.mission.title}`);
+          }
         } else {
           await this.sendTextSafe(chatId, `⚠ Mission step error: ${this.scrub(stepped.error)}`, threadOpt);
         }
@@ -4205,7 +4286,8 @@ export class TelegramGateway {
       const snap = this.opts.bridge.getSnapshot();
       const tokens = arg.trim().split(/\s+/).filter(Boolean);
       const sub = (tokens[0] ?? "status").toLowerCase();
-      const isMutating = sub === "on" || sub === "off" || sub === "enable" || sub === "disable" || sub === "delay";
+      const isMutating =
+        sub === "on" || sub === "off" || sub === "enable" || sub === "disable" || sub === "delay" || sub === "celebrate";
       if (isMutating && !route.isPrivate) {
         await this.sendTextSafe(
           chatId,
@@ -4218,7 +4300,7 @@ export class TelegramGateway {
         const next = saveSpriteActivityConfig(dir, { enabled: true });
         await this.sendTextSafe(
           chatId,
-          `☀ Live companion activity card **enabled** (delay: \`${next.delayMs}ms\`).`,
+          `☀ Live companion activity card **enabled** (delay: \`${next.delayMs}ms\`, celebrate: \`${next.celebrateMs}ms\`).`,
           threadOpt,
         );
         return;
@@ -4240,6 +4322,23 @@ export class TelegramGateway {
         }
         const next = saveSpriteActivityConfig(dir, { delayMs: ms });
         await this.sendTextSafe(chatId, `☀ Sprite thinking-card delay set to \`${next.delayMs}ms\`.`, threadOpt);
+        return;
+      }
+      if (sub === "celebrate") {
+        const rawVal = (tokens[1] ?? "").toLowerCase();
+        const ms = rawVal === "off" ? 0 : Number.parseInt(rawVal, 10);
+        if (!Number.isFinite(ms) || ms < 0 || ms > 15_000) {
+          await this.sendTextSafe(chatId, "Usage: `/sprite celebrate <0..15000|off>` (milliseconds)", threadOpt);
+          return;
+        }
+        const next = saveSpriteActivityConfig(dir, { celebrateMs: ms });
+        await this.sendTextSafe(
+          chatId,
+          next.celebrateMs > 0
+            ? `🎉 Milestone celebration flash set to \`${next.celebrateMs}ms\`.`
+            : "🔇 Milestone celebration flash disabled.",
+          threadOpt,
+        );
         return;
       }
       if (sub === "test") {
@@ -4282,13 +4381,81 @@ export class TelegramGateway {
       const lines = [
         `☀ **Companion Sprite Activity Card**`,
         `• Status: **${cfg.enabled ? "ON (auto-cleaning)" : "OFF"}**`,
-        `• Thinking delay: \`${cfg.delayMs}ms\``,
-        `• Loaded states: ${stateNames.length > 0 ? stateNames.map((s) => `\`${s}\``).join(", ") : "_none_"}`,
+        `• Thinking delay: \`${cfg.delayMs}ms\` · Milestone flash: \`${cfg.celebrateMs > 0 ? `${cfg.celebrateMs}ms` : "off"}\``,
+        `• Loaded states: ${stateNames.length > 0 ? stateNames.map((s) => `\`${s}\``).join(", ") : "_none_ (run `/embody` to generate yours!)"}`,
         ...(packDir ? [`• Pack dir: \`${packDir}\``] : [`• Expected dir: \`${join(dir, "sprites")}\``]),
         "",
-        "Commands: `/sprite on` · `/sprite off` · `/sprite delay <ms>` · `/sprite test [idle|thinking|working|celebrating]`",
+        "Commands: `/sprite on` · `/sprite off` · `/sprite delay <ms>` · `/sprite celebrate <ms|off>` · `/sprite test [idle|thinking|working|listening|celebrating]`",
       ];
       await this.sendTextSafe(chatId, lines.join("\n"), threadOpt);
+      return;
+    }
+
+    if (cmd === "/embody") {
+      const dir = this.getProfileDir();
+      const snap = this.opts.bridge.getSnapshot();
+      const tokens = arg.trim().split(/\s+/).filter(Boolean);
+      const sub = (tokens[0] ?? "").toLowerCase();
+      if (sub === "status" || sub === "list") {
+        const status = getEmbodyStatus({ profileDir: dir, workspaceDir: snap.cwd });
+        await this.sendTextSafe(chatId, formatEmbodyStatus(status), threadOpt);
+        return;
+      }
+      if (sub === "compile") {
+        if (!route.isPrivate) {
+          await this.sendTextSafe(chatId, "🛡 `/embody compile` is restricted to private DMs.", threadOpt);
+          return;
+        }
+        const stateArg = (tokens[1] ?? "").toLowerCase();
+        const keysPath = tokens[2] ?? "";
+        const inbetweensPath = tokens[3];
+        if (!isSpriteActivityState(stateArg) || !keysPath) {
+          await this.sendTextSafe(
+            chatId,
+            "Usage: `/embody compile <idle|thinking|working|listening|celebrating> <keys_2x2> [inbetweens_2x2]`",
+            threadOpt,
+          );
+          return;
+        }
+        try {
+          const res = compileSpriteSheet({
+            state: stateArg,
+            keysPath,
+            inbetweensPath,
+            profileDir: dir,
+          });
+          await this.sendTextSafe(
+            chatId,
+            [
+              `✨ Compiled \`${res.state}\` (${res.frames}f · ${(res.cycleMs / 1000).toFixed(2)}s)`,
+              `• GIF: \`${res.gifPath}\``,
+              ...(res.mp4Path ? [`• MP4: \`${res.mp4Path}\``] : []),
+              `• Sheet: \`${res.sheetPath}\``,
+            ].join("\n"),
+            threadOpt,
+          );
+        } catch (err) {
+          await this.sendTextSafe(
+            chatId,
+            `⚠ Embody compile failed: ${this.scrub(err instanceof Error ? err.message : String(err))}`,
+            threadOpt,
+          );
+        }
+        return;
+      }
+      if (!route.isPrivate) {
+        await this.sendTextSafe(chatId, "🛡 Running `/embody` is restricted to private DMs.", threadOpt);
+        return;
+      }
+      const prompt = buildEmbodyPrompt(arg, { profileDir: dir, workspaceDir: snap.cwd });
+      await this.sendTextSafe(
+        chatId,
+        arg
+          ? `✨ Starting embodiment workflow for **${this.scrub(arg.slice(0, 80))}**…`
+          : "✨ Starting companion embodiment workflow from your identity files…",
+        threadOpt,
+      );
+      this.enqueuePrompt(route, prompt, { recordForRetry: true });
       return;
     }
 

@@ -400,12 +400,55 @@ export async function runSetupPreflight(deps: PreflightDeps = {}): Promise<Prefl
 }
 
 /**
+ * Inspect whether `aeolus-tools` is provided by the bundled `aeolus-guard` plugin
+ * and/or registered in the global agy MCP config.
+ */
+export function probeAeolusMcpToolsRegistration(homeDir = homedir()): {
+  bundledInPlugin: boolean;
+  registeredGlobally: boolean;
+  duplicate: boolean;
+} {
+  let bundledInPlugin = false;
+  const pluginMcpPath = join(homeDir, ".gemini", "config", "plugins", "aeolus-guard", "mcp_config.json");
+  if (existsSync(pluginMcpPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(pluginMcpPath, "utf8")) as {
+        mcpServers?: Record<string, unknown>;
+      };
+      bundledInPlugin = Boolean(parsed?.mcpServers?.["aeolus-tools"]);
+    } catch {
+      // ignore malformed plugin mcp config
+    }
+  }
+
+  let registeredGlobally = false;
+  const globalMcpPath = join(homeDir, ".gemini", "config", "mcp_config.json");
+  if (existsSync(globalMcpPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(globalMcpPath, "utf8")) as {
+        mcpServers?: Record<string, unknown>;
+      };
+      registeredGlobally = Boolean(parsed?.mcpServers?.["aeolus-tools"]);
+    } catch {
+      // ignore malformed global mcp config
+    }
+  }
+
+  return {
+    bundledInPlugin,
+    registeredGlobally,
+    duplicate: bundledInPlugin && registeredGlobally,
+  };
+}
+
+/**
  * Validate and install the bundled `aeolus-guard` native plugin.
  */
 export async function installBundledTokenGuard(
   repoRoot = DEFAULT_REPO_ROOT,
   run: CommandRunner = defaultCommandRunner,
-): Promise<{ ok: boolean; message: string }> {
+  homeDir = homedir(),
+): Promise<{ ok: boolean; message: string; dedupedGlobalMcp?: boolean }> {
   const pluginDir = resolveBundledPluginDir(repoRoot);
   if (!existsSync(join(pluginDir, "plugin.json"))) {
     return { ok: false, message: `Bundled plugin missing at ${pluginDir}` };
@@ -427,7 +470,20 @@ export async function installBundledTokenGuard(
     };
   }
 
-  return { ok: true, message: "Validated & installed aeolus-guard plugin" };
+  let dedupedGlobalMcp = false;
+  const mcpProbe = probeAeolusMcpToolsRegistration(homeDir);
+  if (mcpProbe.duplicate) {
+    const rm = await run(["agy", "mcp", "remove", "aeolus-tools"]);
+    dedupedGlobalMcp = rm.exitCode === 0;
+  }
+
+  return {
+    ok: true,
+    dedupedGlobalMcp,
+    message: dedupedGlobalMcp
+      ? "Validated & installed aeolus-guard plugin (deduplicated global aeolus-tools MCP entry)"
+      : "Validated & installed aeolus-guard plugin",
+  };
 }
 
 /**

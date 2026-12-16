@@ -35,6 +35,13 @@ import {
 import type { ApprovalGuardianMode } from "../store/guardian.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import {
+  buildEmbodyPrompt,
+  compileSpriteSheet,
+  formatEmbodyStatus,
+  getEmbodyStatus,
+} from "../store/embody.js";
+import { isSpriteActivityState } from "../remote/spriteActivity.js";
+import {
   installAeolusMcpToolsServer,
   removeAeolusMcpToolsServer,
 } from "../store/mcpToolsServer.js";
@@ -943,6 +950,36 @@ export async function dispatchSlashCommand(
       "info",
     );
     return { handled: false, forwardPrompt: built.prompt };
+  }
+  if (lower === "/embody") {
+    const tokens = arg.trim().split(/\s+/).filter(Boolean);
+    const sub = (tokens[0] ?? "").toLowerCase();
+    if (sub === "status") {
+      const status = getEmbodyStatus({ workspaceDir: state.cwd });
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatEmbodyStatus(status) });
+      return { handled: true };
+    }
+    if (sub === "compile") {
+      const stateArg = (tokens[1] ?? "").toLowerCase();
+      const keysPath = tokens[2] ?? "";
+      const inbetweensPath = tokens[3];
+      if (!isSpriteActivityState(stateArg) || !keysPath) {
+        showToast("Usage: /embody compile <idle|thinking|working|listening|celebrating> <keys_2x2> [inbetweens_2x2]", "info");
+        return { handled: true };
+      }
+      try {
+        const res = compileSpriteSheet({ state: stateArg, keysPath, inbetweensPath });
+        dispatch({
+          type: "PUSH_SYSTEM_NOTICE",
+          text: `✨ Compiled \`${res.state}\` (${res.frames}f, ${(res.cycleMs / 1000).toFixed(2)}s) → \`${res.gifPath}\`${res.mp4Path ? ` + \`${res.mp4Path}\`` : ""}`,
+        });
+      } catch (err) {
+        showToast(`Embody compile failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+      return { handled: true };
+    }
+    showToast("✨ Launching guided companion embodiment workflow…", "info");
+    return { handled: false, forwardPrompt: buildEmbodyPrompt(arg, { workspaceDir: state.cwd }) };
   }
   if (lower === "/swarm") {
     const prompt = arg

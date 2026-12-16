@@ -91,7 +91,7 @@ describe("Telegram Auto-Cleaning Live-Morphing Sprite Activity Card", () => {
     expect(statSync(join(profileDir, "sprite-activity.json")).mode & 0o777).toBe(0o600);
 
     const loaded = loadSpriteActivityConfig(profileDir);
-    expect(loaded).toEqual({ enabled: false, delayMs: 250 });
+    expect(loaded).toEqual({ enabled: false, delayMs: 250, celebrateMs: 3200 });
 
     const thinking = resolveSpriteAsset("thinking", { profileDir });
     expect(thinking).not.toBeNull();

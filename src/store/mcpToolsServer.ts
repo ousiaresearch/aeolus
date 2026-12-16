@@ -2,6 +2,9 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { AEOLUS_DIR } from "./discovery.js";
+import { compileSpriteSheet, type EmbodyAlignMode } from "./embody.js";
+import { isSpriteActivityState } from "../remote/spriteActivity.js";
+import { probeAeolusMcpToolsRegistration } from "../setup/preflight.js";
 import { formatFleetSummary, listFleetProfiles } from "./fleet.js";
 import { buildDailyBriefing, formatDailyBriefing } from "./briefing.js";
 import { runFleetCouncil } from "./fleetCouncil.js";
@@ -749,6 +752,51 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
           description: "Flow command arguments (e.g. 'list', 'history', or 'add prod on watch_fail -> notify {{source}}').",
         },
       },
+    },
+  },
+  {
+    name: "aeolus_embody_compile",
+    description:
+      "Compile a 2x2 pixel-art keypose sheet (and optional 2x2 in-betweens sheet for 8-frame loops) into aligned .gif, .mp4, lossless _sheet.png, and manifest.json inside the active profile's sprites/ directory.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        state: {
+          type: "string",
+          enum: ["idle", "thinking", "working", "listening", "celebrating"],
+          description: "Companion animation state name.",
+        },
+        keysPath: {
+          type: "string",
+          description: "Absolute path to the 2x2 keypose sprite sheet image (.png or .jpg).",
+        },
+        inbetweensPath: {
+          type: "string",
+          description: "Optional absolute path to the matching 2x2 in-between/breakdown sheet for silky 8-frame loops.",
+        },
+        mode: {
+          type: "string",
+          enum: ["auto", "grounded", "jump_arc"],
+          description: "Alignment mode ('auto' uses jump_arc for celebrating and grounded for all other states).",
+        },
+        characterName: {
+          type: "string",
+          description: "Optional companion character name stored in manifest.json.",
+        },
+        sigil: {
+          type: "string",
+          description: "Optional single-glyph companion sigil stored in manifest.json.",
+        },
+        prefix: {
+          type: "string",
+          description: "Optional filename prefix (e.g. 'helios'; defaults to 'companion').",
+        },
+        description: {
+          type: "string",
+          description: "Optional short description of the animation cycle.",
+        },
+      },
+      required: ["state", "keysPath"],
     },
   },
   {
@@ -2372,6 +2420,54 @@ export async function callAeolusMcpTool(
       const out = applyFlowCommand(args, { dir });
       return makeTextResult(out.message, !out.ok);
     }
+    case "aeolus_embody_compile": {
+      const stateRaw = typeof rawArgs.state === "string" ? rawArgs.state.trim().toLowerCase() : "";
+      if (!isSpriteActivityState(stateRaw)) {
+        return makeTextResult(
+          `Invalid state "${stateRaw}". Use one of: idle, thinking, working, listening, celebrating.`,
+          true,
+        );
+      }
+      const keysPath = typeof rawArgs.keysPath === "string" ? rawArgs.keysPath.trim() : "";
+      if (!keysPath) {
+        return makeTextResult("`keysPath` is required for aeolus_embody_compile.", true);
+      }
+      const inbetweensPath =
+        typeof rawArgs.inbetweensPath === "string" && rawArgs.inbetweensPath.trim()
+          ? rawArgs.inbetweensPath.trim()
+          : undefined;
+      const modeRaw = typeof rawArgs.mode === "string" ? rawArgs.mode.trim().toLowerCase() : "auto";
+      const mode: EmbodyAlignMode =
+        modeRaw === "grounded" || modeRaw === "jump_arc" ? modeRaw : "auto";
+      try {
+        const res = compileSpriteSheet({
+          state: stateRaw,
+          keysPath,
+          inbetweensPath,
+          profileDir: opts.dir ?? AEOLUS_DIR,
+          mode,
+          characterName: typeof rawArgs.characterName === "string" ? rawArgs.characterName.trim() : undefined,
+          sigil: typeof rawArgs.sigil === "string" ? rawArgs.sigil.trim() : undefined,
+          prefix: typeof rawArgs.prefix === "string" ? rawArgs.prefix.trim() : undefined,
+          description: typeof rawArgs.description === "string" ? rawArgs.description.trim() : undefined,
+        });
+        return makeTextResult(
+          [
+            `✨ Compiled \`${res.state}\` (${res.frames} frames, ${(res.cycleMs / 1000).toFixed(2)}s cycle, ${res.tileWidth}x${res.tileHeight})`,
+            `• GIF: \`${res.gifPath}\``,
+            ...(res.mp4Path ? [`• MP4: \`${res.mp4Path}\``] : ["• MP4: skipped (ffmpeg not found; Telegram will use GIF)"]),
+            `• Sheet: \`${res.sheetPath}\``,
+            `• Manifest: \`${res.manifestPath}\``,
+            `Preview inline via: <aeolus-send-file path="${res.gifPath}" />`,
+          ].join("\n"),
+        );
+      } catch (err) {
+        return makeTextResult(
+          `Embody compile failed: ${err instanceof Error ? err.message : String(err)}`,
+          true,
+        );
+      }
+    }
     case "aeolus_vault_status":
       return makeTextResult(
         formatToolVaultSummary({
@@ -2603,8 +2699,20 @@ export async function installAeolusMcpToolsServer(opts?: {
   execPath?: string;
   scriptPath?: string;
   profile?: string;
+  force?: boolean;
+  homeDir?: string;
 }): Promise<{ ok: boolean; command: string[]; message: string }> {
   const cmd = buildRegisterMcpToolsCommand(opts);
+  const reg = probeAeolusMcpToolsRegistration(opts?.homeDir);
+  if (reg.bundledInPlugin && !opts?.force) {
+    return {
+      ok: true,
+      command: cmd,
+      message: reg.duplicate
+        ? `ℹ \`${AEOLUS_MCP_SERVER_NAME}\` is already bundled inside the \`aeolus-guard\` plugin (and a duplicate global entry exists — run \`aeolus doctor --fix\` or \`aeolus tools mcp-remove\` to deduplicate).`
+        : `✓ \`${AEOLUS_MCP_SERVER_NAME}\` (${AEOLUS_MCP_TOOLS.length} tools) is already active via the bundled \`aeolus-guard\` plugin — skipping duplicate global registration.`,
+    };
+  }
   try {
     const proc = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
     const [stdout, stderr, exitCode] = await Promise.all([
