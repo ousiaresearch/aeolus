@@ -135,6 +135,7 @@ export interface ConversationServiceEnv {
   ANTIGRAVITY_CSRF_TOKEN?: string;
   ANTIGRAVITY_CONVERSATION_ID?: string;
   ANTIGRAVITY_PROJECT_ID?: string;
+  [key: string]: string | undefined;
 }
 
 export interface ConversationMetadataPatch {

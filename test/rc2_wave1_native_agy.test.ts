@@ -107,14 +107,14 @@ describe("v0.2.0-rc2 Wave 1: Native Nano Banana /imagine, Warm stream-json Worke
     const dir = makeTempDir("aeolus-img-hint-");
     writeFileSync(join(dir, "SOUL.md"), "# Soul\nCreative game designer.\n");
     writeFileSync(join(dir, "onboarding.json"), JSON.stringify({ status: "completed", agentType: "gamedev" }));
-    const gamedevPrompt = buildIdentitySystemPromptAppend(dir, { includeRuntime: true });
+    const gamedevPrompt = buildIdentitySystemPromptAppend(dir, { channel: "telegram" });
     expect(gamedevPrompt.append).toContain("image-generator");
     expect(Buffer.byteLength(gamedevPrompt.append ?? "", "utf8")).toBeLessThanOrEqual(MAX_SYSTEM_PROMPT_APPEND_BYTES);
 
     const engDir = makeTempDir("aeolus-img-eng-");
     writeFileSync(join(engDir, "SOUL.md"), "# Soul\nStaff engineer.\n");
     writeFileSync(join(engDir, "onboarding.json"), JSON.stringify({ status: "completed", agentType: "engineer" }));
-    const engPrompt = buildIdentitySystemPromptAppend(engDir, { includeRuntime: true });
+    const engPrompt = buildIdentitySystemPromptAppend(engDir, { channel: "telegram" });
     expect(engPrompt.append ?? "").not.toContain("image-generator");
   });
 
@@ -239,7 +239,14 @@ describe("v0.2.0-rc2 Wave 1: Native Nano Banana /imagine, Warm stream-json Worke
     saveProactivePresence(
       {
         config: getDefaultProactiveConfig("companion", { dir: dreamDir, enabled: true }),
-        runtime: { lastUserActivityAt: new Date(Date.now() - 120 * 60_000).toISOString() },
+        runtime: {
+          lastUserActivityAt: new Date(Date.now() - 120 * 60_000).toISOString(),
+          lastStatus: "idle",
+          deliveredToday: 0,
+          consecutiveUnanswered: 0,
+          totalDelivered: 0,
+          totalSilent: 0,
+        },
       },
       dreamDir,
     );

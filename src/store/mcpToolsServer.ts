@@ -2410,7 +2410,6 @@ export async function renderAeolusMcpUiResource(
   if (uri === "ui://aeolus/briefing") {
     const brief = await buildDailyBriefing({
       dir,
-      cwd: opts.cwd,
       now: opts.now,
       includeQuota: false,
     });

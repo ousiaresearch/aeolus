@@ -527,7 +527,7 @@ export function ConfigView({
       case "syncAgySandbox": {
         const sync = syncAeolusPolicyToAgySettings({
           enableTerminalSandbox: tuiConfig.acpSandbox ?? true,
-          deniedCommands: guardConfig.denyRules,
+          deniedCommands: state.tokenGuard.denyRules,
         });
         onUpdateTuiConfig?.(
           {},

@@ -75,7 +75,6 @@ import {
   formatMissionTelegramCard,
 } from "./store/missions.js";
 import { syncAeolusPolicyToAgySettings } from "./store/agySandboxSync.js";
-import { loadTokenGuardConfig } from "./store/tokenGuardConfig.js";
 import { applyJournalCommand } from "./store/journal.js";
 import { applyPeopleCommand } from "./store/people.js";
 import { applyFlowCommand } from "./store/flows.js";
