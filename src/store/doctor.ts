@@ -298,7 +298,9 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     detail: preflight.agyBinary.found
       ? `${preflight.agyBinary.version ?? "found"} (${preflight.agyBinary.path})`
       : "Not found on PATH",
-    fixHint: preflight.agyBinary.found ? undefined : "Install Antigravity CLI and verify `which agy`",
+    fixHint: preflight.agyBinary.found
+      ? undefined
+      : "Install Antigravity CLI (https://antigravity.google) and verify `which agy`",
   });
 
   // 2. First-Party Auth & Dual-Pool Quota
@@ -311,8 +313,14 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
     severity: preflight.authenticated ? "pass" : "warn",
     detail: preflight.authenticated
       ? `Gemini 5h: ${g5} · Claude/GPT 5h: ${c5}`
-      : preflight.quota.error ?? "Not verified",
-    fixHint: preflight.authenticated ? undefined : "Run `agy acp --login` or `/setup auth`",
+      : !preflight.agyBinary.found
+        ? "Skipped until `agy` is installed"
+        : preflight.quota.error ?? "Not verified",
+    fixHint: preflight.authenticated
+      ? undefined
+      : !preflight.agyBinary.found
+        ? "Install `agy` first, then run `agy login`"
+        : "Run `agy login` (or `agy acp --login`)",
   });
 
   // 3. Unified Plugin + Hook SHA-256 / mtime Drift
@@ -409,7 +417,7 @@ export async function runCockpitDoctor(deps: DoctorDeps = {}): Promise<DoctorRep
       label: "Config JSON & Schema Version",
       severity: "warn",
       detail: `Valid JSON, schema v${preflight.currentConfig.configVersion ?? 0} (< v${CURRENT_CONFIG_VERSION})`,
-      fixHint: "Run `/setup --quick` to stamp current schema version",
+      fixHint: "Run `aeolus doctor --fix` (or `aeolus init`) to stamp current schema version",
     });
   } else {
     checks.push({

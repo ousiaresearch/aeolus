@@ -2,6 +2,8 @@
 
 Run Aeolus continuously on a Linux VPS so your Telegram Bot Gateway, Mobile Web Companion PWA, `/schedule` cron automations, and `/kanban` work queue stay online with your laptop closed — with **zero open inbound firewall ports**.
 
+*Built by [Ousia Research](https://ousiaresearch.xyz).*
+
 ---
 
 ## 1. Prerequisites on the VPS

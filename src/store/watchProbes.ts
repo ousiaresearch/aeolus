@@ -630,14 +630,27 @@ export function applyWatchCommand(
   }
 
   if (sub === "add") {
-    const name = tokens[1]?.trim() ?? "";
+    let rawName = tokens[1]?.trim() ?? "";
+    let startIdx = 2;
+    let explicitKind: WatchProbeKind | undefined;
+
+    // Support both `watch add <name> <url|cmd>`, `watch add <name> http|cmd <target>`,
+    // and `watch add http|cmd <name> <target>`.
+    const firstLower = rawName.toLowerCase();
+    if ((firstLower === "http" || firstLower === "cmd") && tokens[2] && tokens[3]) {
+      explicitKind = firstLower;
+      rawName = tokens[2]!.trim();
+      startIdx = 3;
+    }
+
+    const name = rawName;
     const targetParts: string[] = [];
     let urgent = false;
     let alertOnChange = false;
     let intervalMinutes: number | undefined;
     let failureThreshold: number | undefined;
 
-    for (let i = 2; i < tokens.length; i++) {
+    for (let i = startIdx; i < tokens.length; i++) {
       const tok = tokens[i]!;
       if (tok === "--urgent") {
         urgent = true;
@@ -654,9 +667,22 @@ export function applyWatchCommand(
       }
     }
 
+    if (
+      !explicitKind &&
+      targetParts.length >= 2 &&
+      (targetParts[0]!.toLowerCase() === "http" || targetParts[0]!.toLowerCase() === "cmd")
+    ) {
+      const maybeKind = targetParts[0]!.toLowerCase() as WatchProbeKind;
+      if (maybeKind === "cmd" || /^https?:\/\//i.test(targetParts[1]!)) {
+        explicitKind = maybeKind;
+        targetParts.shift();
+      }
+    }
+
     const res = addWatchProbe(
       {
         name,
+        ...(explicitKind ? { kind: explicitKind } : {}),
         target: targetParts.join(" "),
         cwd: opts?.cwd,
         urgent,

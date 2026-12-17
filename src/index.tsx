@@ -131,7 +131,7 @@ function printHelp() {
     .map((t) => t.id)
     .join(", ");
   const sections = SETUP_SECTIONS.join(" | ");
-  console.log(`aeolus — Keeper of the Elemental Winds · First-Party Antigravity Harness (agy acp + OpenTUI)
+  console.log(`aeolus — Open-source workbench for Google Antigravity CLI (agy acp + OpenTUI)
 
 Usage:
   aeolus [options]
@@ -227,6 +227,8 @@ Mobile & Remote Control (Cellular 5G/LTE + Background Daemon):
   --no-qr                     Suppress terminal QR code output
   --set-token <token>         Save @BotFather Telegram bot token locally (0600)
   --allow-user <ids>          Add numeric Telegram user ID(s) to allowlist (comma-separated)
+
+Built by Ousia Research · https://ousiaresearch.xyz
 `);
 }
 

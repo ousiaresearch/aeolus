@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { BridgeEvent, BridgeSnapshot, RemoteAcpBridge } from "../src/remote/acpBridge.js";
 import { DiscordGateway } from "../src/remote/discord.js";
-import { buildMobileAppHtml } from "../src/remote/mobileAppHtml.js";
+import { buildMobileAppHtml, MOBILE_MANIFEST_JSON } from "../src/remote/mobileAppHtml.js";
 import { saveSpriteActivityConfig } from "../src/remote/spriteActivity.js";
 import { TELEGRAM_BOT_COMMANDS, TelegramGateway } from "../src/remote/telegram.js";
 import { createMobileWebFetchHandler } from "../src/remote/webServer.js";
@@ -20,7 +20,8 @@ import { staticScreenPermission } from "../src/store/guardian.js";
 import { isPublicHttpUrl } from "../src/store/mcpToolsServer.js";
 import { formatUpdateCheckSummary } from "../src/store/updateCheck.js";
 import { prepareTextForSpeech } from "../src/store/voice.js";
-import { applyWatchCommand } from "../src/store/watchProbes.js";
+import { buildSummaryCardHtml, OUSIA_EDITORIAL_THEME, resolveActiveVisualTheme } from "../src/store/visualCards.js";
+import { applyWatchCommand, loadWatchProbes } from "../src/store/watchProbes.js";
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -609,5 +610,94 @@ describe("v0.2.0 Polish & Hardening Regressions", () => {
       options: [],
     });
     expect(shellCurlPipe?.decision).toBe("deny");
+  });
+
+  test("v0.2.1 brand alignment & cold-start: explicit watch http/cmd add, Ousia editorial plate, PWA edge credit & missing-agy init", async () => {
+    const tmp = makeTempDir("aeolus-brand-qs-");
+    try {
+      // 1. watch add accepts explicit `http` and `cmd` kind in both positions
+      const r1 = applyWatchCommand("add downlink http http://127.0.0.1:8080/health --threshold 2", { dir: tmp });
+      expect(r1.ok).toBe(true);
+      const r2 = applyWatchCommand("add http api2 https://example.com/ok --threshold 3", { dir: tmp });
+      expect(r2.ok).toBe(true);
+      const probes = loadWatchProbes(tmp);
+      expect(probes.find((p) => p.name === "downlink")?.kind).toBe("http");
+      expect(probes.find((p) => p.name === "downlink")?.target).toBe("http://127.0.0.1:8080/health");
+      expect(probes.find((p) => p.name === "downlink")?.failureThreshold).toBe(2);
+      expect(probes.find((p) => p.name === "api2")?.kind).toBe("http");
+      expect(probes.find((p) => p.name === "api2")?.failureThreshold).toBe(3);
+
+      // 2. Ousia editorial plate uses exact Brand Bible tokens and >=72px seal
+      expect(resolveActiveVisualTheme("ousia").id).toBe("ousia");
+      const plate = buildSummaryCardHtml(
+        {
+          title: "The Far Watch",
+          subtitle: "Four checks on a local endpoint. Observed recovery; did not repair a service.",
+          sections: [{ heading: "Checks", items: ["HTTP 200", "HTTP 503", "HTTP 503 [FAILURE]", "HTTP 200 [RECOVERY]"] }],
+        },
+        OUSIA_EDITORIAL_THEME,
+      );
+      expect(plate).toContain("#EEE7D9");
+      expect(plate).toContain("#182720");
+      expect(plate).toContain("#204B3E");
+      expect(plate).toContain("#873E2D");
+      expect(plate).toContain('width="72" height="72"');
+      expect(plate).toContain("Built by Ousia Research");
+      expect(plate).toContain("ousiaresearch.xyz");
+
+      // 3. Mobile PWA leads with Aeolus, uses Ousia Field Dark / Paper Brand Bible tokens,
+      //    slim composer strip + Field Deck, 72px orbital seal in Auth/About, and plain-text edge credit
+      const manifest = JSON.parse(MOBILE_MANIFEST_JSON) as {
+        name: string;
+        short_name: string;
+        description: string;
+        background_color: string;
+        theme_color: string;
+      };
+      expect(manifest.name).toBe("Aeolus");
+      expect(manifest.short_name).toBe("Aeolus");
+      expect(manifest.description).toContain("Built by Ousia Research");
+      expect(manifest.background_color).toBe("#101A16");
+      expect(manifest.theme_color).toBe("#101A16");
+      const pwaHtml = buildMobileAppHtml();
+      expect(pwaHtml).toContain(">AEOLUS</div>");
+      expect(pwaHtml).toContain("Connect to Aeolus");
+      expect(pwaHtml).toContain("Message Aeolus…");
+      expect(pwaHtml).toContain("Built by Ousia Research");
+      expect(pwaHtml).toContain("ousiaresearch.xyz");
+      expect(pwaHtml).toContain('html[data-theme="paper"]');
+      expect(pwaHtml).toContain("--bg: #101A16;");
+      expect(pwaHtml).toContain("--bg: #EEE7D9;");
+      expect(pwaHtml).toContain("--text: #182720;");
+      expect(pwaHtml).toContain("--primary: #204B3E;");
+      expect(pwaHtml).toContain("--err: #873E2D;");
+      expect(pwaHtml).toContain('id="themeToggleBtn"');
+      expect(pwaHtml).toContain('id="fieldDeckTemplate"');
+      expect(pwaHtml).toContain('data-sheet="deck"');
+      expect(pwaHtml).toContain('width="72" height="72"');
+
+      // 4. initWizard --check gives crisp missing-agy hint without raw auth error noise
+      const printed: string[] = [];
+      const res = await runInitWizard({
+        subArgs: ["--check"],
+        dir: tmp,
+        cwd: tmp,
+        io: { ask: async () => "", print: (line) => printed.push(line) },
+        preflightFn: async () =>
+          ({
+            agyBinary: { found: false, version: null, path: null },
+            authenticated: false,
+            quota: { ok: false, error: 'Executable not found in $PATH: "agy"', groups: [] },
+            plugin: { installed: false, enabled: false, version: null, configExists: false, bundledDirExists: true, source: "none" },
+          }) as any,
+      });
+      const out = printed.join("\n");
+      expect(res.ok).toBe(false);
+      expect(out).toContain("https://antigravity.google");
+      expect(out).toContain("First-party auth skipped until `agy` is installed.");
+      expect(out).not.toContain('Executable not found in $PATH: "agy"');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

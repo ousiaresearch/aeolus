@@ -31,8 +31,48 @@ function esc(raw: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** Official Ousia Research Brand Bible editorial plate tokens (Studio Edition 1.0, pp. 6). */
+const VELLUM_BASE = resolveTheme("vellum-light");
+export const OUSIA_EDITORIAL_THEME: AgyTheme = {
+  ...VELLUM_BASE,
+  id: "ousia",
+  name: "Ousia Editorial",
+  description: "Ousia Research Brand Bible archival paper & field-ink editorial plate",
+  source: "studio",
+  isLight: true,
+  elementBadge: "AEOLUS",
+  symbol: "◎",
+  palette: {
+    ...VELLUM_BASE.palette,
+    bg: "#EEE7D9",
+    bgPanel: "#EEE7D9",
+    bgElement: "#E6DEC9",
+    bgElevated: "#DDD4BC",
+    border: "#C8BFA8",
+    borderActive: "#182720",
+    borderMuted: "#182720",
+    text: "#182720",
+    textBright: "#182720",
+    textMuted: "#4B5951",
+    primary: "#204B3E",
+    secondary: "#873E2D",
+    accent: "#873E2D",
+    success: "#204B3E",
+    warning: "#873E2D",
+    error: "#873E2D",
+    info: "#204B3E",
+  },
+};
+
+/** Official page-15 orbital seal inline SVG (rendered strictly at >= 72 CSS px per Brand Bible). */
+const OUSIA_ORBITAL_SEAL_SVG = `<svg width="72" height="72" viewBox="0 0 154 154" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Ousia Research orbital seal"><g fill="none" stroke="currentColor" stroke-width="1.55"><circle cx="77" cy="77" r="53"/><circle cx="77" cy="77" r="43" stroke-dasharray="2 4"/><path d="M77 10v134M10 77h134" opacity=".46"/><path d="M77 11l4 8-4 6-4-6zM77 128l4 7-4 8-4-8zM11 77l8-4 6 4-6 4zM129 77l6-4 8 4-8 4z"/><path d="M77 53c-7 0-9 9-4 13l-3 6-23 2-5 3 5 3 22 0 3 14 0 14 4 8 1-22 1 22 4-8 0-14 3-14 22 0 5-3-5-3-23-2-3-6c5-4 3-13-4-13Z" fill="currentColor" stroke="none"/><circle cx="77" cy="34" r="2.5" fill="currentColor"/><circle cx="120" cy="77" r="2.3" fill="currentColor"/><circle cx="77" cy="120" r="2.5" fill="currentColor"/><circle cx="34" cy="77" r="2.3" fill="currentColor"/></g></svg>`;
+
 export function resolveActiveVisualTheme(themeId?: string): AgyTheme {
-  if (themeId?.trim()) return resolveTheme(themeId.trim());
+  const clean = themeId?.trim().toLowerCase();
+  if (clean === "ousia" || clean === "ousia-editorial" || clean === "ousia-paper") {
+    return OUSIA_EDITORIAL_THEME;
+  }
+  if (clean) return resolveTheme(clean);
   try {
     const cfg = loadTuiConfig();
     return resolveTheme(cfg.theme);
@@ -43,6 +83,134 @@ export function resolveActiveVisualTheme(themeId?: string): AgyTheme {
 
 function wrapCardHtml(title: string, subtitle: string, bodyHtml: string, theme: AgyTheme): string {
   const p = theme.palette;
+  const isOusia = theme.id === "ousia";
+  const timestamp = `${new Date().toISOString().slice(0, 16).replace("T", " ")}Z`;
+
+  if (isOusia) {
+    return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: ${p.bg};
+    color: ${p.text};
+    font-family: "Literata", Georgia, "Times New Roman", serif;
+    padding: 32px;
+    line-height: 1.48;
+  }
+  .shell {
+    background: ${p.bgPanel};
+    border-top: 1.5px solid ${p.borderActive};
+    border-bottom: 1.5px solid ${p.borderActive};
+    padding: 18px 0 14px;
+  }
+  .meta-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    margin-bottom: 16px;
+  }
+  .meta-tag { color: ${p.secondary}; font-weight: 600; }
+  .meta-right { color: ${p.textMuted}; }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    border-bottom: 1px solid ${p.border};
+    padding-bottom: 16px;
+    margin-bottom: 18px;
+  }
+  .title {
+    font-family: "Barlow Condensed", "Arial Narrow", "Helvetica Neue", sans-serif;
+    font-size: 34px;
+    font-weight: 900;
+    text-transform: uppercase;
+    color: ${p.textBright};
+    letter-spacing: -0.01em;
+    line-height: 1.04;
+  }
+  .subtitle { font-size: 15px; color: ${p.text}; margin-top: 8px; max-width: 560px; }
+  .seal { color: ${p.textBright}; flex-shrink: 0; width: 72px; height: 72px; }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .panel {
+    background: ${p.bgElement};
+    border: 1px solid ${p.border};
+    border-radius: 2px;
+    padding: 14px 16px;
+  }
+  .panel h4 {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: ${p.secondary};
+    margin-bottom: 8px;
+  }
+  ul { list-style: none; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; }
+  li::before { content: "— "; color: ${p.primary}; font-weight: 700; }
+  .meter {
+    height: 6px;
+    border-radius: 1px;
+    background: ${p.bg};
+    border: 1px solid ${p.border};
+    overflow: hidden;
+    margin-top: 5px;
+    margin-bottom: 8px;
+  }
+  .meter-fill { height: 100%; background: ${p.primary}; }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .pill {
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    background: ${p.bg};
+    border: 1px solid ${p.border};
+    border-radius: 2px;
+    padding: 3px 8px;
+    color: ${p.textBright};
+  }
+  .footer {
+    margin-top: 18px;
+    padding-top: 10px;
+    border-top: 1px solid ${p.borderActive};
+    display: flex;
+    justify-content: space-between;
+    font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    color: ${p.text};
+  }
+  .footer-link { color: ${p.primary}; }
+</style>
+</head>
+<body>
+  <div class="shell">
+    <div class="meta-bar">
+      <span class="meta-tag">AEOLUS / RECORD</span>
+      <span class="meta-right">${esc(timestamp)}</span>
+    </div>
+    <div class="header">
+      <div>
+        <div class="title">${esc(title)}</div>
+        <div class="subtitle">${esc(subtitle)}</div>
+      </div>
+      <div class="seal">${OUSIA_ORBITAL_SEAL_SVG}</div>
+    </div>
+    ${bodyHtml}
+    <div class="footer">
+      <span>Built by Ousia Research</span>
+      <span class="footer-link">ousiaresearch.xyz</span>
+    </div>
+  </div>
+</body>
+</html>`;
+  }
+
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -138,8 +306,8 @@ function wrapCardHtml(title: string, subtitle: string, bodyHtml: string, theme: 
     </div>
     ${bodyHtml}
     <div class="footer">
-      <span>Aeolus First-Party Cockpit</span>
-      <span>${esc(new Date().toISOString().slice(0, 16).replace("T", " "))}Z</span>
+      <span>Aeolus · Built by Ousia Research</span>
+      <span>${esc(timestamp)}</span>
     </div>
   </div>
 </body>
