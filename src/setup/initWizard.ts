@@ -283,7 +283,8 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
 
   try {
     io.print("");
-    io.print("☀ Aeolus — 45-Second Guided Setup Wizard");
+    io.print("Aeolus — Guided Setup");
+    io.print("Built by Ousia Research · ousiaresearch.xyz");
     io.print("────────────────────────────────────────────────────────────");
     if (opts.profile && opts.profile !== "default") {
       io.print(`  Profile: ${opts.profile} (${dir})`);
@@ -297,15 +298,18 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
       io.print(`  ✓ agy binary      ${report.agyBinary.version ?? "found"} (${report.agyBinary.path ?? "PATH"})`);
     } else {
       io.print("  ✖ agy binary      not found on PATH");
-      io.print("    → Install Antigravity CLI first, then re-run `aeolus init`.");
+      io.print("    → Install Antigravity CLI (https://antigravity.google), then re-run `aeolus init`.");
       warnings.push("agy binary not found on PATH");
     }
 
-    if (report.authenticated) {
+    if (!report.agyBinary.found) {
+      io.print("  ○ First-party auth skipped until `agy` is installed.");
+    } else if (report.authenticated) {
       io.print("  ✓ First-party auth active (100% agy quota — zero LLM API keys needed)");
     } else {
-      io.print(`  ⚠ First-party auth not verified (${report.quota.error ?? "run `agy acp --login`"})`);
-      warnings.push("First-party agy auth not yet verified");
+      io.print(`  ⚠ First-party auth not verified (${report.quota.error ?? "not signed in"})`);
+      io.print("    → Run `agy login` to sign in, then verify with `aeolus doctor`.");
+      warnings.push("First-party agy auth not yet verified (run `agy login`)");
     }
 
     let pluginInstalled = Boolean(report.plugin.installed && report.plugin.enabled);
@@ -605,22 +609,21 @@ export async function runInitWizard(opts: RunInitWizardOptions = {}): Promise<In
 
     // ── Launch Summary ───────────────────────────────────────────────────────
     io.print("\n────────────────────────────────────────────────────────────");
-    io.print("☀ You're live! Quick wins for your first 60 seconds:");
-    io.print("  1. Launch interactive cockpit:      aeolus");
+    io.print("Aeolus is ready. First actions to verify:");
+    io.print("  1. Verify runtime & hooks:          aeolus doctor");
+    io.print("  2. Launch interactive cockpit:      aeolus");
     if (telegramConfigured) {
       io.print(
-        `  2. Start background mobile daemon:  aeolus daemon install${telegramBotUsername ? `  (then DM @${telegramBotUsername})` : ""}`,
+        `  3. Start background mobile daemon:  aeolus daemon install${telegramBotUsername ? `  (then DM @${telegramBotUsername})` : ""}`,
       );
     } else {
-      io.print("  2. Try a zero-token morning brief:  aeolus briefing");
+      io.print("  3. Run a zero-token watch probe:    aeolus watch add api https://example.com --threshold 2");
     }
-    io.print("  3. Start an autonomous mission:     /mission start <goal> --steps 6");
-    io.print("  4. Save & recall anything locally:  /recall save <note>  |  /recall <query>");
-    io.print("  5. Set NL reminders or OAuth apps:  /remind in 30m ...   |  /connect gmail");
+    io.print("  4. Try a local briefing or mission: aeolus briefing  |  /mission start <goal>");
     if (warnings.length > 0) {
       io.print(`\n⚠ Notes (${warnings.length}): ${warnings.join(" · ")}`);
     }
-    io.print("");
+    io.print("Built by Ousia Research · ousiaresearch.xyz\n");
 
     return {
       ok: report.agyBinary.found,
