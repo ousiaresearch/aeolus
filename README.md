@@ -1,6 +1,8 @@
 # Aeolus
 
-**Keeper of the elemental winds — an autonomous personal agent harness, OpenTUI cockpit, native guardrail plugin, and 24/7 multi-agent hub built natively on Google Antigravity (`agy`).**
+Aeolus lets you work with Google Antigravity CLI (`agy`) from a terminal, Telegram or Discord. Built by [Ousia Research](https://ousiaresearch.xyz/).
+
+[Quick start](#quick-start) · [Replay a recorded service check](https://ousiaresearch.xyz/development/aeolus/) · [Releases](https://github.com/ousiaresearch/aeolus/releases)
 
 > *Hermes is the messenger of the gods; **Aeolus** is the keeper who harnesses the winds and gases (`1 H`, `6 C`, `10 Ne`, `18 Ar`).*
 
