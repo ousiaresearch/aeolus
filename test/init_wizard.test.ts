@@ -163,7 +163,8 @@ describe("45-Second Guided aeolus init Setup Wizard", () => {
     expect(fullOutput).not.toContain(composioKey);
     expect(fullOutput).not.toContain(openaiKey);
     expect(fullOutput).toContain("@aeolus_pilot_bot");
-    expect(fullOutput).toContain("You're live!");
+    expect(fullOutput).toContain("Aeolus is ready.");
+    expect(fullOutput).toContain("Built by Ousia Research");
   });
 
   test("supports --yes non-interactive bootstrap and --check dry-run mode", async () => {

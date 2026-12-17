@@ -32,18 +32,22 @@ function esc(raw: string): string {
 }
 
 /** Official Ousia Research Brand Bible editorial plate tokens (Studio Edition 1.0, pp. 6). */
+const VELLUM_BASE = resolveTheme("vellum-light");
 export const OUSIA_EDITORIAL_THEME: AgyTheme = {
+  ...VELLUM_BASE,
   id: "ousia",
   name: "Ousia Editorial",
   description: "Ousia Research Brand Bible archival paper & field-ink editorial plate",
+  source: "studio",
+  isLight: true,
   elementBadge: "AEOLUS",
   symbol: "◎",
-  eikonDefault: "orb",
   palette: {
+    ...VELLUM_BASE.palette,
     bg: "#EEE7D9",
     bgPanel: "#EEE7D9",
     bgElement: "#E6DEC9",
-    bgHover: "#DDD4BC",
+    bgElevated: "#DDD4BC",
     border: "#C8BFA8",
     borderActive: "#182720",
     borderMuted: "#182720",
