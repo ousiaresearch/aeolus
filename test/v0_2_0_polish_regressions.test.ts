@@ -700,4 +700,70 @@ describe("v0.2.0 Polish & Hardening Regressions", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("Telegram flushRestartNotification retries transient boot errors and only clears marker after delivery", async () => {
+    const tmp = makeTempDir("aeolus-restart-notify-");
+    try {
+      const { existsSync } = await import("node:fs");
+      const { getRestartMarkerPaths, writeRestartMarkers } = await import("../src/remote/telegramCommands.js");
+      const { bridge } = makeFakeBridge(tmp, tmp);
+
+      // Case 1: attempt 1 throws (network/502 HTML), attempt 2 returns { ok: false, 502 }, attempt 3 succeeds
+      writeRestartMarkers({ chatId: 777, updateId: 9001, reason: "telegram /restart" }, tmp);
+      const { notifyPath } = getRestartMarkerPaths(tmp);
+      expect(existsSync(notifyPath)).toBe(true);
+
+      let sendAttempts = 0;
+      const sentTexts: string[] = [];
+      const gw = new TelegramGateway({
+        token: "test-tok",
+        allowedUsers: ["777"],
+        bridge,
+        receiptsPath: join(tmp, "telegram-receipts.json"),
+        privateDmYolo: true,
+        apiCall: (async (method: string, body?: Record<string, unknown>) => {
+          if (method === "sendMessage") {
+            sendAttempts += 1;
+            if (sendAttempts === 1) throw new Error("502 Bad Gateway (HTML)");
+            if (sendAttempts === 2) return { ok: false, error_code: 502, description: "Bad Gateway" };
+            sentTexts.push(String(body?.text ?? ""));
+            return { ok: true, result: { message_id: 4242 } };
+          }
+          return { ok: true, result: [] };
+        }) as any,
+      });
+      (gw as any).running = true;
+      await (gw as any).flushRestartNotification();
+
+      expect(sendAttempts).toBe(3);
+      expect(sentTexts.length).toBe(1);
+      expect(sentTexts[0]).toContain("Aeolus restarted and back online");
+      expect(sentTexts[0]).toContain("DM YOLO ON");
+      expect(existsSync(notifyPath)).toBe(false);
+
+      // Case 2: if all retries fail, preserve marker on disk (within TTL) instead of deleting it prematurely
+      writeRestartMarkers({ chatId: 777, updateId: 9002, reason: "telegram /restart" }, tmp);
+      let failAttempts = 0;
+      const gwFail = new TelegramGateway({
+        token: "test-tok",
+        allowedUsers: ["777"],
+        bridge,
+        receiptsPath: join(tmp, "telegram-receipts.json"),
+        apiCall: (async (method: string) => {
+          if (method === "sendMessage") {
+            failAttempts += 1;
+            throw new Error("ECONNRESET");
+          }
+          return { ok: true, result: [] };
+        }) as any,
+      });
+      (gwFail as any).running = true;
+      await (gwFail as any).flushRestartNotification();
+
+      expect(failAttempts).toBe(3);
+      expect(existsSync(notifyPath)).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

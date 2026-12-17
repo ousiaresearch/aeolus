@@ -181,7 +181,7 @@ import {
   type UnauthorizedDmBehavior,
 } from "./remoteConfig.js";
 import {
-  consumeRestartNotifyMarker,
+  clearRestartNotifyMarker,
   formatContextSummary,
   formatDiffSummary,
   formatInsightsSummary,
@@ -191,6 +191,7 @@ import {
   handleRollbackSubcommand,
   handleSkillsSubcommand,
   isDuplicateRestartUpdate,
+  readRestartNotifyMarker,
   runSafeSelfUpdate,
   scheduleDetachedDaemonRestart,
   writeRestartMarkers,
@@ -1180,7 +1181,11 @@ export class TelegramGateway {
     void this.syncBotCommandMenus().catch(() => {});
 
     // Notify requester if this boot was triggered by `/restart`
-    void this.flushRestartNotification().catch(() => {});
+    void this.flushRestartNotification().catch((err) => {
+      this.log(
+        `[restart] Back-online confirmation failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    });
 
     // Sleep/wake CLOSE-WAIT stall watchdog (modeled on Hermes `_check_polling_stall`)
     this.lastPollActivityAt = Date.now();
@@ -1898,13 +1903,37 @@ export class TelegramGateway {
   }
 
   private async flushRestartNotification(): Promise<void> {
-    const marker = consumeRestartNotifyMarker(this.stateDir);
+    const marker = readRestartNotifyMarker(this.stateDir);
     if (!marker) return;
-    await this.sendTextSafe(
-      marker.chatId,
-      `✓ **Aeolus restarted and back online** (v\`${AEOLUS_VERSION}\` · PID \`${process.pid}\`).`,
-      marker.threadId !== undefined ? { threadId: marker.threadId } : undefined,
-    );
+    const yoloSuffix = this.privateDmYoloPreferred ? " · DM YOLO ON" : "";
+    const text = `✓ **Aeolus restarted and back online** (v\`${AEOLUS_VERSION}\` · PID \`${process.pid}\`${yoloSuffix}).`;
+    const delaysMs = this.opts.apiCall ? [0, 5, 15] : [0, 2_000, 5_000];
+    for (let attempt = 0; attempt < delaysMs.length; attempt++) {
+      if (delaysMs[attempt]! > 0) {
+        await new Promise((r) => setTimeout(r, delaysMs[attempt]!));
+      }
+      if (!this.running) return;
+      try {
+        const msgId = await this.sendTextSafe(
+          marker.chatId,
+          text,
+          marker.threadId !== undefined ? { threadId: marker.threadId } : undefined,
+        );
+        if (msgId !== null) {
+          clearRestartNotifyMarker(this.stateDir);
+          this.log(`[restart] Sent back-online confirmation to chat ${marker.chatId} (msg ${msgId})`);
+          return;
+        }
+        this.log(
+          `[restart] Back-online confirmation attempt ${attempt + 1}/${delaysMs.length} returned no message_id`,
+        );
+      } catch (err) {
+        this.log(
+          `[restart] Back-online confirmation attempt ${attempt + 1}/${delaysMs.length} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    this.log(`[restart] Exhausted back-online confirmation retries; preserving marker within TTL.`);
   }
 
   private scheduleNextLoopTick(delayMsOverride?: number | null): void {

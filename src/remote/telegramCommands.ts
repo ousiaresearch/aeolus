@@ -100,7 +100,21 @@ export function writeRestartMarkers(
   }
 }
 
-export function consumeRestartNotifyMarker(stateDir = AEOLUS_DIR): RestartNotifyMarker | null {
+export function clearRestartNotifyMarker(stateDir = AEOLUS_DIR): void {
+  const { notifyPath } = getRestartMarkerPaths(stateDir);
+  try {
+    unlinkSync(notifyPath);
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Reads `.restart_notify.json` without deleting valid pending markers so callers
+ * can retry transient Telegram startup failures and clear only after delivery.
+ * Expired or corrupt markers are cleaned up automatically.
+ */
+export function readRestartNotifyMarker(stateDir = AEOLUS_DIR): RestartNotifyMarker | null {
   const { notifyPath } = getRestartMarkerPaths(stateDir);
   if (!existsSync(notifyPath)) return null;
   let parsed: RestartNotifyMarker | null = null;
@@ -121,11 +135,15 @@ export function consumeRestartNotifyMarker(stateDir = AEOLUS_DIR): RestartNotify
   } catch {
     parsed = null;
   }
-  try {
-    unlinkSync(notifyPath);
-  } catch {
-    // ignore
+  if (!parsed) {
+    clearRestartNotifyMarker(stateDir);
   }
+  return parsed;
+}
+
+export function consumeRestartNotifyMarker(stateDir = AEOLUS_DIR): RestartNotifyMarker | null {
+  const parsed = readRestartNotifyMarker(stateDir);
+  clearRestartNotifyMarker(stateDir);
   return parsed;
 }
 
