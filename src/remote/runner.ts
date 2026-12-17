@@ -853,7 +853,11 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           dir,
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
-          invokeCheckIn: (pulsePrompt) => bridge.runProactiveCheckIn(pulsePrompt, { timeoutMs: 90_000 }),
+          invokeCheckIn: (pulsePrompt) =>
+            bridge.runProactiveCheckIn(pulsePrompt, {
+              timeoutMs: 90_000,
+              maxTotalTimeoutMs: 360_000,
+            }),
           onDeliver: async (text, file) => {
             console.log(
               `[presence] delivered (${file.config.mode} · ${file.runtime.deliveredToday}/${file.config.maxPerDay} today)`,
@@ -861,10 +865,10 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             await notifyAllGateways(text, { isProactiveCheckIn: true });
           },
         });
-        if (res.ran && res.silent) {
-          console.log(`[presence] silent tick (${res.reason})`);
-        } else if (res.ran && res.status === "error") {
+        if (res.ran && res.status === "error") {
           console.error(`[presence] check-in error: ${res.error ?? res.reason}`);
+        } else if (res.ran && res.silent) {
+          console.log(`[presence] silent tick (${res.reason})`);
         }
       } catch (err) {
         console.error(`[presence] tick error: ${err instanceof Error ? err.message : String(err)}`);

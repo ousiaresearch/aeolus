@@ -85,6 +85,8 @@ export interface ProactivePresenceRuntime {
   deliveredToday: number;
   /** Number of consecutive delivered check-ins with no intervening user message */
   consecutiveUnanswered: number;
+  /** Consecutive transient error/timeout ticks (uses shorter retry backoff instead of burning intervalMinutes) */
+  consecutiveErrors?: number;
   totalDelivered: number;
   totalSilent: number;
   lastDreamAt?: string;
@@ -516,6 +518,7 @@ function sanitizeRuntime(raw: unknown): ProactivePresenceRuntime {
     deliveredDay: typeof r.deliveredDay === "string" ? r.deliveredDay : undefined,
     deliveredToday: nonNegInt(r.deliveredToday),
     consecutiveUnanswered: nonNegInt(r.consecutiveUnanswered),
+    consecutiveErrors: nonNegInt(r.consecutiveErrors),
     totalDelivered: nonNegInt(r.totalDelivered),
     totalSilent: nonNegInt(r.totalSilent),
     lastDreamAt: typeof r.lastDreamAt === "string" ? r.lastDreamAt : undefined,
@@ -617,6 +620,7 @@ export function recordProactiveUserActivity(dir = AEOLUS_DIR, now = new Date()):
   if (!existing) return;
   existing.runtime.lastUserActivityAt = now.toISOString();
   existing.runtime.consecutiveUnanswered = 0;
+  existing.runtime.consecutiveErrors = 0;
   saveProactivePresence(existing, dir);
 }
 
@@ -625,6 +629,19 @@ function minutesBetween(fromIso: string | undefined, now: Date): number | null {
   const ms = Date.parse(fromIso);
   if (!Number.isFinite(ms)) return null;
   return Math.max(0, (now.getTime() - ms) / 60_000);
+}
+
+/**
+ * Computes exponential retry backoff (15m → 30m → 60m → 120m, capped at intervalMinutes)
+ * so a transient timeout/network error retries promptly instead of burning the full cadence window.
+ */
+export function computeProactiveErrorRetryMinutes(
+  consecutiveErrors: number,
+  intervalMinutes: number,
+): number {
+  const step = Math.max(1, Math.floor(consecutiveErrors));
+  const backoff = 15 * Math.pow(2, Math.min(step - 1, 3));
+  return Math.min(Math.max(1, intervalMinutes), backoff);
 }
 
 /**
@@ -745,16 +762,25 @@ export function evaluateProactiveGate(
   }
 
   const minutesSinceTick = minutesBetween(runtime.lastTickAt, now);
-  if (minutesSinceTick !== null && minutesSinceTick < config.intervalMinutes) {
-    return {
-      shouldRun: false,
-      status: "skipped_interval",
-      reason: `Last check ${Math.floor(minutesSinceTick)}m ago (interval ${config.intervalMinutes}m)`,
-      localDate: clock.date,
-      localTime: clock.time,
-      localWeekday: clock.weekday,
-      minutesSinceUser,
-    };
+  if (minutesSinceTick !== null) {
+    const isErrorRetry =
+      runtime.lastStatus === "error" && (runtime.consecutiveErrors ?? 1) > 0;
+    const requiredInterval = isErrorRetry
+      ? computeProactiveErrorRetryMinutes(runtime.consecutiveErrors ?? 1, config.intervalMinutes)
+      : config.intervalMinutes;
+    if (minutesSinceTick < requiredInterval) {
+      return {
+        shouldRun: false,
+        status: "skipped_interval",
+        reason: isErrorRetry
+          ? `Last check errored ${Math.floor(minutesSinceTick)}m ago (retrying after ${requiredInterval}m backoff)`
+          : `Last check ${Math.floor(minutesSinceTick)}m ago (interval ${config.intervalMinutes}m)`,
+        localDate: clock.date,
+        localTime: clock.time,
+        localWeekday: clock.weekday,
+        minutesSinceUser,
+      };
+    }
   }
 
   return {
@@ -953,10 +979,14 @@ export function recordProactiveTickOutcome(
     rt.lastDeliveredAt = iso;
     rt.deliveredToday += 1;
     rt.consecutiveUnanswered += 1;
+    rt.consecutiveErrors = 0;
     rt.totalDelivered += 1;
     rt.lastPreview = redactSecrets((outcome.preview ?? "").trim()).slice(0, 140);
   } else if (outcome.status === "silent") {
+    rt.consecutiveErrors = 0;
     rt.totalSilent += 1;
+  } else if (outcome.status === "error") {
+    rt.consecutiveErrors = (rt.consecutiveErrors ?? 0) + 1;
   }
   return saveProactivePresence(existing, dir);
 }

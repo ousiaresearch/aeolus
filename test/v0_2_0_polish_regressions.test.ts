@@ -766,4 +766,64 @@ describe("v0.2.0 Polish & Hardening Regressions", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("Telegram notifyOwners extracts <aeolus-send-file> attachments and keeps TTS spoken text tag-free", async () => {
+    const tmp = makeTempDir("aeolus-notify-files-");
+    try {
+      const sampleFile = join(tmp, "morning-brief.txt");
+      writeFileSync(sampleFile, "Ousia Field Deck ready.\n", "utf8");
+      const { bridge } = makeFakeBridge(tmp, tmp);
+
+      const sentTexts: string[] = [];
+      const sentDocs: string[] = [];
+      const spokenInputs: string[] = [];
+
+      const gw = new TelegramGateway({
+        token: "test-tok",
+        allowedUsers: ["777"],
+        bridge,
+        receiptsPath: join(tmp, "telegram-receipts.json"),
+        synthesizeSpeechFn: async (txt: string) => {
+          spokenInputs.push(txt);
+          return {
+            ok: true,
+            audio: Buffer.from("fake-ogg"),
+            mimeType: "audio/ogg",
+            ext: "ogg",
+            isOggOpus: true,
+          } as any;
+        },
+        apiCall: (async (method: string, body?: Record<string, unknown>) => {
+          if (method === "sendMessage") {
+            sentTexts.push(String(body?.text ?? ""));
+            return { ok: true, result: { message_id: 5001 } };
+          }
+          if (method === "sendDocument" || method === "sendPhoto") {
+            sentDocs.push(String(body?.filename ?? method));
+            return { ok: true, result: { message_id: 5002 } };
+          }
+          if (method === "sendVoice") {
+            return { ok: true, result: { message_id: 5003 } };
+          }
+          return { ok: true, result: [] };
+        }) as any,
+      });
+
+      const delivered = await gw.notifyOwners(
+        `Good morning! Here is your brief.\n<aeolus-send-file path="${sampleFile}" caption="Morning Brief" />`,
+        { isProactiveCheckIn: true, forceVoice: true },
+      );
+
+      expect(delivered).toBe(1);
+      expect(sentTexts.length).toBe(1);
+      expect(sentTexts[0]).toContain("Good morning! Here is your brief.");
+      expect(sentTexts[0]).not.toContain("<aeolus-send-file");
+      expect(sentDocs.length).toBe(1);
+      expect(sentDocs[0]).toContain("morning-brief.txt");
+      expect(spokenInputs.length).toBe(1);
+      expect(spokenInputs[0]).not.toContain("<aeolus-send-file");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

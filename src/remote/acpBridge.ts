@@ -468,6 +468,7 @@ export class RemoteAcpBridge {
   private proactiveBufferText = "";
   private proactiveNeedGap = false;
   private proactiveToolCalls: AcpToolCall[] = [];
+  private proactiveActivityHandler: (() => void) | null = null;
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -829,7 +830,11 @@ export class RemoteAcpBridge {
   private handleSessionUpdate(update: Record<string, unknown>): void {
     const kind = String(update.sessionUpdate ?? "");
     if (kind === "agent_thought_chunk") {
-      if (this.replayingHistory || this.proactiveTurnActive) return;
+      if (this.replayingHistory) return;
+      if (this.proactiveTurnActive) {
+        this.proactiveActivityHandler?.();
+        return;
+      }
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       const msg = this.ensureStreamingAssistant();
@@ -845,6 +850,7 @@ export class RemoteAcpBridge {
       const chunk = this.scrub(extractText(update.content));
       if (!chunk) return;
       if (this.proactiveTurnActive) {
+        this.proactiveActivityHandler?.();
         if (this.proactiveBufferText.length > 0 && this.proactiveNeedGap) {
           this.proactiveBufferText += "\n\n";
           this.proactiveNeedGap = false;
@@ -874,6 +880,7 @@ export class RemoteAcpBridge {
     if (kind === "tool_call" || kind === "tool_call_update") {
       if (this.replayingHistory) return;
       if (this.proactiveTurnActive) {
+        this.proactiveActivityHandler?.();
         if (this.proactiveBufferText.trim().length > 0) {
           this.proactiveNeedGap = true;
         }
@@ -1611,7 +1618,7 @@ export class RemoteAcpBridge {
    */
   async runProactiveCheckIn(
     pulsePrompt: string,
-    opts?: { timeoutMs?: number; requireUrgent?: boolean },
+    opts?: { timeoutMs?: number; maxTotalTimeoutMs?: number; requireUrgent?: boolean },
   ): Promise<{
     ok: boolean;
     silent: boolean;
@@ -1637,17 +1644,20 @@ export class RemoteAcpBridge {
     this.state.activity = "working";
     this.state.statusNote = "Proactive check-in…";
 
-    const timeoutMs = opts?.timeoutMs ?? 90_000;
-    let timer: ReturnType<typeof setTimeout> | null = null;
+    const idleTimeoutMs = opts?.timeoutMs ?? 90_000;
+    const maxTotalTimeoutMs =
+      opts?.maxTotalTimeoutMs ?? (idleTimeoutMs > 0 ? Math.max(idleTimeoutMs * 4, 360_000) : 0);
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardTimer: ReturnType<typeof setTimeout> | null = null;
 
     try {
       const promptPromise = this.client.prompt(this.state.sessionId, pulsePrompt);
       const res: AcpPromptResult =
-        timeoutMs > 0
+        idleTimeoutMs > 0 || maxTotalTimeoutMs > 0
           ? await Promise.race([
               promptPromise,
               new Promise<never>((_resolve, reject) => {
-                timer = setTimeout(() => {
+                const abortWith = (message: string) => {
                   try {
                     if (this.client && this.state.sessionId) {
                       this.client.cancel(this.state.sessionId);
@@ -1655,8 +1665,27 @@ export class RemoteAcpBridge {
                   } catch {
                     // ignore cancel error
                   }
-                  reject(new Error(`Proactive check-in timed out after ${Math.round(timeoutMs / 1000)}s`));
-                }, timeoutMs);
+                  reject(new Error(message));
+                };
+                const armIdle = () => {
+                  if (idleTimer) clearTimeout(idleTimer);
+                  if (idleTimeoutMs > 0) {
+                    idleTimer = setTimeout(() => {
+                      abortWith(
+                        `Proactive check-in stalled with no activity for ${Math.round(idleTimeoutMs / 1000)}s`,
+                      );
+                    }, idleTimeoutMs);
+                  }
+                };
+                this.proactiveActivityHandler = armIdle;
+                armIdle();
+                if (maxTotalTimeoutMs > 0) {
+                  hardTimer = setTimeout(() => {
+                    abortWith(
+                      `Proactive check-in timed out after ${Math.round(maxTotalTimeoutMs / 1000)}s`,
+                    );
+                  }, maxTotalTimeoutMs);
+                }
               }),
             ])
           : await promptPromise;
@@ -1722,7 +1751,9 @@ export class RemoteAcpBridge {
       this.state.statusNote = "Ready";
       return { ok: false, silent: true, text: "", error };
     } finally {
-      if (timer) clearTimeout(timer);
+      this.proactiveActivityHandler = null;
+      if (idleTimer) clearTimeout(idleTimer);
+      if (hardTimer) clearTimeout(hardTimer);
     }
   }
 

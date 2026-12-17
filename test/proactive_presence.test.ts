@@ -15,6 +15,7 @@ import {
 } from "../src/store/onboarding.js";
 import {
   applyPresenceCommand,
+  computeProactiveErrorRetryMinutes,
   evaluateProactiveGate,
   getDefaultProactiveConfig,
   inferPresenceHintsFromFiles,
@@ -22,6 +23,7 @@ import {
   loadProactivePresence,
   parseProactiveReply,
   parseQuietHoursInput,
+  recordProactiveTickOutcome,
   recordProactiveUserActivity,
   runProactivePresenceTick,
   saveProactivePresence,
@@ -370,6 +372,177 @@ describe("live RemoteAcpBridge proactive check-ins & PWA /api/action", () => {
     // recordProactiveUserActivity direct check
     recordProactiveUserActivity(dir, new Date("2026-01-15T12:00:00Z"));
     expect(loadProactivePresence(dir)!.runtime.consecutiveUnanswered).toBe(0);
+
+    bridge.close();
+  });
+
+  test("error/timeout tick uses short exponential retry backoff instead of burning full intervalMinutes", () => {
+    const dir = makeTempDir();
+    const cfg = getDefaultProactiveConfig("companion", { dir, enabled: true });
+    cfg.timezone = "UTC";
+    cfg.quietHours = null;
+    cfg.minIdleMinutes = 30;
+    cfg.intervalMinutes = 180;
+    saveProactivePresence(
+      {
+        config: cfg,
+        runtime: {
+          lastStatus: "idle",
+          lastUserActivityAt: "2026-12-17T05:00:00Z",
+          deliveredToday: 0,
+          consecutiveUnanswered: 0,
+          totalDelivered: 0,
+          totalSilent: 0,
+        },
+      },
+      dir,
+    );
+
+    expect(computeProactiveErrorRetryMinutes(1, 180)).toBe(15);
+    expect(computeProactiveErrorRetryMinutes(2, 180)).toBe(30);
+    expect(computeProactiveErrorRetryMinutes(3, 180)).toBe(60);
+    expect(computeProactiveErrorRetryMinutes(4, 180)).toBe(120);
+    expect(computeProactiveErrorRetryMinutes(4, 60)).toBe(60);
+
+    // First timeout at 11:30Z -> should wait 15m, NOT 180m!
+    recordProactiveTickOutcome(
+      {
+        status: "error",
+        reason: "Proactive check-in stalled with no activity for 90s",
+        localDate: "2026-12-17",
+        now: new Date("2026-12-17T11:30:00Z"),
+      },
+      dir,
+    );
+    const afterErr1 = loadProactivePresence(dir)!;
+    expect(afterErr1.runtime.consecutiveErrors).toBe(1);
+
+    // 10m later: still backed off
+    const wait10 = evaluateProactiveGate(afterErr1, { now: new Date("2026-12-17T11:40:00Z") });
+    expect(wait10.shouldRun).toBe(false);
+    expect(wait10.reason).toContain("retrying after 15m backoff");
+
+    // 16m later: ready to retry!
+    const retry16 = evaluateProactiveGate(afterErr1, { now: new Date("2026-12-17T11:46:00Z") });
+    expect(retry16.shouldRun).toBe(true);
+
+    // Second consecutive error backs off to 30m
+    recordProactiveTickOutcome(
+      {
+        status: "error",
+        reason: "Network timeout",
+        localDate: "2026-12-17",
+        now: new Date("2026-12-17T11:46:00Z"),
+      },
+      dir,
+    );
+    const afterErr2 = loadProactivePresence(dir)!;
+    expect(afterErr2.runtime.consecutiveErrors).toBe(2);
+    const wait20 = evaluateProactiveGate(afterErr2, { now: new Date("2026-12-17T12:06:00Z") });
+    expect(wait20.shouldRun).toBe(false);
+    expect(wait20.reason).toContain("retrying after 30m backoff");
+
+    // Successful delivery resets consecutiveErrors back to 0 and restores normal 180m interval
+    recordProactiveTickOutcome(
+      {
+        status: "delivered",
+        reason: "Proactive check-in delivered",
+        preview: "Good morning!",
+        localDate: "2026-12-17",
+        now: new Date("2026-12-17T12:20:00Z"),
+      },
+      dir,
+    );
+    const afterOk = loadProactivePresence(dir)!;
+    expect(afterOk.runtime.consecutiveErrors).toBe(0);
+    const normalWait = evaluateProactiveGate(afterOk, { now: new Date("2026-12-17T12:50:00Z") });
+    expect(normalWait.shouldRun).toBe(false);
+    expect(normalWait.reason).toContain("interval 180m");
+  });
+
+  test("RemoteAcpBridge.runProactiveCheckIn extends idle watchdog on active tool/thought updates and aborts truly stalled turns", async () => {
+    const dir = makeTempDir();
+    let mode: "active_stream" | "stall" = "active_stream";
+    let cancelledCount = 0;
+
+    const clientFactory = (opts: AcpClientOptions): AcpClientLike => ({
+      start: async () => ({
+        protocolVersion: 1,
+        agentInfo: { name: "fake-agy", version: "1.0.0" },
+        agentCapabilities: {},
+      }),
+      newSession: async () => ({
+        sessionId: "sess-watchdog",
+        models: { availableModels: [], currentModelId: "gemini-3-flash" },
+        modes: { availableModes: [], currentModeId: "default" },
+      }),
+      prompt: async () => {
+        if (mode === "active_stream") {
+          // Stream 4 activity pulses 45ms apart (180ms total) > 90ms idle timeout -> must NOT cancel!
+          for (let i = 0; i < 4; i++) {
+            await new Promise((r) => setTimeout(r, 45));
+            opts.onSessionUpdate?.("sess-watchdog", {
+              sessionUpdate: i % 2 === 0 ? "agent_thought_chunk" : "tool_call_update",
+              toolCallId: `tc-${i}`,
+              title: `Step ${i}`,
+              status: "completed",
+              content: { type: "text", text: "working..." },
+            });
+          }
+          opts.onSessionUpdate?.("sess-watchdog", {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Morning surprise built cleanly!" },
+          });
+          return { stopReason: "end_turn" };
+        }
+        // Stall completely without sending any updates
+        await new Promise((r) => setTimeout(r, 500));
+        return { stopReason: "cancelled" };
+      },
+      cancel: () => {
+        cancelledCount += 1;
+      },
+      listSessions: async () => [],
+      resumeSession: async () => ({
+        sessionId: "sess-watchdog",
+        models: { availableModels: [], currentModelId: "gemini-3-flash" },
+        modes: { availableModes: [], currentModeId: "default" },
+      }),
+      respondPermission: () => {},
+      setModel: async () => {},
+      setMode: async () => {},
+      close: () => {},
+    });
+
+    const bridge = new RemoteAcpBridge({
+      cwd: dir,
+      onboardingDir: dir,
+      estopPath: join(dir, "ESTOP"),
+      createClient: clientFactory,
+      fetchQuota: async () => ({ fetchedAt: Date.now(), groups: [] }),
+    });
+    await bridge.start();
+
+    // 1. Active tool/thought work exceeds idle timeoutMs (90ms) but finishes well within maxTotalTimeoutMs (600ms)
+    mode = "active_stream";
+    const okRes = await bridge.runProactiveCheckIn("Build morning deliverable", {
+      timeoutMs: 90,
+      maxTotalTimeoutMs: 600,
+    });
+    expect(okRes.ok).toBe(true);
+    expect(okRes.silent).toBe(false);
+    expect(okRes.text).toBe("Morning surprise built cleanly!");
+    expect(cancelledCount).toBe(0);
+
+    // 2. Truly stalled turn with zero updates aborts cleanly at idle timeoutMs
+    mode = "stall";
+    const stallRes = await bridge.runProactiveCheckIn("Stalled pulse", {
+      timeoutMs: 70,
+      maxTotalTimeoutMs: 600,
+    });
+    expect(stallRes.ok).toBe(false);
+    expect(stallRes.error).toContain("stalled with no activity");
+    expect(cancelledCount).toBe(1);
 
     bridge.close();
   });

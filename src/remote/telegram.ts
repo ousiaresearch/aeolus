@@ -2036,6 +2036,8 @@ export class TelegramGateway {
       if (Number.isFinite(n) && n > 0) targets.add(n);
     }
 
+    const parsedFiles = parseSendFileDirectives(text);
+    const cleanText = parsedFiles.cleanText || (parsedFiles.files.length > 0 ? "" : text);
     const dir = this.getProfileDir();
     const voiceCfg = opts?.isProactiveCheckIn ? loadVoiceConfig(dir) : null;
     const wantVoice = Boolean(
@@ -2045,14 +2047,34 @@ export class TelegramGateway {
           shouldSpeakReply(voiceCfg, { isProactiveCheckIn: true })),
     );
     const synthFn = this.opts.synthesizeSpeechFn ?? synthesizeSpeech;
-    const spokenSource = (opts?.voiceText ?? text).trim();
+    const spokenSource = (opts?.voiceText ?? cleanText).trim();
     const preSynth = wantVoice && spokenSource ? await synthFn(spokenSource, { dir }).catch(() => null) : null;
 
     let delivered = 0;
     for (const chatId of targets) {
       try {
-        const msgId = await this.sendTextSafe(chatId, text, { disableNotification: false });
-        if (msgId !== null) delivered++;
+        const ownerRoute: TelegramRoute = {
+          key: `tg:${chatId}`,
+          chatId,
+          isPrivate: true,
+        };
+        let msgId: number | null = null;
+        if (cleanText.trim()) {
+          msgId = await this.sendTextSafe(chatId, cleanText, { disableNotification: false });
+        }
+        let sentAnyFile = false;
+        for (const fileDir of parsedFiles.files.slice(0, 6)) {
+          const sendRes = await this.sendSafeFileToChat(ownerRoute, fileDir.path, fileDir.caption);
+          if (sendRes.ok) {
+            sentAnyFile = true;
+          } else {
+            await this.sendTextSafe(chatId, `⚠ Could not attach \`${fileDir.path}\`: ${sendRes.error}`, {
+              disableNotification: false,
+              disableHtml: true,
+            });
+          }
+        }
+        if (msgId !== null || sentAnyFile) delivered++;
         if (preSynth && preSynth.ok) {
           const method = preSynth.isOggOpus ? "sendVoice" : "sendAudio";
           await this.api<{ message_id: number }>(method, {
@@ -7190,7 +7212,7 @@ export class TelegramGateway {
       }
 
       // Deliver any agent-requested `<aeolus-send-file path="..." />` attachments cleanly
-      for (const fileDir of parsedFiles.files.slice(0, 4)) {
+      for (const fileDir of parsedFiles.files.slice(0, 6)) {
         const sendRes = await this.sendSafeFileToChat(route, fileDir.path, fileDir.caption);
         if (!sendRes.ok) {
           await this.sendTextSafe(chatId, `⚠ Could not attach \`${fileDir.path}\`: ${sendRes.error}`, {
