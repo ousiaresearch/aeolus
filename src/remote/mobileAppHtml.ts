@@ -142,18 +142,18 @@ export function buildMobileAppHtml(): string {
     .app { border-left: none; border-right: none; }
   }
   header {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 14px; background: var(--panel); border-bottom: 1.5px solid var(--border-strong);
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 9px 12px; background: var(--panel); border-bottom: 1.5px solid var(--border-strong);
     flex-shrink: 0;
   }
-  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .brand { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .sprite-badge {
-    width: 28px; height: 28px; border-radius: 4px; border: 1px solid var(--border-strong);
+    width: 26px; height: 26px; border-radius: 4px; border: 1px solid var(--border-strong);
     object-fit: cover; image-rendering: pixelated; background: var(--surface2);
     display: none; flex-shrink: 0;
   }
   .dot {
-    width: 8px; height: 8px; border-radius: 2px; background: var(--warn); flex-shrink: 0;
+    width: 7px; height: 7px; border-radius: 1.5px; background: var(--warn); flex-shrink: 0;
     transform: rotate(45deg);
   }
   .dot.ok { background: var(--ok); }
@@ -161,16 +161,18 @@ export function buildMobileAppHtml(): string {
   .dot.err { background: var(--err); }
   @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.32} }
   .title {
-    font-family: var(--font-display); font-weight: 800; font-size: 18px;
-    letter-spacing: 0.09em; text-transform: uppercase; line-height: 1;
+    font-family: var(--font-display); font-weight: 800; font-size: 16.5px;
+    letter-spacing: 0.08em; text-transform: uppercase; line-height: 1;
     color: var(--bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .pills { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
+  .pills { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; flex-shrink: 0; }
   .pill {
-    font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.02em;
-    padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border-strong);
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.02em;
+    padding: 4px 7px; border-radius: 4px; border: 1px solid var(--border-strong);
     background: var(--elevated); color: var(--text); cursor: pointer; white-space: nowrap;
+    display: inline-flex; align-items: center; justify-content: center;
   }
+  .pill.icon-pill { width: 28px; height: 24px; padding: 0; }
   .pill:active { opacity: 0.82; }
   .pill.primary { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
   .pill.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
@@ -445,7 +447,7 @@ export function buildMobileAppHtml(): string {
       <button class="pill primary" id="modelPill" type="button">model</button>
       <button class="pill" id="sessionsPill" type="button">sessions</button>
       <button class="pill" id="pausePill" type="button">pause</button>
-      <button class="pill" id="themeToggleBtn" type="button" title="Switch Field Dark / Paper theme">paper</button>
+      <button class="pill icon-pill" id="themeToggleBtn" type="button" title="Switch Field Dark / Paper theme" aria-label="Toggle Field Dark or Paper theme"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg></button>
     </div>
   </header>
 
@@ -1023,12 +1025,12 @@ export function buildMobileAppHtml(): string {
         }
         if (ap.guardianVerdict) {
           const gv = ap.guardianVerdict;
-          cardHtml += "<div class='approval-guardian'>🛡 Guardian (" + esc(gv.decision) + " · " + esc(gv.risk) + "): " + esc(gv.reason || "") + "</div>";
+          cardHtml += "<div class='approval-guardian'>◈ Guardian (" + esc(gv.decision) + " · " + esc(gv.risk) + "): " + esc(gv.reason || "") + "</div>";
         }
         if (payloadText) {
           const summaryLabel = detail && detail.isPatch
-            ? ("👁 View Patch (" + esc(detail.headline || "diff") + ")")
-            : ("👁 View Details (" + esc((detail && detail.headline) || "payload") + ")");
+            ? ("View Patch (" + esc(detail.headline || "diff") + ")")
+            : ("View Details (" + esc((detail && detail.headline) || "payload") + ")");
           const openAttr = (!detail || !detail.isPatch) && payloadText.length <= 100 && payloadText.indexOf("\\n") === -1 ? " open" : "";
           const formattedBody = detail && detail.filetype === "diff"
             ? payloadText.split("\\n").map((ln) => {
@@ -2311,7 +2313,10 @@ export function buildMobileAppHtml(): string {
   function syncThemeUi() {
     const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
     const btn = $("themeToggleBtn");
-    if (btn) btn.textContent = isPaper ? "dark" : "paper";
+    if (btn) {
+      btn.setAttribute("title", isPaper ? "Switch to Field Dark" : "Switch to Field Paper");
+      btn.setAttribute("aria-label", isPaper ? "Switch to Field Dark" : "Switch to Field Paper");
+    }
     const meta = $("themeColorMeta");
     if (meta) meta.setAttribute("content", isPaper ? "#EEE7D9" : "#101A16");
   }
