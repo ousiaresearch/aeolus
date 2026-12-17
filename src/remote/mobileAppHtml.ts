@@ -10,8 +10,8 @@ export const MOBILE_MANIFEST_JSON = JSON.stringify(
     description: "Open-source workbench for Google Antigravity CLI — Built by Ousia Research",
     start_url: "/",
     display: "standalone",
-    background_color: "#090d16",
-    theme_color: "#090d16",
+    background_color: "#101A16",
+    theme_color: "#101A16",
     icons: [
       {
         src: "/icon.svg",
@@ -26,11 +26,15 @@ export const MOBILE_MANIFEST_JSON = JSON.stringify(
 );
 
 export const MOBILE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-  <rect width="128" height="128" rx="28" fill="#090d16"/>
-  <rect x="8" y="8" width="112" height="112" rx="22" fill="none" stroke="#38bdf8" stroke-width="4"/>
-  <text x="64" y="54" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="22" fill="#94a3b8">10</text>
-  <text x="64" y="92" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="44" font-weight="700" fill="#38bdf8">Ne</text>
+  <rect width="128" height="128" rx="26" fill="#111F1A"/>
+  <rect x="9" y="9" width="110" height="110" rx="19" fill="none" stroke="#2D5A4B" stroke-width="2"/>
+  <path d="M64 14v10M64 104v10M14 64h10M104 64h10" stroke="#E5BE8B" stroke-width="2" opacity="0.7"/>
+  <text x="64" y="66" text-anchor="middle" font-family="ui-sans-serif,system-ui,sans-serif" font-size="38" font-weight="800" letter-spacing="2" fill="#EEE7D9">AE</text>
+  <path d="M36 78h56" stroke="#E5BE8B" stroke-width="2.5"/>
+  <text x="64" y="96" text-anchor="middle" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12" letter-spacing="2.2" fill="#9BB3A7">AEOLUS</text>
 </svg>`;
+
+const OUSIA_ORBITAL_SEAL_72 = `<svg class="ousia-seal" width="72" height="72" viewBox="0 0 154 154" fill="none" role="img" aria-label="Ousia Research orbital seal"><g fill="none" stroke="currentColor" stroke-width="1.55"><circle cx="77" cy="77" r="53"/><circle cx="77" cy="77" r="43" stroke-dasharray="2 4"/><path d="M77 10v134M10 77h134" opacity=".46"/><path d="M77 11l4 8-4 6-4-6zM77 128l4 7-4 8-4-8zM11 77l8-4 6 4-6 4zM129 77l6-4 8 4-8 4z"/><path d="M77 53c-7 0-9 9-4 13l-3 6-23 2-5 3 5 3 22 0 3 14 0 14 4 8 1-22 1 22 4-8 0-14 3-14 22 0 5-3-5-3-23-2-3-6c5-4 3-13-4-13Z" fill="currentColor" stroke="none"/><circle cx="77" cy="34" r="2.5" fill="currentColor"/><circle cx="120" cy="77" r="2.3" fill="currentColor"/><circle cx="77" cy="120" r="2.5" fill="currentColor"/><circle cx="34" cy="77" r="2.3" fill="currentColor"/></g></svg>`;
 
 export function buildMobileAppHtml(): string {
   return `<!doctype html>
@@ -41,233 +45,389 @@ export function buildMobileAppHtml(): string {
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
 <meta name="apple-mobile-web-app-title" content="Aeolus" />
-<meta name="theme-color" content="#090d16" />
+<meta name="theme-color" id="themeColorMeta" content="#101A16" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon.svg" />
 <title>Aeolus — Antigravity Cockpit</title>
+<script>
+(() => {
+  try {
+    const q = new URLSearchParams(location.search).get("theme");
+    const saved = q === "paper" || q === "dark" ? q : localStorage.getItem("aeolus_pwa_theme");
+    if (saved === "paper") {
+      document.documentElement.setAttribute("data-theme", "paper");
+      const m = document.getElementById("themeColorMeta");
+      if (m) m.setAttribute("content", "#EEE7D9");
+    }
+  } catch {}
+})();
+</script>
 <style>
   :root {
-    --bg: #090d16;
-    --panel: #111827;
-    --elevated: #172033;
-    --border: #243047;
-    --text: #e2e8f0;
-    --bright: #f8fafc;
-    --muted: #8b9bb4;
-    --primary: #38bdf8;
-    --secondary: #a78bfa;
-    --accent: #fbbf24;
-    --ok: #34d399;
-    --warn: #f59e0b;
-    --err: #f87171;
+    --font-display: "Barlow Condensed", "Avenir Next Condensed", "Arial Narrow", "Roboto Condensed", ui-sans-serif, system-ui, sans-serif;
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    --font-reading: "Literata", "Iowan Old Style", "Palatino Linotype", Georgia, ui-serif, serif;
+    --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* Field Dark (Ousia Evergreen) — Default */
+    --bg: #101A16;
+    --panel: #15231D;
+    --elevated: #1C2E26;
+    --surface2: #16261F;
+    --code-bg: #0B1410;
+    --user-bg: #1A3329;
+    --user-border: #326A56;
+    --system-bg: #13201B;
+    --border: #263C32;
+    --border-strong: #375647;
+    --text: #E5DED1;
+    --bright: #F4EFE4;
+    --muted: #93A79C;
+    --primary: #45A384;
+    --primary-ink: #0B1612;
+    --primary-soft: #17342A;
+    --secondary: #E5BE8B;
+    --accent: #E5BE8B;
+    --ok: #58BE92;
+    --ok-soft: #133126;
+    --warn: #E2A84B;
+    --warn-soft: #2A2112;
+    --err: #D66D55;
+    --err-soft: #2E1712;
+    --backdrop: rgba(6, 12, 9, 0.76);
+    --shadow: rgba(4, 10, 7, 0.5);
+  }
+  html[data-theme="paper"] {
+    /* Field Light (Ousia Paper — exact Brand Bible tokens) */
+    --bg: #EEE7D9;
+    --panel: #E6DEC9;
+    --elevated: #F5F0E5;
+    --surface2: #E8E0CE;
+    --code-bg: #E2D9C5;
+    --user-bg: #DCE8E2;
+    --user-border: #204B3E;
+    --system-bg: #E7DFCE;
+    --border: #C7BCA6;
+    --border-strong: #87968D;
+    --text: #182720;
+    --bright: #0F1A15;
+    --muted: #4C5D54;
+    --primary: #204B3E;
+    --primary-ink: #EEE7D9;
+    --primary-soft: #D6E3DC;
+    --secondary: #873E2D;
+    --accent: #873E2D;
+    --ok: #204B3E;
+    --ok-soft: #D7E5DE;
+    --warn: #9A6318;
+    --warn-soft: #F0E3C7;
+    --err: #873E2D;
+    --err-soft: #EEDBD4;
+    --backdrop: rgba(24, 39, 32, 0.52);
+    --shadow: rgba(24, 39, 32, 0.16);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
     margin: 0; padding: 0; height: 100%; width: 100%;
     background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-    font-size: 15px; line-height: 1.45; overscroll-behavior: none;
+    font-family: var(--font-sans);
+    font-size: 15px; line-height: 1.48; overscroll-behavior: none;
   }
   .app {
     display: flex; flex-direction: column; height: 100dvh; max-width: 860px; margin: 0 auto;
     padding-top: env(safe-area-inset-top);
+    border-left: 1px solid var(--border); border-right: 1px solid var(--border);
+  }
+  @media (max-width: 860px) {
+    .app { border-left: none; border-right: none; }
   }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 10px 14px; background: var(--panel); border-bottom: 1.5px solid var(--border-strong);
     flex-shrink: 0;
   }
   .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
   .sprite-badge {
-    width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border);
+    width: 28px; height: 28px; border-radius: 4px; border: 1px solid var(--border-strong);
     object-fit: cover; image-rendering: pixelated; background: var(--surface2);
     display: none; flex-shrink: 0;
   }
-  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--warn); flex-shrink: 0; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 2px; background: var(--warn); flex-shrink: 0;
+    transform: rotate(45deg);
+  }
   .dot.ok { background: var(--ok); }
-  .dot.busy { background: var(--primary); animation: pulse 1.2s infinite; }
+  .dot.busy { background: var(--accent); animation: pulse 1.2s infinite; }
   .dot.err { background: var(--err); }
-  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.35} }
-  .title { font-weight: 700; font-size: 14px; color: var(--bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pills { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.32} }
+  .title {
+    font-family: var(--font-display); font-weight: 800; font-size: 18px;
+    letter-spacing: 0.09em; text-transform: uppercase; line-height: 1;
+    color: var(--bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pills { display: flex; align-items: center; gap: 5px; flex-wrap: nowrap; }
   .pill {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px;
-    padding: 4px 8px; border-radius: 999px; border: 1px solid var(--border);
+    font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.02em;
+    padding: 4px 8px; border-radius: 4px; border: 1px solid var(--border-strong);
     background: var(--elevated); color: var(--text); cursor: pointer; white-space: nowrap;
   }
-  .pill.primary { border-color: var(--primary); color: var(--primary); }
-  .pill.warn { border-color: var(--warn); color: var(--warn); }
-  .pill.err { border-color: var(--err); color: var(--err); }
+  .pill:active { opacity: 0.82; }
+  .pill.primary { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .pill.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+  .pill.err { border-color: var(--err); color: var(--err); background: var(--err-soft); }
   .subbar {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 6px 14px; font-size: 12px; color: var(--muted);
-    background: #0d1320; border-bottom: 1px solid var(--border); flex-shrink: 0;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    padding: 5px 14px; font-size: 11px; letter-spacing: 0.04em; color: var(--muted);
+    background: var(--surface2); border-bottom: 1px solid var(--border); flex-shrink: 0;
+    font-family: var(--font-mono);
   }
+  #statusText, #quotaText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #messages {
     flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch;
-    padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    padding: 14px; display: flex; flex-direction: column; gap: 11px;
+    scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
   }
   .msg {
-    padding: 11px 13px; border-radius: 12px; border: 1px solid var(--border);
+    padding: 11px 13px; border-radius: 5px; border: 1px solid var(--border);
     background: var(--panel); user-select: text; -webkit-user-select: text;
     word-break: break-word;
   }
-  .msg.user { background: #132238; border-color: #264166; align-self: flex-end; max-width: 92%; }
-  .msg.assistant { background: var(--panel); border-color: var(--border); }
-  .msg.system { background: #191d2a; border-style: dashed; color: var(--muted); font-size: 13px; }
+  .msg.user {
+    background: var(--user-bg); border-color: var(--user-border);
+    align-self: flex-end; max-width: 90%;
+  }
+  .msg.assistant {
+    background: var(--elevated); border-color: var(--border);
+    border-left: 2.5px solid var(--primary);
+  }
+  .msg.system {
+    background: var(--system-bg); border-style: dashed; border-color: var(--border-strong);
+    color: var(--muted); font-size: 12.5px; font-family: var(--font-mono);
+  }
   .msg-head {
     display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;
-    font-size: 11px; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--muted); font-family: var(--font-mono);
   }
   .copy-btn {
-    background: transparent; border: 1px solid var(--border); color: var(--muted);
-    border-radius: 6px; padding: 2px 7px; font-size: 11px; cursor: pointer;
+    background: transparent; border: 1px solid var(--border-strong); color: var(--muted);
+    border-radius: 4px; padding: 2px 7px; font-size: 10.5px; font-family: var(--font-mono); cursor: pointer;
   }
   .copy-btn:active { border-color: var(--primary); color: var(--primary); }
-  .msg-body { white-space: pre-wrap; }
+  .msg-body { white-space: pre-wrap; color: var(--text); }
   pre.code {
-    background: #060911; border: 1px solid var(--border); border-radius: 8px;
-    padding: 10px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12.5px; line-height: 1.4; margin: 8px 0; position: relative;
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 5px;
+    padding: 10px; overflow-x: auto; font-family: var(--font-mono);
+    font-size: 12px; line-height: 1.45; margin: 8px 0; position: relative; color: var(--bright);
   }
   .code-bar {
     display: flex; justify-content: space-between; align-items: center;
-    font-size: 11px; color: var(--muted); margin-bottom: 6px;
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em;
+    color: var(--muted); margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px solid var(--border);
   }
   details.tool {
-    margin-top: 8px; border: 1px solid var(--border); border-radius: 8px;
-    background: #0c1220; padding: 6px 9px; font-size: 12px;
+    margin-top: 8px; border: 1px solid var(--border); border-radius: 5px;
+    background: var(--code-bg); padding: 6px 9px; font-size: 12px;
   }
-  details.tool summary { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--primary); }
+  details.tool summary { cursor: pointer; font-family: var(--font-mono); color: var(--primary); }
   .diff-add { color: var(--ok); }
   .diff-del { color: var(--err); }
   .approval-card {
-    margin: 0 12px 8px; padding: 12px; border-radius: 12px;
-    background: #1f170b; border: 1.5px solid var(--warn); flex-shrink: 0;
+    margin: 0 12px 8px; padding: 12px; border-radius: 5px;
+    background: var(--warn-soft); border: 1px solid var(--warn); border-left: 3.5px solid var(--warn);
+    flex-shrink: 0;
   }
-  .approval-card.sev-high { background: #261014; border-color: var(--err); }
-  .approval-card.sev-low { background: #0e1d26; border-color: var(--ok); }
-  .approval-title { font-weight: 700; color: var(--accent); margin-bottom: 5px; font-size: 13.5px; }
+  .approval-card.sev-high { background: var(--err-soft); border-color: var(--err); border-left-color: var(--err); }
+  .approval-card.sev-low { background: var(--ok-soft); border-color: var(--ok); border-left-color: var(--ok); }
+  .approval-title {
+    font-family: var(--font-mono); font-weight: 700; color: var(--bright);
+    margin-bottom: 6px; font-size: 12.5px; letter-spacing: 0.02em;
+  }
   .blast-line {
-    font-weight: 700; font-size: 13px; padding: 6px 9px; border-radius: 8px;
-    margin-bottom: 8px; background: rgba(0,0,0,0.28); border: 1px solid var(--border);
-    line-height: 1.35;
+    font-weight: 700; font-size: 12.5px; padding: 6px 9px; border-radius: 4px;
+    margin-bottom: 8px; background: var(--code-bg); border: 1px solid var(--border);
+    line-height: 1.38; font-family: var(--font-mono);
   }
   .blast-line.sev-high { color: var(--err); border-color: var(--err); }
   .blast-line.sev-medium { color: var(--warn); border-color: var(--warn); }
   .blast-line.sev-low { color: var(--ok); border-color: var(--ok); }
-  .approval-guardian { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .approval-guardian { font-size: 12px; color: var(--muted); margin-bottom: 8px; font-family: var(--font-mono); }
   details.approval-details { margin-bottom: 10px; }
   details.approval-details summary {
-    cursor: pointer; font-size: 12.5px; color: var(--primary); font-weight: 600;
-    user-select: none; margin-bottom: 5px;
+    cursor: pointer; font-size: 12px; color: var(--primary); font-weight: 600;
+    font-family: var(--font-mono); user-select: none; margin-bottom: 5px;
   }
   .approval-payload {
-    max-height: 180px; overflow: auto; background: #090d16; border: 1px solid var(--border);
-    border-radius: 8px; padding: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 12px; white-space: pre-wrap; user-select: text; -webkit-user-select: text;
+    max-height: 180px; overflow: auto; background: var(--code-bg); border: 1px solid var(--border);
+    border-radius: 4px; padding: 8px; font-family: var(--font-mono); color: var(--bright);
+    font-size: 11.5px; white-space: pre-wrap; user-select: text; -webkit-user-select: text;
   }
   .approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
   .hatch-card {
-    margin: 0 12px 8px; padding: 12px; border-radius: 12px;
-    background: #0e1d2f; border: 1.5px solid var(--primary); flex-shrink: 0;
+    margin: 0 12px 8px; padding: 12px; border-radius: 5px;
+    background: var(--primary-soft); border: 1px solid var(--primary); border-left: 3.5px solid var(--primary);
+    flex-shrink: 0;
   }
-  .hatch-title { font-weight: 700; color: var(--primary); margin-bottom: 4px; font-size: 14px; }
-  .hatch-meta { font-size: 12.5px; color: var(--text); margin-bottom: 8px; line-height: 1.4; }
+  .hatch-title { font-family: var(--font-display); font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; color: var(--bright); margin-bottom: 4px; font-size: 15px; }
+  .hatch-meta { font-size: 12.5px; color: var(--text); margin-bottom: 8px; line-height: 1.45; }
   .hatch-files {
-    background: #090d16; border: 1px solid var(--border); border-radius: 8px;
-    padding: 7px 9px; margin-bottom: 10px; font-size: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--code-bg); border: 1px solid var(--border); border-radius: 4px;
+    padding: 7px 9px; margin-bottom: 10px; font-size: 11.5px;
+    font-family: var(--font-mono);
     display: flex; flex-direction: column; gap: 4px;
   }
   .hatch-file-row { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hatch-file-row b { color: var(--bright); }
-  .hatch-warn { font-size: 12px; color: var(--warn); margin-bottom: 8px; }
+  .hatch-warn { font-size: 12px; color: var(--warn); margin-bottom: 8px; font-family: var(--font-mono); }
   .hatch-banner {
-    margin: 0 12px 6px; padding: 7px 11px; border-radius: 10px;
-    background: #0e1d2f; border: 1px solid var(--border); flex-shrink: 0;
+    margin: 0 12px 6px; padding: 7px 11px; border-radius: 5px;
+    background: var(--primary-soft); border: 1px solid var(--border-strong); flex-shrink: 0;
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    font-size: 12.5px; color: var(--text);
+    font-size: 12px; color: var(--text);
   }
   .first-breath-card {
-    border: 1px solid var(--primary); background: #0e1d2f; border-radius: 12px;
-    padding: 14px; display: flex; flex-direction: column; gap: 8px;
+    border: 1px solid var(--primary); border-left: 3px solid var(--accent);
+    background: var(--elevated); border-radius: 5px;
+    padding: 15px; display: flex; flex-direction: column; gap: 9px;
   }
-  .first-breath-card .fb-title { font-weight: 700; color: var(--primary); font-size: 15px; }
-  .first-breath-card .fb-body { font-size: 13.5px; color: var(--text); line-height: 1.45; }
+  .first-breath-card .fb-title {
+    font-family: var(--font-display); font-weight: 800; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--bright); font-size: 17px;
+  }
+  .first-breath-card .fb-body { font-family: var(--font-reading); font-size: 14px; color: var(--text); line-height: 1.55; }
   .btn {
-    border: 1px solid var(--border); background: var(--elevated); color: var(--bright);
-    padding: 9px 13px; border-radius: 9px; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    border: 1px solid var(--border-strong); background: var(--elevated); color: var(--bright);
+    padding: 9px 13px; border-radius: 5px; font-size: 13px; font-weight: 600;
+    font-family: var(--font-mono); cursor: pointer;
     flex: 1; min-width: 90px; text-align: center;
   }
-  .btn.ok { background: #0f3a2e; border-color: var(--ok); color: var(--ok); }
-  .btn.deny { background: #3a1419; border-color: var(--err); color: var(--err); }
-  .btn.primary { background: #0e2e45; border-color: var(--primary); color: var(--primary); }
+  .btn.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .btn.deny { background: var(--err-soft); border-color: var(--err); color: var(--err); }
+  .btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
   .chips {
-    display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 0; flex-shrink: 0;
+    display: flex; gap: 6px; overflow-x: auto; padding: 7px 12px 6px; flex-shrink: 0;
+    border-top: 1px solid var(--border); background: var(--surface2);
     scrollbar-width: none;
   }
   .chips::-webkit-scrollbar { display: none; }
   .chip {
-    background: var(--panel); border: 1px solid var(--border); color: var(--muted);
-    padding: 4px 10px; border-radius: 999px; font-size: 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; white-space: nowrap;
+    background: var(--elevated); border: 1px solid var(--border-strong); color: var(--text);
+    padding: 5px 10px; border-radius: 4px; font-size: 11.5px; letter-spacing: 0.02em;
+    font-family: var(--font-mono); cursor: pointer; white-space: nowrap;
+  }
+  .chip.chip-deck {
+    background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 600;
   }
   .composer {
-    display: flex; align-items: flex-end; gap: 8px;
-    padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+    display: flex; align-items: flex-end; gap: 7px;
+    padding: 8px 12px 7px;
     background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
   }
+  .composer-tool {
+    height: 40px; min-width: 38px; padding: 0 9px; border-radius: 5px;
+    border: 1px solid var(--border-strong); background: var(--elevated);
+    color: var(--text); font-family: var(--font-mono); font-size: 14px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
+  .composer-tool:active { border-color: var(--primary); color: var(--primary); }
+  .composer-tool.recording { border-color: var(--err); background: var(--err-soft); color: var(--err); }
   textarea#prompt {
     flex: 1; min-height: 40px; max-height: 130px; resize: none;
-    background: var(--bg); color: var(--bright); border: 1px solid var(--border);
-    border-radius: 12px; padding: 9px 12px; font-size: 15px; font-family: inherit;
+    background: var(--bg); color: var(--bright); border: 1px solid var(--border-strong);
+    border-radius: 5px; padding: 9px 11px; font-size: 15px; font-family: var(--font-sans);
     outline: none; line-height: 1.35;
   }
   textarea#prompt:focus { border-color: var(--primary); }
+  textarea#prompt::placeholder { color: var(--muted); }
   #sendBtn {
-    height: 40px; padding: 0 16px; border-radius: 12px; border: none;
-    background: var(--primary); color: #04131f; font-weight: 700; font-size: 14px; cursor: pointer;
+    height: 40px; padding: 0 15px; border-radius: 5px; border: 1px solid var(--primary);
+    background: var(--primary); color: var(--primary-ink); font-family: var(--font-mono);
+    font-weight: 700; font-size: 12.5px; letter-spacing: 0.04em; text-transform: uppercase; cursor: pointer;
   }
-  #sendBtn.stop { background: var(--err); color: #fff; }
+  #sendBtn.stop { background: var(--err); border-color: var(--err); color: #F4EFE4; }
   .sheet-backdrop {
-    position: fixed; inset: 0; background: rgba(2,6,14,0.72);
+    position: fixed; inset: 0; background: var(--backdrop);
     display: none; align-items: flex-end; justify-content: center; z-index: 50;
   }
   .sheet-backdrop.open { display: flex; }
   .sheet {
-    width: 100%; max-width: 640px; max-height: 75dvh; overflow-y: auto;
-    background: var(--panel); border-top: 1px solid var(--border); border-radius: 16px 16px 0 0;
+    width: 100%; max-width: 640px; max-height: 78dvh; overflow-y: auto;
+    background: var(--panel); border-top: 2px solid var(--accent); border-radius: 8px 8px 0 0;
     padding: 16px 16px calc(20px + env(safe-area-inset-bottom));
+    box-shadow: 0 -10px 28px var(--shadow);
+    scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
   }
-  .sheet h3 { margin: 0 0 10px; font-size: 15px; color: var(--bright); }
+  .sheet h3 {
+    margin: 0 0 10px; font-family: var(--font-display); font-weight: 800;
+    font-size: 18px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--bright);
+    padding-bottom: 7px; border-bottom: 1px solid var(--border);
+  }
   .sheet-row {
-    padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; border: 1px solid var(--border); border-radius: 5px;
     background: var(--elevated); margin-bottom: 8px; cursor: pointer;
     display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    color: var(--text);
   }
-  .sheet-row.active { border-color: var(--primary); }
+  .sheet-row.active { border-color: var(--primary); background: var(--primary-soft); }
+  .deck-section {
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted); margin: 12px 0 6px;
+  }
+  .deck-grid {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px;
+  }
+  .deck-tile {
+    text-align: left; padding: 9px 10px; border-radius: 5px;
+    border: 1px solid var(--border-strong); background: var(--elevated); color: var(--text);
+    cursor: pointer; display: flex; flex-direction: column; gap: 2px;
+  }
+  .deck-tile:active { border-color: var(--primary); background: var(--primary-soft); }
+  .deck-tile-name {
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--bright);
+  }
+  .deck-tile-desc { font-size: 11.5px; color: var(--muted); line-height: 1.3; }
   #toast {
     position: fixed; top: calc(56px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
-    background: var(--elevated); border: 1px solid var(--primary); color: var(--bright);
-    padding: 7px 14px; border-radius: 999px; font-size: 12.5px; display: none; z-index: 60;
-    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+    background: var(--elevated); border: 1px solid var(--accent); color: var(--bright);
+    padding: 7px 14px; border-radius: 4px; font-family: var(--font-mono); font-size: 12px;
+    display: none; z-index: 60; box-shadow: 0 8px 24px var(--shadow);
   }
   .auth-gate {
-    padding: 24px 18px; display: none; flex-direction: column; gap: 12px; margin: auto; max-width: 400px;
+    padding: 22px 18px; display: none; flex-direction: column; gap: 12px; margin: auto 14px;
+    max-width: 400px; width: calc(100% - 28px); align-self: center;
+    background: var(--panel); border: 1px solid var(--border-strong);
+    border-top: 2.5px solid var(--accent); border-radius: 6px;
   }
   .auth-gate.open { display: flex; }
+  .auth-seal-wrap {
+    display: flex; align-items: center; gap: 14px; padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ousia-seal { color: var(--bright); flex-shrink: 0; display: block; }
+  .auth-kicker {
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--accent); margin-bottom: 2px;
+  }
+  .auth-heading {
+    font-family: var(--font-display); font-weight: 800; font-size: 22px;
+    letter-spacing: 0.05em; text-transform: uppercase; color: var(--bright); line-height: 1.05;
+  }
+  .auth-sub { font-family: var(--font-reading); font-size: 13px; color: var(--muted); line-height: 1.48; }
   .auth-gate input {
-    padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
-    background: var(--panel); color: var(--bright); font-size: 15px; font-family: ui-monospace, monospace;
+    padding: 10px 12px; border-radius: 5px; border: 1px solid var(--border-strong);
+    background: var(--bg); color: var(--bright); font-size: 14px; font-family: var(--font-mono);
+  }
+  .auth-gate input:focus { outline: none; border-color: var(--primary); }
+  .auth-credit {
+    padding-top: 8px; border-top: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+    color: var(--muted); font-size: 10.5px; font-family: var(--font-mono); letter-spacing: 0.03em;
   }
   .studio-credit {
-    padding: 0 12px max(4px, env(safe-area-inset-bottom));
+    padding: 3px 12px max(6px, env(safe-area-inset-bottom));
     display: flex; justify-content: space-between; align-items: center;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10px; letter-spacing: 0.02em; color: var(--muted); opacity: 0.72;
-    background: var(--panel); flex-shrink: 0;
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.03em;
+    color: var(--muted); background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
   }
   .studio-credit a { color: inherit; text-decoration: none; }
 </style>
@@ -285,6 +445,7 @@ export function buildMobileAppHtml(): string {
       <button class="pill primary" id="modelPill" type="button">model</button>
       <button class="pill" id="sessionsPill" type="button">sessions</button>
       <button class="pill" id="pausePill" type="button">pause</button>
+      <button class="pill" id="themeToggleBtn" type="button" title="Switch Field Dark / Paper theme">paper</button>
     </div>
   </header>
 
@@ -294,46 +455,41 @@ export function buildMobileAppHtml(): string {
   </div>
 
   <div id="authGate" class="auth-gate">
-    <div style="font-weight:700;font-size:17px;color:var(--bright)">Connect to Aeolus</div>
-    <div style="color:var(--muted);font-size:13px">Scan the QR code printed by <code>aeolus remote</code> or paste your bearer token below.</div>
+    <div class="auth-seal-wrap">
+      ${OUSIA_ORBITAL_SEAL_72}
+      <div>
+        <div class="auth-kicker">Field Instrument</div>
+        <div class="auth-heading">Connect to Aeolus</div>
+      </div>
+    </div>
+    <div class="auth-sub">Open-source workbench for Google Antigravity CLI. Scan the QR code printed by <code>aeolus remote</code> or paste your bearer token below.</div>
     <input id="tokenInput" type="password" placeholder="Bearer token" autocomplete="off" />
     <button class="btn primary" id="tokenSaveBtn" type="button">Connect</button>
-    <div style="color:var(--muted);font-size:11px;font-family:ui-monospace,monospace;opacity:0.78">Built by Ousia Research · ousiaresearch.xyz</div>
+    <div class="auth-credit">
+      <span>Built by Ousia Research</span>
+      <span>ousiaresearch.xyz</span>
+    </div>
   </div>
 
   <main id="messages"></main>
 
-  <div id="liveStepsBar" style="display:none;margin:0 12px 6px;padding:8px 10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);font-size:12px;line-height:1.45"></div>
+  <div id="liveStepsBar" style="display:none;margin:0 12px 6px;padding:8px 10px;border-radius:5px;background:var(--surface2);border:1px solid var(--border-strong);font-family:var(--font-mono);font-size:11.5px;line-height:1.45"></div>
   <div id="onboardingHost"></div>
   <div id="approvalHost"></div>
 
   <div class="chips">
-    <button class="chip" data-action="pivot">/pivot</button>
-    <button class="chip" data-prompt="/compact">/compact</button>
-    <button class="chip" data-action="new">/new</button>
-    <button class="chip" data-action="onboard">/onboard</button>
-    <button class="chip" data-action="presence">/presence</button>
-    <button class="chip" data-sheet="briefing">☀ briefing</button>
-    <button class="chip" data-sheet="reminders">⏰ remind</button>
-    <button class="chip" data-sheet="connect">🔌 apps</button>
-    <button class="chip" data-sheet="projects">📁 proj</button>
-    <button class="chip" data-sheet="recall">🧠 recall</button>
-    <button class="chip" data-sheet="missions">🚀 missions</button>
-    <button class="chip" data-sheet="journal">📓 journal</button>
-    <button class="chip" data-sheet="flows">⚡ flows</button>
-    <button class="chip" data-action="voice">/voice</button>
-    <button class="chip" data-sheet="fleet">🛰 fleet</button>
-    <button class="chip" data-sheet="packs">📦 packs</button>
-    <button class="chip" data-sheet="models">models</button>
-    <button class="chip" data-sheet="sessions">sessions</button>
-    <button class="chip" data-sheet="artifacts">artifacts</button>
-    <button class="chip" data-action="copy-last">copy last</button>
+    <button class="chip chip-deck" data-sheet="deck" type="button">⊞ deck</button>
+    <button class="chip" data-sheet="briefing" type="button">briefing</button>
+    <button class="chip" data-sheet="recall" type="button">recall</button>
+    <button class="chip" data-sheet="missions" type="button">missions</button>
+    <button class="chip" data-prompt="/compact" type="button">/compact</button>
+    <button class="chip" data-action="new" type="button">/new</button>
   </div>
 
   <div class="composer">
     <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
-    <button class="pill" id="uploadBtn" type="button" title="Attach image, audio or file">📎</button>
-    <button class="pill" id="voiceBtn" type="button" title="Record voice note (native agy audio)">🎤</button>
+    <button class="composer-tool" id="uploadBtn" type="button" title="Attach image, audio or file" aria-label="Attach file"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+    <button class="composer-tool" id="voiceBtn" type="button" title="Record voice note (native agy audio)" aria-label="Record voice note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
     <textarea id="prompt" rows="1" placeholder="Message Aeolus…"></textarea>
     <button id="sendBtn" type="button">Send</button>
   </div>
@@ -342,6 +498,39 @@ export function buildMobileAppHtml(): string {
     <a href="https://ousiaresearch.xyz" target="_blank" rel="noopener noreferrer">ousiaresearch.xyz</a>
   </div>
 </div>
+
+<template id="fieldDeckTemplate">
+  <h3>Field Deck</h3>
+  <div class="deck-section">Tools &amp; Memory</div>
+  <div class="deck-grid">
+    <button class="deck-tile" data-sheet="briefing" type="button"><span class="deck-tile-name">briefing</span><span class="deck-tile-desc">Daily summary &amp; schedule</span></button>
+    <button class="deck-tile" data-sheet="reminders" type="button"><span class="deck-tile-name">reminders</span><span class="deck-tile-desc">Timed pings &amp; check-ins</span></button>
+    <button class="deck-tile" data-sheet="recall" type="button"><span class="deck-tile-name">recall</span><span class="deck-tile-desc">Deep knowledge vault</span></button>
+    <button class="deck-tile" data-sheet="missions" type="button"><span class="deck-tile-name">missions</span><span class="deck-tile-desc">Autonomous goal runs</span></button>
+    <button class="deck-tile" data-sheet="journal" type="button"><span class="deck-tile-name">journal</span><span class="deck-tile-desc">Daily notes &amp; log</span></button>
+    <button class="deck-tile" data-sheet="flows" type="button"><span class="deck-tile-name">flows</span><span class="deck-tile-desc">Saved workflows</span></button>
+    <button class="deck-tile" data-sheet="connect" type="button"><span class="deck-tile-name">apps</span><span class="deck-tile-desc">Composio &amp; connectors</span></button>
+    <button class="deck-tile" data-sheet="projects" type="button"><span class="deck-tile-name">projects</span><span class="deck-tile-desc">Tracked workspaces</span></button>
+  </div>
+  <div class="deck-section">Workspace &amp; Fleet</div>
+  <div class="deck-grid">
+    <button class="deck-tile" data-sheet="fleet" type="button"><span class="deck-tile-name">fleet</span><span class="deck-tile-desc">Profiles &amp; council</span></button>
+    <button class="deck-tile" data-sheet="packs" type="button"><span class="deck-tile-name">packs</span><span class="deck-tile-desc">Specialist packs</span></button>
+    <button class="deck-tile" data-sheet="artifacts" type="button"><span class="deck-tile-name">artifacts</span><span class="deck-tile-desc">Inspect &amp; comment</span></button>
+    <button class="deck-tile" data-sheet="models" type="button"><span class="deck-tile-name">models</span><span class="deck-tile-desc">Switch model &amp; effort</span></button>
+    <button class="deck-tile" data-sheet="sessions" type="button"><span class="deck-tile-name">sessions</span><span class="deck-tile-desc">Resume or branch chat</span></button>
+    <button class="deck-tile" data-action="copy-last" type="button"><span class="deck-tile-name">copy last</span><span class="deck-tile-desc">Copy latest reply</span></button>
+  </div>
+  <div class="deck-section">Session &amp; Companion</div>
+  <div class="deck-grid">
+    <button class="deck-tile" data-action="presence" type="button"><span class="deck-tile-name">/presence</span><span class="deck-tile-desc">Quiet hours &amp; dream</span></button>
+    <button class="deck-tile" data-action="voice" type="button"><span class="deck-tile-name">/voice</span><span class="deck-tile-desc">Spoken reply modes</span></button>
+    <button class="deck-tile" data-action="onboard" type="button"><span class="deck-tile-name">/onboard</span><span class="deck-tile-desc">Agent type &amp; identity</span></button>
+    <button class="deck-tile" data-action="pivot" type="button"><span class="deck-tile-name">/pivot</span><span class="deck-tile-desc">Change active thread</span></button>
+    <button class="deck-tile" data-action="toggle-theme" type="button"><span class="deck-tile-name">theme</span><span class="deck-tile-desc">Toggle Dark / Paper</span></button>
+    <button class="deck-tile" data-sheet="about" type="button"><span class="deck-tile-name">about</span><span class="deck-tile-desc">Aeolus &amp; Ousia Research</span></button>
+  </div>
+</template>
 
 <div id="sheetBackdrop" class="sheet-backdrop">
   <div class="sheet" id="sheetContent"></div>
@@ -1019,9 +1208,50 @@ export function buildMobileAppHtml(): string {
   }
 
   function openSheet(kind) {
-    if (!snap) return;
     const sc = $("sheetContent");
     sc.innerHTML = "";
+    if (kind === "deck") {
+      const tpl = $("fieldDeckTemplate");
+      if (tpl && tpl.content) {
+        sc.appendChild(tpl.content.cloneNode(true));
+        sc.querySelectorAll(".deck-tile").forEach((tile) => {
+          tile.onclick = () => {
+            const sh = tile.getAttribute("data-sheet");
+            if (!sh) closeSheet();
+            dispatchControl(tile);
+          };
+        });
+      }
+      $("sheetBackdrop").classList.add("open");
+      return;
+    }
+    if (kind === "about") {
+      const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
+      sc.innerHTML =
+        "<h3>About Aeolus</h3>" +
+        "<div class='auth-seal-wrap' style='margin-bottom:12px'>" +
+        ${JSON.stringify(OUSIA_ORBITAL_SEAL_72)} +
+        "<div><div class='auth-kicker'>Ousia Research</div>" +
+        "<div style='font-family:var(--font-reading);font-size:13.5px;color:var(--text);line-height:1.45'>" +
+        "Aeolus is an open-source workbench for Google Antigravity CLI. Built by Ousia Research." +
+        "</div></div></div>" +
+        "<div style='font-family:var(--font-mono);font-size:11.5px;color:var(--muted);margin-bottom:12px'>" +
+        "Palette: <strong style='color:var(--bright)'>" + (isPaper ? "Field Paper (#EEE7D9)" : "Field Dark (#101A16)") + "</strong> · " +
+        "<a href='https://ousiaresearch.xyz' target='_blank' rel='noopener noreferrer' style='color:var(--primary)'>ousiaresearch.xyz</a>" +
+        "</div>";
+      const toggleBtn = document.createElement("button");
+      toggleBtn.className = "btn primary";
+      toggleBtn.type = "button";
+      toggleBtn.textContent = isPaper ? "Switch to Field Dark" : "Switch to Field Paper";
+      toggleBtn.onclick = () => { toggleTheme(); openSheet("about"); };
+      sc.appendChild(toggleBtn);
+      $("sheetBackdrop").classList.add("open");
+      return;
+    }
+    if (!snap) {
+      showToast("Connect first to open " + kind);
+      return;
+    }
     if (kind === "onboard") {
       sc.innerHTML = "<h3>🌬 Choose Aeolus Agent Type</h3>";
       const list = availableAgentTypes && availableAgentTypes.length > 0
@@ -1576,7 +1806,7 @@ export function buildMobileAppHtml(): string {
       const b = data.briefing || {};
       sc.innerHTML = "<h3>☀ Daily Briefing</h3>";
       const pre = document.createElement("pre");
-      pre.style.cssText = "white-space:pre-wrap;font-size:12px;line-height:1.45;background:rgba(255,255,255,0.04);padding:10px;border-radius:10px;max-height:50vh;overflow:auto;margin:6px 0 12px";
+      pre.style.cssText = "white-space:pre-wrap;font-size:12px;line-height:1.45;background:var(--code-bg);border:1px solid var(--border);padding:10px;border-radius:5px;max-height:50vh;overflow:auto;margin:6px 0 12px";
       pre.textContent = data.formatted || "";
       sc.appendChild(pre);
       const actions = document.createElement("div");
@@ -1815,7 +2045,7 @@ export function buildMobileAppHtml(): string {
     lines.forEach((lnText, idx) => {
       const lnNum = idx + 1;
       const lineEl = document.createElement("div");
-      lineEl.style.cssText = "display:flex;gap:8px;padding:1px 4px;cursor:pointer;border-radius:4px;" + (commented.has(lnNum) ? "background:rgba(255,184,108,0.14)" : "");
+      lineEl.style.cssText = "display:flex;gap:8px;padding:1px 4px;cursor:pointer;border-radius:4px;" + (commented.has(lnNum) ? "background:var(--warn-soft)" : "");
       lineEl.innerHTML = "<span style='color:var(--muted);min-width:28px;text-align:right;user-select:none'>" + lnNum + (commented.has(lnNum) ? "◆" : "") + "</span><span style='white-space:pre-wrap;word-break:break-word'>" + esc(lnText || " ") + "</span>";
       lineEl.onclick = async () => {
         const text = window.prompt("Comment on L" + lnNum + " (" + artifact.name + "):");
@@ -2078,28 +2308,50 @@ export function buildMobileAppHtml(): string {
     connect();
   };
 
+  function syncThemeUi() {
+    const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
+    const btn = $("themeToggleBtn");
+    if (btn) btn.textContent = isPaper ? "dark" : "paper";
+    const meta = $("themeColorMeta");
+    if (meta) meta.setAttribute("content", isPaper ? "#EEE7D9" : "#101A16");
+  }
+  function toggleTheme() {
+    const isPaper = document.documentElement.getAttribute("data-theme") === "paper";
+    const next = isPaper ? "dark" : "paper";
+    if (next === "paper") document.documentElement.setAttribute("data-theme", "paper");
+    else document.documentElement.removeAttribute("data-theme");
+    try { localStorage.setItem("aeolus_pwa_theme", next); } catch {}
+    syncThemeUi();
+    showToast(next === "paper" ? "Field Paper theme" : "Field Dark theme");
+  }
+  syncThemeUi();
+
   $("modelPill").onclick = () => openSheet("models");
   $("sessionsPill").onclick = () => openSheet("sessions");
   $("pausePill").onclick = () => sendAction({ type: "pause", paused: !(snap && snap.paused) });
+  $("themeToggleBtn").onclick = toggleTheme;
+
+  function dispatchControl(el) {
+    const act = el.getAttribute("data-action");
+    const pr = el.getAttribute("data-prompt");
+    const sh = el.getAttribute("data-sheet");
+    if (sh) openSheet(sh);
+    else if (pr) sendAction({ type: "prompt", text: pr });
+    else if (act === "pivot") sendAction({ type: "pivot" });
+    else if (act === "new") sendAction({ type: "new" });
+    else if (act === "onboard") openSheet("onboard");
+    else if (act === "presence") openSheet("presence");
+    else if (act === "voice") openSheet("voice");
+    else if (act === "toggle-theme") toggleTheme();
+    else if (act === "copy-last") {
+      const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
+      if (assts.length) copyText(assts[assts.length - 1].content);
+      else showToast("No response yet");
+    }
+  }
 
   document.querySelectorAll(".chip").forEach((el) => {
-    el.onclick = () => {
-      const act = el.getAttribute("data-action");
-      const pr = el.getAttribute("data-prompt");
-      const sh = el.getAttribute("data-sheet");
-      if (sh) openSheet(sh);
-      else if (pr) sendAction({ type: "prompt", text: pr });
-      else if (act === "pivot") sendAction({ type: "pivot" });
-      else if (act === "new") sendAction({ type: "new" });
-      else if (act === "onboard") openSheet("onboard");
-      else if (act === "presence") openSheet("presence");
-      else if (act === "voice") openSheet("voice");
-      else if (act === "copy-last") {
-        const assts = (snap && snap.messages || []).filter((m) => m.role === "assistant" && m.content);
-        if (assts.length) copyText(assts[assts.length - 1].content);
-        else showToast("No response yet");
-      }
-    };
+    el.onclick = () => dispatchControl(el);
   });
 
   function submitPrompt() {
@@ -2168,6 +2420,8 @@ export function buildMobileAppHtml(): string {
     await uploadBlob(file, file.name || "upload.bin", file.type || "application/octet-stream");
   };
 
+  const MIC_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>';
+  const STOP_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   let activeRecorder = null;
   let audioChunks = [];
   $("voiceBtn").onclick = async () => {
@@ -2176,7 +2430,8 @@ export function buildMobileAppHtml(): string {
     }
     if (activeRecorder && activeRecorder.state === "recording") {
       activeRecorder.stop();
-      $("voiceBtn").textContent = "🎤";
+      $("voiceBtn").innerHTML = MIC_SVG;
+      $("voiceBtn").classList.remove("recording");
       return;
     }
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -2198,8 +2453,9 @@ export function buildMobileAppHtml(): string {
         await uploadBlob(blob, "voice." + ext, mimeType);
       };
       activeRecorder.start();
-      $("voiceBtn").textContent = "⏹";
-      showToast("Recording voice note… tap ⏹ to send");
+      $("voiceBtn").innerHTML = STOP_SVG;
+      $("voiceBtn").classList.add("recording");
+      showToast("Recording voice note… tap stop to send");
     } catch {
       showToast("Microphone permission denied");
     }

@@ -645,17 +645,36 @@ describe("v0.2.0 Polish & Hardening Regressions", () => {
       expect(plate).toContain("Built by Ousia Research");
       expect(plate).toContain("ousiaresearch.xyz");
 
-      // 3. Mobile PWA leads with Aeolus and carries quiet plain-text edge credit
-      const manifest = JSON.parse(MOBILE_MANIFEST_JSON) as { name: string; short_name: string; description: string };
+      // 3. Mobile PWA leads with Aeolus, uses Ousia Field Dark / Paper Brand Bible tokens,
+      //    slim composer strip + Field Deck, 72px orbital seal in Auth/About, and plain-text edge credit
+      const manifest = JSON.parse(MOBILE_MANIFEST_JSON) as {
+        name: string;
+        short_name: string;
+        description: string;
+        background_color: string;
+        theme_color: string;
+      };
       expect(manifest.name).toBe("Aeolus");
       expect(manifest.short_name).toBe("Aeolus");
       expect(manifest.description).toContain("Built by Ousia Research");
+      expect(manifest.background_color).toBe("#101A16");
+      expect(manifest.theme_color).toBe("#101A16");
       const pwaHtml = buildMobileAppHtml();
       expect(pwaHtml).toContain(">AEOLUS</div>");
       expect(pwaHtml).toContain("Connect to Aeolus");
       expect(pwaHtml).toContain("Message Aeolus…");
       expect(pwaHtml).toContain("Built by Ousia Research");
       expect(pwaHtml).toContain("ousiaresearch.xyz");
+      expect(pwaHtml).toContain('html[data-theme="paper"]');
+      expect(pwaHtml).toContain("--bg: #101A16;");
+      expect(pwaHtml).toContain("--bg: #EEE7D9;");
+      expect(pwaHtml).toContain("--text: #182720;");
+      expect(pwaHtml).toContain("--primary: #204B3E;");
+      expect(pwaHtml).toContain("--err: #873E2D;");
+      expect(pwaHtml).toContain('id="themeToggleBtn"');
+      expect(pwaHtml).toContain('id="fieldDeckTemplate"');
+      expect(pwaHtml).toContain('data-sheet="deck"');
+      expect(pwaHtml).toContain('width="72" height="72"');
 
       // 4. initWizard --check gives crisp missing-agy hint without raw auth error noise
       const printed: string[] = [];
