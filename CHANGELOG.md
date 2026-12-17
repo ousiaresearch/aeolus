@@ -5,6 +5,25 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
+## [0.2.1] — Ousia Research Brand Alignment, Field Instrument PWA & Cold-Start Polish
+
+### Added
+- **Ousia Brand Bible Mobile Web Companion PWA (`src/remote/mobileAppHtml.ts`):**
+  - Redesigned the standalone zero-CDN Mobile Web PWA as a tactile field instrument with **Field Dark** (`#101A16` / `#15231D` / `#E5DED1` / Relay `#45A384` / brass `#E5BE8B` / Oxide `#D66D55`) as default and a 1-tap `◐` header toggle persisted in `localStorage` (`?theme=paper` supported) to exact Brand Bible **Field Paper** (`#EEE7D9` / `#182720` / `#204B3E` / `#873E2D`).
+  - Replaced the horizontal emoji chip strip with a clean 6-action monospaced bar (`⊞ deck`, `briefing`, `recall`, `missions`, `/compact`, `/new`) and a structured 2-column **Field Deck** sheet plus an **About Aeolus** sheet.
+  - Added the official `72px` Ousia Research orbital seal to the Connect / Auth Gate and About sheet (keeping tight chrome strictly plain-text `Built by Ousia Research · ousiaresearch.xyz`), replaced emoji toolbar/approval icons with crisp inline stroke SVGs & geometric marks, prevented header title truncation with live companion sprites on `390px` viewports, and updated `manifest.webmanifest` + Home Screen icon.
+- **Editorial Visual Card Theme (`aeolus_render`):**
+  - Added optional `theme: "ousia"` editorial plate preset in `src/store/visualCards.ts` using exact Ousia Brand Bible tokens (`PAPER #EEE7D9`, `FIELD INK #182720`, `RELAY #204B3E`, `OXIDE #873E2D`, `72px` orbital seal, `Built by Ousia Research · ousiaresearch.xyz` footer).
+- **Ousia Research Brand Assets & Mobile-First README:**
+  - Vendored `SHA256SUMS`-verified official dark/light masthead SVGs (`docs/assets/ousia-seal-masthead-{dark,light}.svg`), rewrote `README.md` mobile-first with Quick Start + verified *The Far Watch* `aeolus watch` walkthrough, retired *"Hermes-inspired"* from public lead copy across `README.md`, `ROADMAP.md`, `package.json`, `Formula/aeolus.rb`, and `docs/VPS_DEPLOY.md`, and added quiet plain-text edge signing to `aeolus --help`.
+
+### Fixed & Hardened
+- **Telegram Inbound Video & Animation:** Extended inbound Telegram media downloads to support `video`, `video_note`, and `animation` attachments up to 20 MB (prioritizing `animation` over legacy `document` and warning clearly on `>20 MB` payloads).
+- **Guardian Non-Shell Tool Scoping:** Scoped shell-execution hard-deny rules (`curl | sh`, `rm -rf /`, `eval`, etc.) in `src/store/guardian.ts` strictly to shell tool invocations and added nested MCP `Arguments` + lowercase `content` path extraction so `aeolus_notes` writes mentioning shell commands no longer false-positive while credential-path protection stays enforced everywhere.
+- **Clean-Room Cold-Start & `aeolus watch add`:** Updated `applyWatchCommand` (`src/store/watchProbes.ts`) to accept explicit `http`/`cmd` kind in both argument positions (`watch add downlink http http://...` and `watch add http downlink ...`), and replaced raw missing-`agy` errors and TUI-only hints in `aeolus init` / `aeolus doctor` with clear CLI-first next steps.
+
+---
+
 ## [0.2.0] — Living Companion, 29-Tool Hub & Deep Native `agy` Integration
 
 ### Added
