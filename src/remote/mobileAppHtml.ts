@@ -5,9 +5,9 @@
 
 export const MOBILE_MANIFEST_JSON = JSON.stringify(
   {
-    name: "Antigravity Cockpit",
-    short_name: "AGY Cockpit",
-    description: "First-party Antigravity mobile cockpit (agy acp)",
+    name: "Aeolus",
+    short_name: "Aeolus",
+    description: "Open-source workbench for Google Antigravity CLI — Built by Ousia Research",
     start_url: "/",
     display: "standalone",
     background_color: "#090d16",
@@ -40,11 +40,11 @@ export function buildMobileAppHtml(): string {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-<meta name="apple-mobile-web-app-title" content="AGY Cockpit" />
+<meta name="apple-mobile-web-app-title" content="Aeolus" />
 <meta name="theme-color" content="#090d16" />
 <link rel="manifest" href="/manifest.webmanifest" />
 <link rel="apple-touch-icon" href="/icon.svg" />
-<title>Antigravity Cockpit</title>
+<title>Aeolus — Antigravity Cockpit</title>
 <style>
   :root {
     --bg: #090d16;
@@ -206,7 +206,9 @@ export function buildMobileAppHtml(): string {
   .btn.primary { background: #0e2e45; border-color: var(--primary); color: var(--primary); }
   .chips {
     display: flex; gap: 6px; overflow-x: auto; padding: 6px 12px 0; flex-shrink: 0;
+    scrollbar-width: none;
   }
+  .chips::-webkit-scrollbar { display: none; }
   .chip {
     background: var(--panel); border: 1px solid var(--border); color: var(--muted);
     padding: 4px 10px; border-radius: 999px; font-size: 12px;
@@ -260,6 +262,14 @@ export function buildMobileAppHtml(): string {
     padding: 11px 12px; border-radius: 10px; border: 1px solid var(--border);
     background: var(--panel); color: var(--bright); font-size: 15px; font-family: ui-monospace, monospace;
   }
+  .studio-credit {
+    padding: 0 12px max(4px, env(safe-area-inset-bottom));
+    display: flex; justify-content: space-between; align-items: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10px; letter-spacing: 0.02em; color: var(--muted); opacity: 0.72;
+    background: var(--panel); flex-shrink: 0;
+  }
+  .studio-credit a { color: inherit; text-decoration: none; }
 </style>
 </head>
 <body>
@@ -269,7 +279,7 @@ export function buildMobileAppHtml(): string {
       <div id="connDot" class="dot"></div>
       <video id="spriteVid" class="sprite-badge" autoplay loop muted playsinline></video>
       <img id="spriteImg" class="sprite-badge" alt="Companion" />
-      <div class="title" id="headerTitle">ANTIGRAVITY</div>
+      <div class="title" id="headerTitle">AEOLUS</div>
     </div>
     <div class="pills">
       <button class="pill primary" id="modelPill" type="button">model</button>
@@ -284,10 +294,11 @@ export function buildMobileAppHtml(): string {
   </div>
 
   <div id="authGate" class="auth-gate">
-    <div style="font-weight:700;font-size:17px;color:var(--bright)">Connect to Antigravity</div>
+    <div style="font-weight:700;font-size:17px;color:var(--bright)">Connect to Aeolus</div>
     <div style="color:var(--muted);font-size:13px">Scan the QR code printed by <code>aeolus remote</code> or paste your bearer token below.</div>
     <input id="tokenInput" type="password" placeholder="Bearer token" autocomplete="off" />
     <button class="btn primary" id="tokenSaveBtn" type="button">Connect</button>
+    <div style="color:var(--muted);font-size:11px;font-family:ui-monospace,monospace;opacity:0.78">Built by Ousia Research · ousiaresearch.xyz</div>
   </div>
 
   <main id="messages"></main>
@@ -323,8 +334,12 @@ export function buildMobileAppHtml(): string {
     <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
     <button class="pill" id="uploadBtn" type="button" title="Attach image, audio or file">📎</button>
     <button class="pill" id="voiceBtn" type="button" title="Record voice note (native agy audio)">🎤</button>
-    <textarea id="prompt" rows="1" placeholder="Message Antigravity…"></textarea>
+    <textarea id="prompt" rows="1" placeholder="Message Aeolus…"></textarea>
     <button id="sendBtn" type="button">Send</button>
+  </div>
+  <div class="studio-credit">
+    <span>Built by Ousia Research</span>
+    <a href="https://ousiaresearch.xyz" target="_blank" rel="noopener noreferrer">ousiaresearch.xyz</a>
   </div>
 </div>
 

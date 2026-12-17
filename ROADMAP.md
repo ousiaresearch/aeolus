@@ -1,6 +1,6 @@
 # Aeolus — Product & Architecture Roadmap
 
-> Public roadmap tracking shipped architecture milestones (`v0.1.0` → `v0.2.0`) and upcoming explorations.
+> Public roadmap for **Aeolus** (Built by [Ousia Research](https://ousiaresearch.xyz)) tracking shipped architecture milestones (`v0.1.0` → `v0.2.0`) and upcoming work.
 
 ---
 

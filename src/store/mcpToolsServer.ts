@@ -730,7 +730,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         title: { type: "string", description: "Card title." },
         subtitle: { type: "string", description: "Optional subtitle." },
-        theme: { type: "string", description: "Optional Aeolus theme ID override." },
+        theme: { type: "string", description: "Optional Aeolus theme ID override (e.g. neon, vellum-light, or 'ousia' editorial plate)." },
         mermaidLike: {
           type: "string",
           description: "Simple arrow diagram lines (e.g. 'A[Input] --> B[Process]') for kind='diagram'.",

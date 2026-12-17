@@ -1,5 +1,5 @@
 class Aeolus < Formula
-  desc "Hermes-inspired first-party Antigravity OpenTUI cockpit, guardrail plugin & 24/7 remote hub"
+  desc "Open-source workbench for Google Antigravity CLI — Built by Ousia Research"
   homepage "https://github.com/ousiaresearch/aeolus"
   version "0.2.0"
   license "MIT"

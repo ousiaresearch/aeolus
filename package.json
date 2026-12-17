@@ -4,7 +4,7 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "description": "Aeolus — Hermes-inspired first-party Antigravity OpenTUI cockpit, guardrail plugin, and 24/7 remote agent harness powered strictly by agy",
+  "description": "Aeolus — an open-source workbench for Google Antigravity CLI. Built by Ousia Research.",
   "repository": {
     "type": "git",
     "url": "https://github.com/ousiaresearch/aeolus.git"
