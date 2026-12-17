@@ -2,13 +2,15 @@
 
 **Aeolus is an open-source workbench for Google Antigravity CLI. Built by [Ousia Research](https://ousiaresearch.xyz).**
 
+[Quick start](#quick-start) · [Replay a recorded service check](https://ousiaresearch.xyz/development/aeolus/) · [Releases](https://github.com/ousiaresearch/aeolus/releases)
+
 OpenTUI cockpit, native `aeolus-guard` plugin, zero-token watch probes, 29-tool built-in MCP hub, living companion sprites, and 24/7 Telegram, Discord & Mobile Web PWA control — built with **Bun**, **React 19**, **OpenTUI**, and **SQLite (`bun:sqlite` FTS5)** with **zero extra runtime npm dependencies**. Runs strictly on your existing first-party `agy` account (`agy acp`, `agy -p`, `agy usage --json`, `agy conversations`, `agy mcp`, `agy plugin`, `agy remote-control`).
 
 > *Independent open-source software by Ousia Research. Aeolus does not provide model access or extra quota and is not affiliated with or endorsed by Google.*
 
 ---
 
-## Quick Start (First 5 Minutes)
+## Quick Start
 
 ### Prerequisites
 - **[Google Antigravity CLI (`agy`)](https://antigravity.google)** installed on `PATH` and signed in (`agy login`, verified with `agy usage --json`)
