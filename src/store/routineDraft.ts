@@ -21,6 +21,8 @@ import {
   loadReservationPolicy,
   type ReservationPool,
 } from "./reservations.js";
+import type { AcpModelInfo } from "../acp/types.js";
+import { resolvePreferredModelId } from "./quota.js";
 import { formatBps } from "./admissionCore.js";
 
 export type RoutineDraftKind = "today_brief" | "follow_topic" | "reminder";
@@ -63,6 +65,8 @@ export interface DraftRoutineInput {
   messageId?: string;
   /** Optional pool for reserve-impact preview. */
   pool?: ReservationPool;
+  /** Optional live model catalog so drafted model IDs match the active `agy` release. */
+  availableModels?: readonly AcpModelInfo[];
   dir?: string;
   nowMs?: number;
   replacesReminderId?: string;
@@ -135,6 +139,11 @@ export function draftRoutineFromText(input: DraftRoutineInput): RoutineDraft {
     ? `Active reserve (${formatBps(activeRes.targetBps)} ${activeRes.protectedWindow} until ${activeRes.endLocal} ${activeRes.timeZone}) may hold model-backed runs if balance drops below target; local non-inference routines still run.`
     : "No active timed reserve; routine will run within your background quota floor.";
 
+  const draftedFastModel = resolvePreferredModelId(input.availableModels, {
+    tier: "fast",
+    pool: pool === "third_party" ? "third_party" : "gemini",
+  });
+
   // 1. Reminder draft
   if (/\bremind(?:\s+me)?\b/i.test(low) || input.replacesReminderId) {
     const idempotencyKey = buildIdempotencyKey("reminder", text, input.messageId);
@@ -181,7 +190,7 @@ export function draftRoutineFromText(input: DraftRoutineInput): RoutineDraft {
       spendRangeLabel: "Learning (needs >= 5 clean runs; skips unchanged sources at 0%)",
       whatWillWait,
       promptOrCommand: `[routine:follow_topic key=${idempotencyKey}] Follow updates on "${topic}" (change-only).`,
-      model: "gemini-3-flash",
+      model: draftedFastModel,
       effort: "low",
       needsExplicitSetup: missing.length > 0,
     };
@@ -208,7 +217,7 @@ export function draftRoutineFromText(input: DraftRoutineInput): RoutineDraft {
         ? whatWillWait
         : "Local Today brief uses zero model quota and runs even when reserves are active.",
     promptOrCommand: `aeolus briefing --template today [key=${idempotencyKey}]`,
-    model: "gemini-3-flash",
+    model: draftedFastModel,
     effort: "low",
     needsExplicitSetup: missing.length > 0,
   };

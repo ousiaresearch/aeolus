@@ -23,6 +23,7 @@ import {
   type MissionRecord,
 } from "../store/missions.js";
 import { applyPackCommand } from "../store/packs.js";
+import { applySkillCommand } from "../store/skillInstaller.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyProjectCommand } from "../store/projects.js";
@@ -989,7 +990,31 @@ export class DiscordGateway implements RemoteChannelGateway {
       case "/quota": {
         const sub = (arg.split(/\s+/)[0] ?? "").toLowerCase();
         if (sub && !["status", "help", ""].includes(sub) && !(await requireDm("Quota autopilot settings"))) return true;
-        await this.sendMessage(channelId, applyQuotaAutopilotCommand(arg, { dir }).message);
+        await this.sendMessage(channelId, applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota }).message);
+        return true;
+      }
+      case "/skill": {
+        const subParts = arg.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const sub0 = subParts[0] ?? "";
+        const sub1 = subParts[1] ?? "";
+        const isMutating =
+          sub0 === "install" ||
+          sub0 === "add" ||
+          sub0 === "enable" ||
+          sub0 === "rm" ||
+          sub0 === "remove" ||
+          sub0 === "delete" ||
+          sub0 === "disable" ||
+          (sub0 === "pack" &&
+            (sub1 === "install" ||
+              sub1 === "add" ||
+              sub1 === "enable" ||
+              sub1 === "rm" ||
+              sub1 === "remove" ||
+              sub1 === "disable"));
+        if (isMutating && !(await requireDm("Modifying skills"))) return true;
+        const out = await applySkillCommand(arg, { dir, cwd: snap.cwd });
+        await this.sendMessage(channelId, out.message);
         return true;
       }
       case "/connect": {

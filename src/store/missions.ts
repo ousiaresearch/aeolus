@@ -16,7 +16,8 @@ import {
   settleAdmissionLease,
   type AdmissionLease,
 } from "./admission.js";
-import type { FirstPartyQuotaSnapshot } from "./quota.js";
+import type { AcpModelInfo } from "../acp/types.js";
+import { resolvePreferredModelId, type FirstPartyQuotaSnapshot } from "./quota.js";
 import type { ResumeClass } from "./runLedger.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
@@ -671,6 +672,8 @@ export function parseMissionStepOutcome(rawOutput: string): {
 
 export interface MissionAdmissionOptions {
   quota?: FirstPartyQuotaSnapshot | null;
+  refreshQuota?: () => Promise<FirstPartyQuotaSnapshot | null>;
+  availableModels?: readonly AcpModelInfo[];
   modelId?: string;
   estopActive?: boolean;
   capacityScope?: string;
@@ -786,7 +789,12 @@ export async function executeMissionStep(
       baseDir: opts.admission.baseDir,
       capacityScope: opts.admission.capacityScope,
       profileId: opts.admission.profileId,
-      modelId: opts.admission.modelId ?? "gemini-3-pro",
+      modelId:
+        opts.admission.modelId ??
+        resolvePreferredModelId(opts.admission.availableModels, {
+          tier: "flagship",
+          quota: opts.admission.quota,
+        }),
       quota: opts.admission.quota ?? null,
       estop: opts.admission.estopActive === true,
       upperOverrideBps: opts.admission.upperOverrideBps,
@@ -819,10 +827,14 @@ export async function executeMissionStep(
     };
   }
   if (stepLease) {
+    let postQuota: FirstPartyQuotaSnapshot | null = null;
+    if (opts.admission?.refreshQuota) {
+      postQuota = await opts.admission.refreshQuota().catch(() => null);
+    }
     settleAdmissionLease(stepLease, {
       outcome: invokeRes.ok ? "completed" : "failed",
-      postQuota: null,
-      stale: true,
+      postQuota,
+      stale: !postQuota || Boolean(postQuota.error),
     });
   }
   const durationMs = Math.max(0, Date.now() - startedAt);

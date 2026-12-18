@@ -20,6 +20,7 @@ import {
 import {
   cancelTimedReservation,
   clearWeeklyBackgroundBudget,
+  formatLocalDateInZone,
   formatReservationStatusLines,
   getEffectiveReserveBps,
   getEffectiveWeeklyBudgetBps,
@@ -504,24 +505,6 @@ function parsePctToBps(raw: string | undefined): number | null {
   return Math.round(num * 100);
 }
 
-function formatLocalDateInTimeZone(nowMs: number, timeZone: string): string | null {
-  try {
-    const parts = new Intl.DateTimeFormat("en-CA", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).formatToParts(new Date(nowMs));
-    const y = parts.find((p) => p.type === "year")?.value;
-    const m = parts.find((p) => p.type === "month")?.value;
-    const d = parts.find((p) => p.type === "day")?.value;
-    if (y && m && d) return `${y}-${m}-${d}`;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 function resolveDateKeyword(
   raw: string,
   nowMs: number,
@@ -529,10 +512,18 @@ function resolveDateKeyword(
 ): string | null {
   const lower = raw.trim().toLowerCase();
   if (lower === "today" || lower === "tonight") {
-    return formatLocalDateInTimeZone(nowMs, timeZone);
+    try {
+      return formatLocalDateInZone(nowMs, timeZone);
+    } catch {
+      return null;
+    }
   }
   if (lower === "tomorrow") {
-    return formatLocalDateInTimeZone(nowMs + 24 * 60 * 60_000, timeZone);
+    try {
+      return formatLocalDateInZone(nowMs + 24 * 60 * 60_000, timeZone);
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -754,13 +745,27 @@ export function applyQuotaAutopilotCommand(
   }
 
   if (sub === "release") {
-    const pool = parsePoolArg(rest[0]) ?? "gemini";
+    const poolRaw = rest[0]?.trim();
+    const pool = poolRaw ? parsePoolArg(poolRaw) : "gemini";
+    if (!pool) {
+      return {
+        ok: false,
+        message: `Unknown pool "${poolRaw}". Expected: gemini or third_party (aliases: third-party, claude, gpt).`,
+      };
+    }
     const res = releaseTimedReservation(pool, { ...storeOpts, nowMs });
     return { ok: true, mutated: res.released, message: `🔋 ${res.message}` };
   }
 
   if (sub === "cancel") {
-    const pool = parsePoolArg(rest[0]) ?? "gemini";
+    const poolRaw = rest[0]?.trim();
+    const pool = poolRaw ? parsePoolArg(poolRaw) : "gemini";
+    if (!pool) {
+      return {
+        ok: false,
+        message: `Unknown pool "${poolRaw}". Expected: gemini or third_party (aliases: third-party, claude, gpt).`,
+      };
+    }
     const res = cancelTimedReservation(pool, { ...storeOpts, nowMs });
     return { ok: true, mutated: res.cancelled, message: `🔋 ${res.message}` };
   }

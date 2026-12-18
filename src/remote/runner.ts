@@ -28,7 +28,11 @@ import { createMission, formatMissionTelegramCard, tickDueMissions } from "../st
 import { dispatchFlowEvent, type FlowEventPayload } from "../store/flows.js";
 import { syncRecallSources } from "../store/deepRecall.js";
 import { runFleetCouncil } from "../store/fleetCouncil.js";
-import { resolveAutopilotBackgroundGate } from "../store/quotaAutopilot.js";
+import type { FirstPartyQuotaSnapshot } from "../store/quota.js";
+import {
+  DEFAULT_QUOTA_MAX_AGE_MS,
+  resolveAutopilotBackgroundGate,
+} from "../store/quotaAutopilot.js";
 import { admitBackgroundWork, settleAdmissionLease } from "../store/admission.js";
 import { tickAmbientGaze } from "../store/ambientGaze.js";
 import { DiscordGateway } from "./discord.js";
@@ -72,6 +76,22 @@ import { relayProactiveNotification } from "./channelRelay.js";
 import { startMobileWebServer, type MobileWebServerHandle } from "./webServer.js";
 
 const DEFAULT_REPO_ROOT = resolve(dirname(import.meta.path), "../..");
+
+/**
+ * Refreshes cached quota once when missing, errored, or older than `maxAgeMs`.
+ */
+export async function ensureFreshQuota(
+  getQuota: () => FirstPartyQuotaSnapshot | null,
+  refreshQuota: () => Promise<FirstPartyQuotaSnapshot | null>,
+  maxAgeMs = DEFAULT_QUOTA_MAX_AGE_MS,
+  nowMs = Date.now(),
+): Promise<FirstPartyQuotaSnapshot | null> {
+  const current = getQuota();
+  if (!current || current.error || nowMs - current.fetchedAt > maxAgeMs) {
+    return (await refreshQuota().catch(() => null)) ?? current;
+  }
+  return current;
+}
 
 async function waitForDaemonReady(timeoutMs = 10_000): Promise<ReturnType<typeof readRemoteDaemonState>> {
   const deadline = Date.now() + timeoutMs;
@@ -601,11 +621,17 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     try {
       const dir = bridge.getOnboardingDir();
       const flowSnap = bridge.getSnapshot();
+      const flowQuota = await ensureFreshQuota(
+        () => bridge.getSnapshot().quota,
+        () => bridge.refreshQuota(),
+      );
       await dispatchFlowEvent(event, {
         dir,
         estopActive: isEstopActive(),
         admission: {
-          quota: flowSnap.quota,
+          quota: flowQuota,
+          refreshQuota: () => bridge.refreshQuota(),
+          availableModels: flowSnap.models,
           modelId: flowSnap.currentModelId,
         },
         executors: {
@@ -758,12 +784,16 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             );
             if (!inQuiet) {
               const wSnap = bridge.getSnapshot();
+              const wQuota = await ensureFreshQuota(
+                () => bridge.getSnapshot().quota,
+                () => bridge.refreshQuota(),
+              );
               const wAdm = admitBackgroundWork({
                 routineId: "watch_triage",
                 entryPath: "watch_triage",
                 dir,
                 modelId: wSnap.currentModelId,
-                quota: wSnap.quota,
+                quota: wQuota,
                 estop: isEstopActive(),
                 upperOverrideBps: [200, 100],
               });
@@ -773,9 +803,11 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
                 const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
                 const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
                 if (wAdm.lease) {
+                  const postQuota = await bridge.refreshQuota().catch(() => null);
                   settleAdmissionLease(wAdm.lease, {
                     outcome: wRes.ok ? "completed" : "failed",
-                    postQuota: bridge.getSnapshot().quota,
+                    postQuota,
+                    stale: !postQuota || Boolean(postQuota.error),
                   });
                 }
                 if (wRes.ok && !wRes.silent && wRes.text) {
@@ -788,12 +820,16 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
               const urgentGate = canDeliverUrgentInQuietHours(pFile, now);
               if (urgentEvents.length > 0 && urgentGate.allowed) {
                 const wSnap = bridge.getSnapshot();
+                const wQuota = await ensureFreshQuota(
+                  () => bridge.getSnapshot().quota,
+                  () => bridge.refreshQuota(),
+                );
                 const wAdm = admitBackgroundWork({
                   routineId: "watch_triage_urgent",
                   entryPath: "watch_triage",
                   dir,
                   modelId: wSnap.currentModelId,
-                  quota: wSnap.quota,
+                  quota: wQuota,
                   estop: isEstopActive(),
                   upperOverrideBps: [200, 100],
                 });
@@ -809,9 +845,11 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
                     requireUrgent: true,
                   });
                   if (wAdm.lease) {
+                    const postQuota = await bridge.refreshQuota().catch(() => null);
                     settleAdmissionLease(wAdm.lease, {
                       outcome: wRes.ok ? "completed" : "failed",
-                      postQuota: bridge.getSnapshot().quota,
+                      postQuota,
+                      stale: !postQuota || Boolean(postQuota.error),
                     });
                   }
                   if (wRes.ok && !wRes.silent && wRes.text) {
@@ -838,9 +876,13 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       // 1.4 Smart Quota & Pool Autopilot background gate
       let allowBackground = true;
       try {
+        const freshQuota = await ensureFreshQuota(
+          () => bridge.getSnapshot().quota,
+          () => bridge.refreshQuota(),
+        );
         const preSnap = bridge.getSnapshot();
         const gate = await resolveAutopilotBackgroundGate({
-          quota: preSnap.quota,
+          quota: freshQuota,
           currentModelId: preSnap.currentModelId,
           models: preSnap.models,
           dir,
@@ -873,6 +915,8 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           bridgeBusy: bridge.isBusy(),
           admission: {
             quota: mSnap.quota,
+            refreshQuota: () => bridge.refreshQuota(),
+            availableModels: mSnap.models,
             modelId: mSnap.currentModelId,
             upperOverrideBps: [300, 100],
             currentWorkspace: mSnap.cwd,
@@ -924,6 +968,8 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
           quota: pSnap.quota,
+          refreshQuota: () => bridge.refreshQuota(),
+          availableModels: pSnap.models,
           modelId: pSnap.currentModelId,
           upperOverrideBps: [200, 100],
           invokeCheckIn: (pulsePrompt) =>
@@ -956,6 +1002,8 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
           quota: snap.quota,
+          refreshQuota: () => bridge.refreshQuota(),
+          availableModels: snap.models,
           upperOverrideBps: [200, 100],
         });
         if (dreamRes.ran && dreamRes.result?.changed) {

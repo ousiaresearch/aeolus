@@ -117,6 +117,12 @@ export class AgyAcpClient {
           nl = buffer.indexOf("\n");
         }
       }
+      buffer += decoder.decode();
+      const tail = buffer.trim();
+      if (tail) {
+        const msg = parseJsonRpcLine(tail);
+        if (msg) this.handleMessage(msg);
+      }
     } catch {
       // stream closed on shutdown
     }

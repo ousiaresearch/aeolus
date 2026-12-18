@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -235,6 +236,131 @@ function resolveTargetToUrl(target: string): { ok: true; url: string; suggestedN
   };
 }
 
+const MAX_SKILL_BYTES = 128 * 1024;
+const MAX_SKILL_REDIRECTS = 3;
+
+async function fetchRemoteSkillText(
+  initialUrl: string,
+  fetchFn: typeof fetch,
+  signal: AbortSignal,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_SKILL_REDIRECTS; hop++) {
+    const res = await fetchFn(currentUrl, {
+      method: "GET",
+      redirect: "manual",
+      signal,
+      headers: { "User-Agent": "Aeolus-SkillInstaller/0.2" },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      await res.body?.cancel().catch(() => {});
+      const location = res.headers.get("location");
+      if (!location) {
+        return { ok: false, error: `Redirect response (HTTP ${res.status}) missing Location header.` };
+      }
+      if (hop >= MAX_SKILL_REDIRECTS) {
+        return { ok: false, error: `Too many redirects (max ${MAX_SKILL_REDIRECTS}).` };
+      }
+      let nextRaw: string;
+      try {
+        nextRaw = new URL(location, currentUrl).toString();
+      } catch {
+        return { ok: false, error: `Invalid redirect URL "${location}".` };
+      }
+      const check = validatePublicRecallUrl(nextRaw);
+      if (!check.ok) {
+        return { ok: false, error: `Blocked unsafe redirect: ${check.reason}` };
+      }
+      currentUrl = check.url.toString();
+      continue;
+    }
+
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return { ok: false, error: `Failed to fetch skill (HTTP ${res.status}).` };
+    }
+
+    const declaredLen = res.headers.get("content-length");
+    if (declaredLen !== null) {
+      const parsedLen = Number.parseInt(declaredLen, 10);
+      if (Number.isFinite(parsedLen) && parsedLen > MAX_SKILL_BYTES) {
+        await res.body?.cancel().catch(() => {});
+        return { ok: false, error: `Remote skill exceeds ${MAX_SKILL_BYTES / 1024} KB size limit.` };
+      }
+    }
+
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_SKILL_BYTES) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, error: `Remote skill exceeds ${MAX_SKILL_BYTES / 1024} KB size limit.` };
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return { ok: true, text: new TextDecoder("utf-8").decode(merged) };
+    }
+
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.byteLength > MAX_SKILL_BYTES) {
+      return { ok: false, error: `Remote skill exceeds ${MAX_SKILL_BYTES / 1024} KB size limit.` };
+    }
+    return { ok: true, text: new TextDecoder("utf-8").decode(buf) };
+  }
+
+  return { ok: false, error: `Too many redirects (max ${MAX_SKILL_REDIRECTS}).` };
+}
+
+function replaceSkillDirAtomic(stageSkillDir: string, destDir: string): void {
+  const stamp = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+  const tmpDir = `${destDir}.tmp.${stamp}`;
+  const backupDir = `${destDir}.bak.${stamp}`;
+  try {
+    cpSync(stageSkillDir, tmpDir, { recursive: true });
+    try {
+      chmodSync(tmpDir, 0o700);
+    } catch {
+      // ignore chmod restrictions
+    }
+    if (existsSync(destDir)) {
+      renameSync(destDir, backupDir);
+      try {
+        renameSync(tmpDir, destDir);
+      } catch (swapErr) {
+        try {
+          renameSync(backupDir, destDir);
+        } catch {
+          // best-effort rollback
+        }
+        throw swapErr;
+      }
+      rmSync(backupDir, { recursive: true, force: true });
+    } else {
+      renameSync(tmpDir, destDir);
+    }
+  } catch (err) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 /**
  * Installs a Tier 2 optional skill, built-in recipe, local directory, or remote SKILL.md into
  * a temp staging sandbox, runs OS/binary gating (for optional skills unless `force: true`) plus
@@ -332,15 +458,9 @@ export async function installAuditedSkill(
       const timer = setTimeout(() => controller.abort(), 10_000);
       let rawMd = "";
       try {
-        const res = await fetchFn(resolved.url, {
-          method: "GET",
-          signal: controller.signal,
-          headers: { "User-Agent": "Aeolus-SkillInstaller/0.2" },
-        });
-        if (!res.ok) {
-          return { ok: false, error: `Failed to fetch skill (HTTP ${res.status}).` };
-        }
-        rawMd = (await res.text()).slice(0, 128 * 1024);
+        const fetched = await fetchRemoteSkillText(resolved.url, fetchFn, controller.signal);
+        if (!fetched.ok) return { ok: false, error: fetched.error };
+        rawMd = fetched.text;
       } catch (err) {
         return {
           ok: false,
@@ -399,15 +519,7 @@ export async function installAuditedSkill(
     const installRoot = resolveInstallRoot(scope, opts);
     mkdirSync(installRoot, { recursive: true, mode: 0o700 });
     const destDir = join(installRoot, finalName);
-    if (existsSync(destDir)) {
-      rmSync(destDir, { recursive: true, force: true });
-    }
-    cpSync(stageSkillDir, destDir, { recursive: true });
-    try {
-      chmodSync(destDir, 0o700);
-    } catch {
-      // ignore chmod restrictions
-    }
+    replaceSkillDirAtomic(stageSkillDir, destDir);
 
     return {
       ok: true,
@@ -826,12 +938,26 @@ export async function applySkillCommand(
   }
 
   if (sub === "rm" || sub === "remove" || sub === "delete" || sub === "disable") {
-    const target = rest.trim();
-    if (!target) return { ok: false, message: "Usage: `aeolus skill rm <name|pack:<pack>>`" };
-    if (/^pack:/i.test(target)) {
-      return applySkillCommand(`pack rm ${target.slice("pack:".length).trim()}`, opts);
+    const explicitScope = parseExplicitScope(rest);
+    const target = rest
+      .replace(/(?:^|\s)--scope(?:=|\s+)(?:profile|workspace|global)\b/gi, "")
+      .trim();
+    if (!target) {
+      return {
+        ok: false,
+        message: "Usage: `aeolus skill rm <name|pack:<pack>> [--scope workspace|global|profile]`",
+      };
     }
-    const removed = removeInstalledSkill(target, opts);
+    if (/^pack:/i.test(target)) {
+      return applySkillCommand(
+        `pack rm ${target.slice("pack:".length).trim()}${explicitScope ? ` --scope ${explicitScope}` : ""}`,
+        opts,
+      );
+    }
+    const removed = removeInstalledSkill(
+      target,
+      explicitScope ? { ...opts, scope: explicitScope } : opts,
+    );
     return removed
       ? { ok: true, mutated: true, message: `🗑 Removed skill "${target}".` }
       : { ok: false, message: `No installed skill matching "${target}".` };

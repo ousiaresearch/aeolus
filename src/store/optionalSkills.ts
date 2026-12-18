@@ -118,7 +118,10 @@ export function loadOptionalSkillCatalog(optionalDir?: string): OptionalSkillCat
       packs,
       skills,
     };
-  } catch {
+  } catch (err) {
+    console.warn(
+      `[aeolus] Failed to load optional skill catalog at ${manifestPath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
     return { version: 1, rootDir, packs: [], skills: [] };
   }
 }

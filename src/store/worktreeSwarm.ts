@@ -160,12 +160,23 @@ export class WorktreeSwarmCoordinator {
             rec.exitCode = res.exitCode;
             rec.diffSummary = res.diffSummary;
           } else {
-            const proc = Bun.spawn(["agy", "-p", rec.task], {
-              cwd: rec.worktreePath,
-              stdout: "pipe",
-              stderr: "pipe",
-              env: { ...process.env, AEOLUS_CHANNEL: "cron" },
-            });
+            const proc = Bun.spawn(
+              [
+                "agy",
+                "-p",
+                "--disable-slash-commands",
+                "--print-timeout",
+                "600s",
+                rec.task,
+              ],
+              {
+                cwd: rec.worktreePath,
+                stdin: "ignore",
+                stdout: "pipe",
+                stderr: "pipe",
+                env: { ...process.env, AEOLUS_CHANNEL: "cron" },
+              },
+            );
             ctrl.signal.addEventListener("abort", () => {
               try {
                 proc.kill();

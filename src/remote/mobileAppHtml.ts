@@ -1673,7 +1673,7 @@ export function buildMobileAppHtml(): string {
       const res = await fetch("/api/work", { credentials: "same-origin" });
       if (!res.ok) { sc.innerHTML = "<h3>🗂 Work Ledger</h3><p style='color:var(--err)'>Failed to load Work ledger.</p>"; return; }
       const data = await res.json();
-      const snap = data.snapshot || {};
+      const snap = data.work || data.snapshot || {};
       const running = snap.running || [];
       const waiting = snap.waitingForQuota || [];
       const needs = snap.needsYou || [];

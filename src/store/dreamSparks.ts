@@ -9,6 +9,7 @@ import {
   type AdmissionRequest,
 } from "./admission.js";
 import { isContainedInDir, scanPromptSecurity, type AnchorMessageInput } from "./memory.js";
+import type { AcpModelInfo } from "../acp/types.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
 
@@ -398,6 +399,8 @@ export async function runDreamSparkCuriosity(
     now?: Date;
     force?: boolean;
     quota?: FirstPartyQuotaSnapshot | null;
+    refreshQuota?: () => Promise<FirstPartyQuotaSnapshot | null>;
+    availableModels?: readonly AcpModelInfo[];
     estopActive?: boolean;
     parentRunId?: string | null;
     capacityScope?: string;
@@ -423,7 +426,10 @@ export async function runDreamSparkCuriosity(
   const memoryPath = join(dir, "MEMORY.md");
   const memoryText = existsSync(memoryPath) ? readFileSync(memoryPath, "utf8").slice(0, 1400) : "";
   const proofGate = canMaterializeSparkProof(dir, now, isCompanion);
-  const auxModel = resolveAuxiliaryModel({ quota: opts?.quota });
+  const auxModel = resolveAuxiliaryModel({
+    quota: opts?.quota,
+    availableModels: opts?.availableModels,
+  });
 
   // Unified launch-boundary admission gate (B03) — when quota/admission context is provided or ESTOP is active
   let admissionLease: ReturnType<typeof admitBackgroundWork>["lease"];
@@ -496,10 +502,14 @@ export async function runDreamSparkCuriosity(
     prompt,
   ]);
   if (admissionLease) {
+    let postQuota: FirstPartyQuotaSnapshot | null = null;
+    if (opts?.refreshQuota) {
+      postQuota = await opts.refreshQuota().catch(() => null);
+    }
     settleAdmissionLease(admissionLease, {
       outcome: out.exitCode === 0 ? "completed" : "failed",
-      postQuota: null,
-      stale: true,
+      postQuota,
+      stale: !postQuota || Boolean(postQuota.error),
     });
   }
   if (out.exitCode !== 0) {

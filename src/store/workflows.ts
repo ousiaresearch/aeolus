@@ -69,7 +69,33 @@ export function selectCrossPoolReviewer(
   const curPool = classifyModelPool(currentModelId);
   const opposite = models.find((m) => classifyModelPool(m.modelId) !== curPool);
   if (opposite) return opposite.name || opposite.modelId;
-  return curPool === "gemini" ? "Claude Sonnet 5.5" : "Gemini 4 Neon";
+  return curPool === "gemini" ? "Claude Sonnet 5.5" : "Gemini Neon";
+}
+
+async function runHeadlessAgyCommand(cmd: string[]) {
+  try {
+    const proc = Bun.spawn(cmd, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return {
+      exitCode,
+      stdout: stdout.trim(),
+      stderr: stderr.trim(),
+    };
+  } catch (err) {
+    return {
+      exitCode: 127,
+      stdout: "",
+      stderr: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 /**
@@ -120,9 +146,13 @@ export async function runHeadlessReview(opts: {
     .filter(Boolean)
     .join("\n");
 
-  const res = await run([
+  const agyRun = opts.runCommand ?? runHeadlessAgyCommand;
+  const res = await agyRun([
     "agy",
     "-p",
+    "--disable-slash-commands",
+    "--print-timeout",
+    "120s",
     "--model",
     reviewerModel,
     "--effort",
@@ -147,13 +177,13 @@ export async function runHeadlessReview(opts: {
 
 /**
  * Ephemeral `/btw <question>` side-question runner:
- * Uses headless zero-tool `agy -p --model "Gemini 4 Hydrogen" --effort low` fallback when
+ * Uses headless zero-tool `agy -p --model "Gemini Hydrogen" --effort low` fallback when
  * ACP `session/fork` is unavailable, keeping the active conversation history & prompt cache untouched.
  */
 export async function runColdBtwQuestion(
   question: string,
   contextSummary: string,
-  run: CommandRunner = defaultCommandRunner,
+  run?: CommandRunner,
   opts?: { auxiliaryModel?: string; quota?: FirstPartyQuotaSnapshot | null },
 ): Promise<{ ok: boolean; answer: string }> {
   const auxModel = resolveAuxiliaryModel({
@@ -169,9 +199,13 @@ export async function runColdBtwQuestion(
     .filter(Boolean)
     .join("\n");
 
-  const res = await run([
+  const agyRun = run ?? runHeadlessAgyCommand;
+  const res = await agyRun([
     "agy",
     "-p",
+    "--disable-slash-commands",
+    "--print-timeout",
+    "60s",
     "--model",
     auxModel,
     "--effort",

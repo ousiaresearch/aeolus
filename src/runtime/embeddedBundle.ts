@@ -4,7 +4,7 @@
  * `plugins/aeolus-guard/`, `optional-skills/`, and `assets/eikons/` prior to `bun build --compile`, then
  * restores this stub immediately afterward so git stays lean.
  */
-export const AEOLUS_VERSION = "0.2.2";
+export const AEOLUS_VERSION = "0.2.3";
 export const AEOLUS_BUNDLE_HASH = "dev";
 export const EMBEDDED_PLUGIN_FILES: Record<string, string> = {};
 export const EMBEDDED_OPTIONAL_SKILL_FILES: Record<string, string> = {};

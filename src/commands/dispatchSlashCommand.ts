@@ -422,10 +422,16 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/skill") {
-    void applySkillCommand(arg, { cwd }).then((res) => {
-      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
-      if (res.mutated) showToast("Skills updated", "success");
-    });
+    void applySkillCommand(arg, { cwd })
+      .then((res) => {
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+        if (res.mutated) showToast("Skills updated", "success");
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Skill command failed: ${detail}` });
+        showToast("Skill command failed", "error");
+      });
     return { handled: true };
   }
   if (lower === "/connect") {

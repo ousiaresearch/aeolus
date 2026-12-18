@@ -5,6 +5,36 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
+## [0.2.3] — Gemini Helium & `agy 1.6.0` Alignment, Fresh Quota Settlement & Hardening
+
+### Added
+- **Gemini Helium & `agy 1.6.0` Dynamic Model Support (`src/store/quota.ts`, `src/themes/builtins.ts`, `src/components/`):**
+  - Dynamic pool classification parsed from `agy usage --json` `groups[].description` alongside word-boundary codename matching for `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-neon-*`, and `claude-5-5-*` (keeping unknown strings fail-closed).
+  - Added elemental `helium-2` theme (`02 He · Gemini Helium`), updated `ConfigView` auxiliary presets and `ModelPickerModal` placeholder copy, and switched fallback model resolution across missions, proactive ticks, flows, and routine drafts to live `availableModels`.
+- **MCP `readOnlyHint` / `destructiveHint` Annotations (`src/store/mcpToolsServer.ts`):**
+  - Added honest MCP tool `annotations` to all 29 `aeolus-tools` (`10` pure read-only `readOnlyHint: true`, `19` mutating/outbound/delegating `readOnlyHint: false`, including `aeolus_composio_apps` due to its mutating `connect` action) so **`agy 1.6.0` Auto mode** auto-approves read-only calls without unnecessary prompts.
+- **Discord `/skill` & `/quota` Parity (`src/remote/discord.ts`):**
+  - Wired `/skill` into Discord (with private-DM guard on mutating subcommands) and passed live `quota` snapshots into Discord `/quota`.
+
+### Fixed & Hardened
+- **Stale-Quota Hold & Post-Run Cost Settlement (`src/remote/runner.ts`, `src/remote/acpBridge.ts`, `src/store/`):**
+  - Refreshes stale/missing quota via `ensureFreshQuota()` before gating background work (stopping perpetual idle `"quota telemetry is stale"` holds) and deduplicates concurrent `refreshQuota()` calls.
+  - Passes refreshed post-run quota into `settleAdmissionLease` across watch triage, missions, flows, proactive presence, and dream sparks so shadow-mode cost learning collects clean samples.
+  - Updated `suggestPivotModel()` to include `helium` and score `Math.min(fiveHour, weekly)` headroom so pivots avoid weekly-exhausted pools.
+- **ACP Reliability & Headless `agy -p` Hygiene (`src/remote/acpBridge.ts`, `src/acp/client.ts`, `src/store/guardian.ts`, `src/store/workflows.ts`, `src/store/worktreeSwarm.ts`):**
+  - Guarded `fetchAcpUsageReport()` with `promptInFlight = true` in `try/finally` without mutating `this.state.messages`; restored `thought_level` / effort alongside model & mode on ACP reconnect; flushed trailing stdout buffer lines on ACP EOF.
+  - Added `stdin: "ignore"`, `--disable-slash-commands`, and `--print-timeout` on headless `agy -p` calls, plus strict `--output-format json` parsing (`parseGuardianJsonOutput`) and safer 15s cold-start timeout in `guardian.ts`.
+- **PWA Work Ledger, Telegram Buttons & Strict Pool Validation (`src/remote/mobileAppHtml.ts`, `src/store/workView.ts`, `src/store/quotaAutopilot.ts`, `src/remote/telegram.ts`):**
+  - Fixed `loadWorkSheet` reading `data.snapshot` instead of `data.work` so the Mobile PWA Work Ledger renders live entries.
+  - Routed Telegram Work inline buttons through TTL/owner-bound `callbackStore` (`cb:` tokens), validated `pool` strictly on `/work release` and `/quota release|cancel` (no more silent fallback to `gemini`), enforced owner/profile checks on Work mutations, added concise `/work help` usage, and deduped `formatLocalDateInZone`.
+- **Skill Installer, SQLite, Corrupt JSON & Guard Hook Hardening (`src/store/skillInstaller.ts`, `src/store/optionalSkills.ts`, `src/store/reserveRollout.ts`, `src/store/reservations.ts`, `plugins/aeolus-guard/hooks/post_tool_guard.py`):**
+  - Fixed `/skill rm --scope global <name>` arg parsing; enforced manual redirect SSRF re-validation (max 3 hops) + streaming 128 KB byte cap + atomic temp-sibling replace on remote installs; added `.catch()` handling on TUI `/skill` and warning logs on `optionalSkills.ts` loader failures.
+  - Set `PRAGMA busy_timeout = 5000;` immediately after `new Database(...)` (before `WAL`) in `routeSessionStore.ts`, `orchestration.ts`, `sessionIndex.ts`, and `deepRecall.ts`.
+  - Added random suffixes to atomic temp names, synchronous lockfile serialization for rollout counters, and one-time `.corrupt-*` quarantine (fail-safe to `shadow`) for corrupt `reserveRollout` / `reservations` JSON.
+  - Tightened `secret-exfil-directive` in `post_tool_guard.py` to stop false positives on benign code/grep lines while still catching explicit exfil directives and curl/wget uploads.
+
+---
+
 ## [0.2.2] — Intelligent Autonomy, Quota Reserves, Unified Work Ledger & 30-Skill Tiered Pack
 
 ### Added

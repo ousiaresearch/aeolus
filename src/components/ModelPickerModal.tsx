@@ -155,7 +155,7 @@ export function ModelPickerModal({
           flexGrow={1}
           focused
           value={query}
-          placeholder="Filter models (neon, carbon, hydrogen, claude, orchestrator)..."
+          placeholder="Filter models (neon, carbon, helium, hydrogen, claude, orchestrator)..."
           backgroundColor={p.bgPanel}
           textColor={p.textBright}
           placeholderColor={p.textMuted}

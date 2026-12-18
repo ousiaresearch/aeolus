@@ -30,8 +30,9 @@ const PIVOT_ORDER: Array<"auto" | "gemini" | "claude"> = ["auto", "gemini", "cla
 const GUARDIAN_ORDER: ApprovalGuardianSetting[] = ["off", "advisory", "smart"];
 const AUX_MODEL_ORDER: string[] = [
   "auto",
-  "Gemini 4 Hydrogen",
-  "Gemini 4 Carbon",
+  "Gemini Hydrogen",
+  "Gemini Helium",
+  "Gemini Carbon",
   "Claude Sonnet 5.5",
 ];
 const SECURITY_ACTION_ORDER: SecurityGuardAction[] = ["ask", "deny", "warn"];
@@ -358,7 +359,7 @@ export function ConfigView({
       const next = AUX_MODEL_ORDER[(idx + 1) % AUX_MODEL_ORDER.length];
       onUpdateTuiConfig?.(
         { auxiliaryModel: next === "auto" ? undefined : next },
-        `Auxiliary model → ${next === "auto" ? "auto (pool-aware Gemini 4 Hydrogen)" : next}`,
+        `Auxiliary model → ${next === "auto" ? "auto (pool-aware Gemini Hydrogen)" : next}`,
       );
     } else if (key === "pivot") {
       const idx = PIVOT_ORDER.indexOf(pivotPref);

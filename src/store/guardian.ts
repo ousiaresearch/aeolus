@@ -583,9 +583,76 @@ export function applyBlastRadiusPolicy(
   return withBlast;
 }
 
+const FENCED_JSON_BLOCK_RE = /```(?:json)?\s*([\s\S]*?)\s*```/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isVerdictCandidate(value: unknown): value is Partial<GuardianVerdict> {
+  if (!isPlainObject(value)) return false;
+  return (
+    value.decision === "allow" ||
+    value.decision === "deny" ||
+    value.decision === "ask"
+  );
+}
+
+function parseJsonObjectStrict(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    const fenced = trimmed.match(FENCED_JSON_BLOCK_RE);
+    if (!fenced?.[1]) return null;
+    try {
+      const parsed: unknown = JSON.parse(fenced[1].trim());
+      return isPlainObject(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Parses headless `agy -p --output-format json --json-schema ...` output strictly
+ * without greedy regex scraping across arbitrary prose braces.
+ */
+export function parseGuardianJsonOutput(raw: string): Partial<GuardianVerdict> | null {
+  const obj = parseJsonObjectStrict(raw);
+  if (!obj) return null;
+
+  if (typeof obj.status === "string") {
+    const status = obj.status.toUpperCase();
+    if (status === "ERROR" || status === "FAILED") return null;
+  }
+  if (obj.error) return null;
+
+  if (isVerdictCandidate(obj)) return obj;
+
+  if (isVerdictCandidate(obj.structured_output)) return obj.structured_output;
+  if (typeof obj.structured_output === "string") {
+    const nested = parseJsonObjectStrict(obj.structured_output);
+    if (isVerdictCandidate(nested)) return nested;
+  }
+
+  for (const field of ["response", "result"] as const) {
+    const inner = obj[field];
+    if (isVerdictCandidate(inner)) return inner;
+    if (typeof inner === "string") {
+      const nested = parseJsonObjectStrict(inner);
+      if (isVerdictCandidate(nested)) return nested;
+    }
+  }
+
+  return null;
+}
+
 /**
  * Evaluates a permission request using the static pre-screen and (when enabled)
- * headless `agy -p --model "Gemini 4 Hydrogen" --effort none --json-schema`.
+ * headless `agy -p --disable-slash-commands --model ... --effort none --output-format json --print-timeout ... --json-schema`.
  */
 export async function evaluatePermissionGuardian(
   request: AcpPermissionRequest,
@@ -627,44 +694,53 @@ export async function evaluatePermissionGuardian(
   }
 
   const prompt = buildGuardianPrompt(request, cwd);
-  const timeoutMs = options?.timeoutMs ?? 6000;
+  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const printTimeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000));
   const auxModel = resolveAuxiliaryModel({
     explicit: options?.auxiliaryModel,
     configuredModel: loadTuiConfig().auxiliaryModel,
     quota: options?.quota,
   });
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const proc = Bun.spawn(
       [
         "agy",
         "-p",
         prompt,
+        "--disable-slash-commands",
         "--model",
         auxModel,
         "--effort",
         "none",
+        "--output-format",
+        "json",
+        "--print-timeout",
+        `${printTimeoutSec}s`,
         "--json-schema",
         GUARDIAN_SCHEMA,
       ],
       {
         cwd,
+        stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",
       },
     );
 
-    const timer = setTimeout(() => {
+    timer = setTimeout(() => {
       try {
         proc.kill();
       } catch {
         // ignore
       }
-    }, timeoutMs);
+    }, timeoutMs + 1_500);
 
     const out = await new Response(proc.stdout).text();
     const code = await proc.exited;
     clearTimeout(timer);
+    timer = undefined;
 
     if (code !== 0 || !out.trim()) {
       return {
@@ -675,8 +751,8 @@ export async function evaluatePermissionGuardian(
       };
     }
 
-    const jsonMatch = out.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
+    const parsed = parseGuardianJsonOutput(out);
+    if (!parsed) {
       return {
         decision: "ask",
         risk: "medium",
@@ -685,7 +761,6 @@ export async function evaluatePermissionGuardian(
       };
     }
 
-    const parsed = JSON.parse(jsonMatch[0]) as Partial<GuardianVerdict>;
     const decision =
       parsed.decision === "allow" || parsed.decision === "deny" || parsed.decision === "ask"
         ? parsed.decision
@@ -712,5 +787,7 @@ export async function evaluatePermissionGuardian(
       source: "static",
       blastRadius,
     };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }

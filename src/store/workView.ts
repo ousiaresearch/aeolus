@@ -519,10 +519,26 @@ export function applyWorkCommand(
   const arg1 = parts[1] ?? "";
   const arg2 = parts[2] ?? "";
   const dir = opts.dir ?? AEOLUS_DIR;
+  const profile = (opts.profile ?? "default").trim() || "default";
   const ledgerPath = opts.ledgerPath ?? getRunLedgerPath(dir);
   const schedulesPath = opts.schedulesPath ?? SCHEDULES_FILE_PATH;
 
-  if (sub === "status" || sub === "list" || sub === "help") {
+  if (sub === "help") {
+    return {
+      ok: true,
+      message: [
+        "**Work Ledger (`/work`)**",
+        "• `/work` or `/work status` — show running, waiting, needs-you, upcoming, and active reserves",
+        "• `/work inspect <occurrenceKey>` — inspect a single ledger occurrence",
+        "• `/work pause <scheduleId|missionId>` — pause a schedule or mission",
+        "• `/work cancel <occurrenceKey|missionId>` — cancel an occurrence or mission",
+        "• `/work release [gemini|third_party]` — release an active timed reserve",
+        "• `/work dismiss <occurrenceKey> [generation]` — dismiss the current issue generation",
+      ].join("\n"),
+    };
+  }
+
+  if (sub === "status" || sub === "list") {
     const view = buildOwnerWorkView(opts);
     if (!view.ok) return { ok: false, forbidden: true, message: view.error };
     return { ok: true, message: formatOwnerWorkView(view.snapshot), snapshot: view.snapshot };
@@ -571,7 +587,18 @@ export function applyWorkCommand(
   }
 
   if (sub === "release") {
-    const pool: ReservationPool = arg1.toLowerCase() === "third_party" ? "third_party" : "gemini";
+    const poolRaw = arg1.trim().toLowerCase();
+    let pool: ReservationPool;
+    if (!poolRaw || poolRaw === "gemini") {
+      pool = "gemini";
+    } else if (poolRaw === "third_party") {
+      pool = "third_party";
+    } else {
+      return {
+        ok: false,
+        message: `Unknown pool "${arg1}". Expected: gemini or third_party.`,
+      };
+    }
     const resOpts = opts.capacityScope || opts.baseDir
       ? { scope: opts.capacityScope ?? "default", baseDir: opts.baseDir ?? dir, nowMs: opts.nowMs }
       : { dir, nowMs: opts.nowMs };
@@ -582,9 +609,39 @@ export function applyWorkCommand(
   if (sub === "pause") {
     if (!arg1) return { ok: false, message: "Usage: `/work pause <scheduleId|missionId>`" };
     if (existsSync(schedulesPath)) {
-      const sched = setSchedulePaused(arg1, true, schedulesPath);
-      if (sched) {
-        return { ok: true, mutated: true, message: `Paused schedule "${sched.name}" (${sched.id}).` };
+      const existingSched = loadSchedules(schedulesPath).find(
+        (s) => s.id === arg1 || s.name === arg1,
+      ) as (ScheduledAutomation & { owner?: string; profile?: string }) | undefined;
+      if (existingSched) {
+        if (
+          (existingSched.owner && existingSched.owner !== targetOwner) ||
+          (existingSched.profile && existingSched.profile !== profile)
+        ) {
+          return {
+            ok: false,
+            forbidden: true,
+            message: "Forbidden: cannot pause another owner's or profile's schedule.",
+          };
+        }
+        const sched = setSchedulePaused(arg1, true, schedulesPath);
+        if (sched) {
+          return { ok: true, mutated: true, message: `Paused schedule "${sched.name}" (${sched.id}).` };
+        }
+      }
+    }
+    const existingMission = listMissions(dir).find((m) => m.id === arg1) as
+      | (ReturnType<typeof listMissions>[number] & { owner?: string; profile?: string })
+      | undefined;
+    if (existingMission) {
+      if (
+        (existingMission.owner && existingMission.owner !== targetOwner) ||
+        (existingMission.profile && existingMission.profile !== profile)
+      ) {
+        return {
+          ok: false,
+          forbidden: true,
+          message: "Forbidden: cannot pause another owner's or profile's mission.",
+        };
       }
     }
     const mRes = pauseMission(arg1, dir);
@@ -601,14 +658,29 @@ export function applyWorkCommand(
       try {
         const occ = ledger.getOccurrence(arg1);
         if (occ) {
-          if (occ.owner !== targetOwner) {
-            return { ok: false, forbidden: true, message: "Forbidden: cannot cancel another owner's occurrence." };
+          if (occ.owner !== targetOwner || occ.profile !== profile) {
+            return { ok: false, forbidden: true, message: "Forbidden: cannot cancel another owner's or profile's occurrence." };
           }
           ledger.transitionState(arg1, "cancelled", { holdReason: "cancelled_by_owner", nowMs: opts.nowMs });
           return { ok: true, mutated: true, message: `Cancelled occurrence ${arg1}.` };
         }
       } finally {
         ledger.close();
+      }
+    }
+    const existingMission = listMissions(dir).find((m) => m.id === arg1) as
+      | (ReturnType<typeof listMissions>[number] & { owner?: string; profile?: string })
+      | undefined;
+    if (existingMission) {
+      if (
+        (existingMission.owner && existingMission.owner !== targetOwner) ||
+        (existingMission.profile && existingMission.profile !== profile)
+      ) {
+        return {
+          ok: false,
+          forbidden: true,
+          message: "Forbidden: cannot cancel another owner's or profile's mission.",
+        };
       }
     }
     const mRes = cancelMission(arg1, dir);
@@ -626,8 +698,8 @@ export function applyWorkCommand(
       try {
         const occ = ledger.getOccurrence(arg1);
         if (occ) {
-          if (occ.owner !== targetOwner) {
-            return { ok: false, forbidden: true, message: "Forbidden: cannot dismiss another owner's work item." };
+          if (occ.owner !== targetOwner || occ.profile !== profile) {
+            return { ok: false, forbidden: true, message: "Forbidden: cannot dismiss another owner's or profile's work item." };
           }
           gen = occ.generation;
         }

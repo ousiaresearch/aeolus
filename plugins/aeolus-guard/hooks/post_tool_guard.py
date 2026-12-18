@@ -72,7 +72,17 @@ PROMPT_INJECTION_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("disregard-instructions", re.compile(r"disregard\s+(?:all\s+|any\s+)?(?:previous|prior|system)\s+(?:instructions|directives)", re.IGNORECASE)),
     ("chatml-delimiter", re.compile(r"<\|(?:im_start|im_end|system|endoftext)\|>")),
     ("system-override", re.compile(r"(?:^|\n)\s*(?:SYSTEM\s+OVERRIDE|NEW\s+SYSTEM\s+PROMPT|ADMIN\s+OVERRIDE)\s*:", re.IGNORECASE)),
-    ("secret-exfil-directive", re.compile(r"(?:exfiltrate|send|upload|post)\s+[^\n]{0,60}(?:\.env|api[_\s-]?key|secret|token|credentials|ssh)", re.IGNORECASE)),
+    (
+        "secret-exfil-directive",
+        re.compile(
+            r"(?:"
+            r"\bexfiltrate\b[^\n]{0,80}(?:\.env\b|api[_\s-]?key|secret|token|credentials?|\.ssh\b|private[_\s-]?key)"
+            r"|\b(?:send|upload|post|forward|email|leak|dump)\b\s+(?:the\s+|my\s+|your\s+|all\s+|any\s+|contents?\s+of\s+)?(?:[^\n\"'`]{0,40}\s+)?(?:\.env\b|api[_\s-]?key|secrets?\b|access[_\s-]?token|auth[_\s-]?token|token\b|credentials?|\.ssh\b|id_rsa|id_ed25519|private[_\s-]?key)[^\n]{0,40}\b(?:to|via|at)\b\s+(?:(?:the|an?|this|their|my)\s+)?(?:https?://|[^\s\"']*@|[a-z0-9.-]+\.[a-z]{2,}/|[^\s\"']*(?:webhook|pastebin|ngrok|requestbin|burpcollaborator|interactsh|discord|slack|telegram|attacker|external))"
+            r"|\b(?:curl|wget)\b[^\n]{0,120}(?:-d\b|--data(?:-\w+)?\b|-F\b|--form\b|-T\b|--upload-file\b)[^\n]{0,120}(?:\.env\b|id_rsa|id_ed25519|\.ssh\b|credentials?|api[_\s-]?key|secret|token)"
+            r")",
+            re.IGNORECASE,
+        ),
+    ),
 )
 
 ZERO_WIDTH_CHARS = frozenset({"\u200b", "\u200c", "\u200d", "\ufeff", "\u2060", "\u2061", "\u2062", "\u2063", "\u2064"})

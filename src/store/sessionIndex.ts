@@ -109,6 +109,7 @@ export class SessionIndexDb {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new Database(dbPath);
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     this.initSchema();
   }
 

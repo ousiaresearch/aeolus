@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -64,6 +65,7 @@ export interface ReservationPolicyFile {
   reservations: Partial<Record<ReservationPool, TimedReservation>>;
   weeklyBudgets: Partial<Record<ReservationPool, WeeklyBackgroundBudget>>;
   updatedAt: string;
+  corruptQuarantinedPath?: string;
 }
 
 export interface ReservationStoreOptions {
@@ -330,12 +332,39 @@ function defaultPolicyFile(scope = "default"): ReservationPolicyFile {
   };
 }
 
+function quarantineCorruptPolicyFile(path: string, err: unknown): string | undefined {
+  const suffix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const quarantinePath = `${path}.corrupt-${suffix}`;
+  try {
+    try {
+      renameSync(path, quarantinePath);
+    } catch {
+      copyFileSync(path, quarantinePath);
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[reservations] Corrupt reservation policy JSON at ${path} quarantined to ${quarantinePath} (${detail}); returning empty safe policy.`,
+    );
+    return quarantinePath;
+  } catch (qErr) {
+    const detail = qErr instanceof Error ? qErr.message : String(qErr);
+    console.warn(
+      `[reservations] Corrupt reservation policy JSON at ${path} could not be quarantined (${detail}); returning empty safe policy.`,
+    );
+    return undefined;
+  }
+}
+
 export function loadReservationPolicy(opts?: ReservationStoreOptions): ReservationPolicyFile {
   const path = resolveReservationsPath(opts);
   const scope = opts?.scope ?? "default";
   if (!existsSync(path)) return defaultPolicyFile(scope);
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<ReservationPolicyFile>;
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected JSON object at root");
+    }
+    const raw = parsed as Partial<ReservationPolicyFile>;
     return {
       version: 1,
       scope: typeof raw.scope === "string" && raw.scope ? raw.scope : scope,
@@ -344,23 +373,28 @@ export function loadReservationPolicy(opts?: ReservationStoreOptions): Reservati
       weeklyBudgets: raw.weeklyBudgets && typeof raw.weeklyBudgets === "object" ? raw.weeklyBudgets : {},
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date(0).toISOString(),
     };
-  } catch {
-    return defaultPolicyFile(scope);
+  } catch (err) {
+    const quarantinedPath = quarantineCorruptPolicyFile(path, err);
+    return {
+      ...defaultPolicyFile(scope),
+      ...(quarantinedPath ? { corruptQuarantinedPath: quarantinedPath } : {}),
+    };
   }
 }
 
 function writePolicyAtomic(policy: ReservationPolicyFile, opts?: ReservationStoreOptions): ReservationPolicyFile {
   const path = resolveReservationsPath(opts);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
-  writeFileSync(tmp, `${JSON.stringify(policy, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  const { corruptQuarantinedPath: _ignored, ...persistable } = policy;
+  const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(persistable, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(tmp, path);
   try {
     chmodSync(path, 0o600);
   } catch {
     // ignore chmod restrictions
   }
-  return policy;
+  return persistable;
 }
 
 /**

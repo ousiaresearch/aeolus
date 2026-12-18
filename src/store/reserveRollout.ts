@@ -1,9 +1,15 @@
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -33,6 +39,7 @@ export interface ReserveRolloutState {
   optedInScopes: string[];
   counters: ReserveRolloutCounters;
   updatedAt: string;
+  corruptQuarantinedPath?: string;
 }
 
 export interface PilotGateEvaluation {
@@ -64,11 +71,87 @@ export function getReserveRolloutPath(dir = AEOLUS_DIR): string {
   return join(dir, RESERVE_ROLLOUT_FILENAME);
 }
 
+function quarantineCorruptRolloutFile(path: string, err: unknown): string | undefined {
+  const suffix = `${Date.now()}-${randomBytes(4).toString("hex")}`;
+  const quarantinePath = `${path}.corrupt-${suffix}`;
+  try {
+    try {
+      renameSync(path, quarantinePath);
+    } catch {
+      copyFileSync(path, quarantinePath);
+    }
+    const detail = err instanceof Error ? err.message : String(err);
+    console.warn(
+      `[reserveRollout] Corrupt rollout JSON at ${path} quarantined to ${quarantinePath} (${detail}); failing safe to shadow mode.`,
+    );
+    return quarantinePath;
+  } catch (qErr) {
+    const detail = qErr instanceof Error ? qErr.message : String(qErr);
+    console.warn(
+      `[reserveRollout] Corrupt rollout JSON at ${path} could not be quarantined (${detail}); failing safe to shadow mode.`,
+    );
+    return undefined;
+  }
+}
+
+const ROLLOUT_LOCK_STALE_MS = 5_000;
+const ROLLOUT_LOCK_TIMEOUT_MS = 250;
+const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+
+function withRolloutLock<T>(dir: string, fn: () => T): T {
+  const path = getReserveRolloutPath(dir);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const lockPath = `${path}.lock`;
+  const deadline = Date.now() + ROLLOUT_LOCK_TIMEOUT_MS;
+  let fd: number | null = null;
+
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, "wx", 0o600);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | undefined)?.code;
+      if (code !== "EEXIST") break;
+      try {
+        const ageMs = Date.now() - statSync(lockPath).mtimeMs;
+        if (ageMs > ROLLOUT_LOCK_STALE_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() >= deadline) break;
+      Atomics.wait(SLEEP_CELL, 0, 0, 5);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+      try {
+        unlinkSync(lockPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export function loadReserveRollout(dir = AEOLUS_DIR): ReserveRolloutState {
   const path = getReserveRolloutPath(dir);
   if (!existsSync(path)) return defaultRolloutState();
   try {
-    const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<ReserveRolloutState>;
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Expected JSON object at root");
+    }
+    const raw = parsed as Partial<ReserveRolloutState>;
     const def = defaultRolloutState();
     return {
       version: 1,
@@ -91,23 +174,29 @@ export function loadReserveRollout(dir = AEOLUS_DIR): ReserveRolloutState {
       },
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : def.updatedAt,
     };
-  } catch {
-    return defaultRolloutState();
+  } catch (err) {
+    const quarantinedPath = quarantineCorruptRolloutFile(path, err);
+    return {
+      ...defaultRolloutState(),
+      stage: "shadow",
+      ...(quarantinedPath ? { corruptQuarantinedPath: quarantinedPath } : {}),
+    };
   }
 }
 
 export function saveReserveRollout(state: ReserveRolloutState, dir = AEOLUS_DIR): ReserveRolloutState {
   const path = getReserveRolloutPath(dir);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp.${process.pid}.${Date.now()}`;
-  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  const { corruptQuarantinedPath: _ignored, ...persistable } = state;
+  const tmp = `${path}.tmp.${process.pid}.${Date.now()}.${randomBytes(6).toString("hex")}`;
+  writeFileSync(tmp, `${JSON.stringify(persistable, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   renameSync(tmp, path);
   try {
     chmodSync(path, 0o600);
   } catch {
     // ignore
   }
-  return state;
+  return persistable;
 }
 
 /**
@@ -137,15 +226,17 @@ export function recordRolloutCounter(
   dir = AEOLUS_DIR,
   nowMs = Date.now(),
 ): ReserveRolloutState {
-  const state = loadReserveRollout(dir);
-  for (const key of Object.keys(delta) as Array<keyof ReserveRolloutCounters>) {
-    const inc = delta[key];
-    if (typeof inc === "number" && Number.isFinite(inc)) {
-      state.counters[key] += inc;
+  return withRolloutLock(dir, () => {
+    const state = loadReserveRollout(dir);
+    for (const key of Object.keys(delta) as Array<keyof ReserveRolloutCounters>) {
+      const inc = delta[key];
+      if (typeof inc === "number" && Number.isFinite(inc)) {
+        state.counters[key] += inc;
+      }
     }
-  }
-  state.updatedAt = new Date(nowMs).toISOString();
-  return saveReserveRollout(state, dir);
+    state.updatedAt = new Date(nowMs).toISOString();
+    return saveReserveRollout(state, dir);
+  });
 }
 
 /**

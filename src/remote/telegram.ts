@@ -3497,7 +3497,9 @@ export class TelegramGateway {
         dir,
       });
       const reply_markup =
-        isReadOnly && route.isPrivate ? this.buildWorkInlineKeyboard(outcome.snapshot) : undefined;
+        isReadOnly && route.isPrivate
+          ? this.buildWorkInlineKeyboard(outcome.snapshot, route, senderUserId)
+          : undefined;
       await this.sendTextSafe(chatId, this.scrub(outcome.message), {
         ...threadOpt,
         reply_markup,
@@ -5907,6 +5909,65 @@ export class TelegramGateway {
               pause ? "🛑 **ESTOP ACTIVE**" : "▶ **ESTOP cleared** — Antigravity resumed.",
               { threadId: rec.threadId },
             );
+          } else if (op === "work_refresh") {
+            const dir = this.getProfileDir();
+            const outcome = applyWorkCommand("status", {
+              actorOwner: "local",
+              owner: "local",
+              surface: "telegram",
+              dir,
+            });
+            await this.answerCallbackSafe(cb.id, "Work ledger refreshed");
+            if (msgId) {
+              await this.editMessageSafe(
+                rec.chatId,
+                msgId,
+                this.scrub(outcome.message),
+                route.isPrivate
+                  ? this.buildWorkInlineKeyboard(outcome.snapshot, route, rec.ownerUserId)
+                  : undefined,
+              );
+            }
+          } else if (op === "work_quota") {
+            const dir = this.getProfileDir();
+            const outcome = applyQuotaAutopilotCommand("status", {
+              dir,
+              quota: this.opts.bridge.getSnapshot().quota,
+            });
+            await this.answerCallbackSafe(cb.id, "Loaded quota status");
+            await this.sendTextSafe(rec.chatId, this.scrub(outcome.message), {
+              threadId: rec.threadId,
+            });
+          } else if (op === "work_release") {
+            if (!route.isPrivate) {
+              await this.answerCallbackSafe(cb.id, "Private DM required", true);
+              return;
+            }
+            const pool = String(rec.payload.pool ?? "").trim().toLowerCase();
+            if (pool !== "gemini" && pool !== "third_party") {
+              await this.answerCallbackSafe(cb.id, `Invalid pool "${pool}"`, true);
+              return;
+            }
+            const dir = this.getProfileDir();
+            const rel = applyQuotaAutopilotCommand(`release ${pool}`, { dir });
+            const refreshed = applyWorkCommand("status", {
+              actorOwner: "local",
+              owner: "local",
+              surface: "telegram",
+              dir,
+            });
+            await this.answerCallbackSafe(
+              cb.id,
+              rel.mutated ? `Released ${pool} reserve` : "No active reserve",
+            );
+            if (msgId) {
+              await this.editMessageSafe(
+                rec.chatId,
+                msgId,
+                this.scrub(`${rel.message}\n\n${refreshed.message}`),
+                this.buildWorkInlineKeyboard(refreshed.snapshot, route, rec.ownerUserId),
+              );
+            }
           }
           return;
         }
@@ -6668,87 +6729,44 @@ export class TelegramGateway {
       return;
     }
 
-    // Inline Work ledger quick actions: `wk:refresh`, `wk:quota`, `wk:release:<pool>`
+    // Legacy unverified `wk:*` buttons are rejected — Work buttons now go through `callbackStore` (`cb:*`).
     if (data.startsWith("wk:")) {
-      const dir = this.getProfileDir();
-      const action = data.slice(3);
-      if (action === "refresh") {
-        const outcome = applyWorkCommand("status", {
-          actorOwner: "local",
-          owner: "local",
-          surface: "telegram",
-          dir,
-        });
-        await this.answerCallbackSafe(cb.id, "Work ledger refreshed");
-        if (chatId && cb.message?.message_id) {
-          const isPrivate = chatId > 0;
-          await this.editMessageSafe(
-            chatId,
-            cb.message.message_id,
-            this.scrub(outcome.message),
-            isPrivate ? this.buildWorkInlineKeyboard(outcome.snapshot) : undefined,
-          );
-        }
-        return;
-      }
-      if (action === "quota") {
-        const outcome = applyQuotaAutopilotCommand("status", {
-          dir,
-          quota: this.opts.bridge.getSnapshot().quota,
-        });
-        await this.answerCallbackSafe(cb.id, "Loaded quota status");
-        if (chatId) {
-          await this.sendTextSafe(chatId, this.scrub(outcome.message), {
-            threadId,
-          });
-        }
-        return;
-      }
-      if (action.startsWith("release:")) {
-        if (!chatId || chatId < 0) {
-          await this.answerCallbackSafe(cb.id, "Private DM required");
-          return;
-        }
-        const pool = action.slice("release:".length).trim();
-        const rel = applyQuotaAutopilotCommand(`release ${pool}`, { dir });
-        const refreshed = applyWorkCommand("status", {
-          actorOwner: "local",
-          owner: "local",
-          surface: "telegram",
-          dir,
-        });
-        await this.answerCallbackSafe(cb.id, rel.mutated ? `Released ${pool} reserve` : "No active reserve");
-        if (cb.message?.message_id) {
-          await this.editMessageSafe(
-            chatId,
-            cb.message.message_id,
-            this.scrub(`${rel.message}\n\n${refreshed.message}`),
-            this.buildWorkInlineKeyboard(refreshed.snapshot),
-          );
-        }
-        return;
-      }
+      await this.answerCallbackSafe(cb.id, "Work menu expired — run /work to refresh", true);
+      return;
     }
 
     await this.answerCallbackSafe(cb.id);
   }
 
   private buildWorkInlineKeyboard(
-    snapshot?: { activeReserves?: Array<{ pool: string }> },
+    snapshot: { activeReserves?: Array<{ pool: string }> } | undefined,
+    route: TelegramRoute,
+    ownerUserId?: string,
   ): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const reg = (op: "work_refresh" | "work_quota" | "work_release", pool?: string): string =>
+      this.callbackStore.register({
+        action: "status_action",
+        payload: pool ? { op, pool } : { op },
+        ownerUserId,
+        chatId: route.chatId,
+        threadId: route.threadId,
+      });
     const rows: Array<Array<{ text: string; callback_data: string }>> = [
       [
-        { text: "🔄 Refresh", callback_data: "wk:refresh" },
-        { text: "🔋 Quota Status", callback_data: "wk:quota" },
+        { text: "🔄 Refresh", callback_data: reg("work_refresh") },
+        { text: "🔋 Quota Status", callback_data: reg("work_quota") },
       ],
     ];
     const reserves = snapshot?.activeReserves ?? [];
     if (reserves.length > 0) {
       rows.push(
-        reserves.slice(0, 2).map((r) => ({
-          text: `🔓 Release ${r.pool} reserve`,
-          callback_data: `wk:release:${r.pool}`,
-        })),
+        reserves
+          .filter((r) => r.pool === "gemini" || r.pool === "third_party")
+          .slice(0, 2)
+          .map((r) => ({
+            text: `🔓 Release ${r.pool} reserve`,
+            callback_data: reg("work_release", r.pool),
+          })),
       );
     }
     return { inline_keyboard: rows };

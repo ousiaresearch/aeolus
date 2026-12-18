@@ -74,6 +74,13 @@ import { formatToolVaultSummary, getToolSecret } from "./toolVault.js";
 export const AEOLUS_MCP_SERVER_NAME = "aeolus-tools";
 export const AEOLUS_MCP_SERVER_VERSION = AEOLUS_VERSION;
 
+export interface McpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint?: boolean;
+  openWorldHint: boolean;
+}
+
 export interface McpToolDefinition {
   name: string;
   description: string;
@@ -82,6 +89,7 @@ export interface McpToolDefinition {
     properties: Record<string, unknown>;
     required?: string[];
   };
+  annotations: McpToolAnnotations;
   _meta?: {
     ui?: {
       resourceUri: string;
@@ -134,6 +142,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_web_search",
     description:
       "Search the web and research sources using your configured Aeolus Tool Vault key (auto-routes Exa -> Tavily -> Brave).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -155,6 +164,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_scrape_url",
     description:
       "Fetch a public http(s) URL as clean readable Markdown/text (uses Firecrawl when FIRECRAWL_API_KEY is configured, with a zero-key fallback).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -171,6 +181,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_calendar_agenda",
     description:
       "Read upcoming events from your private CALENDAR_ICS_URL feed (zero-OAuth .ics calendar).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -184,6 +195,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "aeolus_send_email",
     description: "Send an email via Resend (requires RESEND_API_KEY in Aeolus Tool Vault).",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -202,6 +214,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_linear_issues",
     description:
       "List recent/matching Linear issues or create a new issue (requires LINEAR_API_KEY in Aeolus Tool Vault).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -231,6 +244,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_fleet_status",
     description:
       "Inspect all Aeolus agent profiles on this host (roles, live PIDs, ports, presence, open threads, ESTOP state).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {},
@@ -240,6 +254,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_fleet_ask",
     description:
       "Delegate a scoped question or task to another Aeolus specialist profile on this host (e.g. ops -> engineer, companion -> game-playtester). Enforces hop limits, cycle detection, ESTOP guards, and secret-redacted attribution.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -263,6 +278,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_fleet_council",
     description:
       "Convene an independent parallel Multi-Specialist Council (2–4 fleet profiles or built-in starter lenses) on first-party agy quota, then synthesize Consensus, Sharpest Disagreements, and a Recommended Next Move.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -292,6 +308,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_daily_briefing",
     description:
       "Build a deterministic, zero-token Daily Briefing summarizing open threads, recent memory wins, failing watch probes, pending writes, fleet status/relays, briefing schedules, and voice readiness.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: { ui: { resourceUri: "ui://aeolus/briefing" } },
     inputSchema: {
       type: "object",
@@ -311,6 +328,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_generate_image",
     description:
       "Generate an image (game sprite, concept art, diagram, or illustration) using OpenAI (OPENAI_API_KEY) or Fal.ai Flux (FAL_KEY) from the Tool Vault, save it locally as PNG, and return its path for sharing.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -338,6 +356,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_github",
     description:
       "Inspect or create GitHub issues, pull requests, and workflow runs for a repository using GITHUB_TOKEN from the Tool Vault (or local `gh` CLI auth).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -360,6 +379,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_notes",
     description:
       "Zero-key local Obsidian / Markdown notes vault tool: list, search, read, write, or append notes safely inside NOTES_DIR (or this profile's notes/ folder).",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -386,6 +406,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_notify_channel",
     description:
       "Post a message or update to Discord or Slack using DISCORD_WEBHOOK_URL or SLACK_WEBHOOK_URL from the 0o600 Tool Vault.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -409,6 +430,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_remind",
     description:
       "Set, list, snooze, or cancel natural-language reminders (e.g. 'in 30m check the build', 'tomorrow at 9am', 'every friday at 4pm wrap-up'). Delivered automatically by the 24/7 daemon with optional voice notes.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -439,6 +461,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_composio_apps",
     description:
       "List connected Composio OAuth apps (Gmail, Calendar, Notion, Slack, Drive, Spotify & 250+ apps) or generate a 1-click OAuth connect link for a new app.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -457,6 +480,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_composio_search",
     description:
       "Search available Composio tool slugs for a connected app or fetch the exact parameter schema of a specific tool slug (loads schemas on demand to save context).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -480,6 +504,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_composio_exec",
     description:
       "Execute any Composio OAuth tool slug (e.g. GMAIL_FETCH_EMAILS, NOTION_SEARCH_NOTION_PAGE, GOOGLECALENDAR_EVENTS_LIST) using this profile's connected Composio account.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -503,6 +528,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_weather",
     description:
       "Zero-key live weather & 3-day forecast for any city or location (powered by Open-Meteo; no API key required).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -522,6 +548,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_rss",
     description:
       "Zero-key SSRF-guarded RSS/Atom feed reader for Hacker News, Reddit feeds, dev blogs, Steam/game patch notes, or GitHub release feeds.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -541,6 +568,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_projects",
     description:
       "List bookmarked project workspaces (repos/games) with detected stack, git branch, dirty count, and project memory indicators.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {},
@@ -550,6 +578,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_recall",
     description:
       "Zero-key local FTS5 Deep Recall knowledge vault. Search past chats/notes/docs, save durable notes, ingest local files or public URLs, sync profile memory/handoffs, or inspect vault stats.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -593,6 +622,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_mission",
     description:
       "Manage disk-checkpointed Autonomous Missions running on first-party agy quota (start, list, status, pause, resume, reply to blocker, cancel).",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     _meta: { ui: { resourceUri: "ui://aeolus/missions" } },
     inputSchema: {
       type: "object",
@@ -629,6 +659,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_journal",
     description:
       "Companion Journal & Habits tracker. Log dated reflections, review today/week entries, track daily/weekday habit streaks, or toggle voice-note auto-capture.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -653,6 +684,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_people",
     description:
       "People & Commitments Continuity Graph. Track key people cards, context notes, and open promises owed by or to you.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -684,6 +716,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_browser",
     description:
       "Zero-dependency headless Chrome CDP tool. Inspect live URLs, run click/fill/assert steps, harvest console/runtime errors, and capture PNG screenshots (SSRF-safe; localhost requires allowLocalhost=true).",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
@@ -720,6 +753,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_render",
     description:
       "Render an offline 2x retina PNG visual card styled with the user's active Aeolus elemental theme (briefing_card, diagram, or summary card) ready to send via <aeolus-send-file>.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -746,6 +780,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_flow",
     description:
       "Manage event-driven automation flows (/flow): list, add, toggle, view history, or remove trigger->action pipelines.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -760,6 +795,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_embody_compile",
     description:
       "Compile a 2x2 pixel-art keypose sheet (and optional 2x2 in-betweens sheet for 8-frame loops) into aligned .gif, .mp4, lossless _sheet.png, and manifest.json inside the active profile's sprites/ directory.",
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {
@@ -805,6 +841,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     name: "aeolus_vault_status",
     description:
       "Check which optional BYO tooling connectors are configured in this profile's Tool Vault (masked, never exposes secrets).",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: "object",
       properties: {},

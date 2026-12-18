@@ -15,7 +15,8 @@ import {
   settleAdmissionLease,
   type AdmissionLease,
 } from "./admission.js";
-import type { FirstPartyQuotaSnapshot } from "./quota.js";
+import type { AcpModelInfo } from "../acp/types.js";
+import { resolvePreferredModelId, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 
@@ -302,6 +303,8 @@ function normalizeActionReturn(
  */
 export interface FlowAdmissionOptions {
   quota?: FirstPartyQuotaSnapshot | null;
+  refreshQuota?: () => Promise<FirstPartyQuotaSnapshot | null>;
+  availableModels?: readonly AcpModelInfo[];
   modelId?: string;
   capacityScope?: string;
   baseDir?: string;
@@ -428,7 +431,12 @@ export async function dispatchFlowEvent(
               baseDir: opts.admission.baseDir,
               capacityScope: opts.admission.capacityScope,
               profileId: opts.admission.profileId,
-              modelId: opts.admission.modelId ?? "gemini-3-flash",
+              modelId:
+                opts.admission.modelId ??
+                resolvePreferredModelId(opts.admission.availableModels, {
+                  tier: "fast",
+                  quota: opts.admission.quota,
+                }),
               quota: opts.admission.quota ?? null,
               estop: opts.estopActive,
               upperOverrideBps: opts.admission.upperOverrideBps,
@@ -448,10 +456,14 @@ export async function dispatchFlowEvent(
                 promptSucceeded = res.status === "completed";
               } finally {
                 if (lease) {
+                  let postQuota: FirstPartyQuotaSnapshot | null = null;
+                  if (opts.admission?.refreshQuota) {
+                    postQuota = await opts.admission.refreshQuota().catch(() => null);
+                  }
                   settleAdmissionLease(lease, {
                     outcome: promptSucceeded ? "completed" : "failed",
-                    postQuota: null,
-                    stale: true,
+                    postQuota,
+                    stale: !postQuota || Boolean(postQuota.error),
                   });
                 }
               }

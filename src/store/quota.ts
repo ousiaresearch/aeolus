@@ -19,6 +19,8 @@ export interface QuotaGroup {
   name: string;
   pool: "gemini" | "third_party" | "other";
   description?: string;
+  /** Model display names extracted from `groups[].description` (e.g. `"Models within this group: ..."`). */
+  listedModels?: string[];
   buckets: QuotaBucket[];
   fiveHour?: QuotaBucket;
   weekly?: QuotaBucket;
@@ -30,6 +32,84 @@ export interface FirstPartyQuotaSnapshot {
   gemini?: QuotaGroup;
   thirdParty?: QuotaGroup;
   error?: string;
+}
+
+const KNOWN_GEMINI_CODENAME_RE =
+  /(?:^|[\s\-_./:(])(?:neon|carbon|hydrogen|argon|helium)(?:$|[\s\-_./:)])/;
+
+const discoveredPoolModels: Record<"gemini" | "third_party", Set<string>> = {
+  gemini: new Set(),
+  third_party: new Set(),
+};
+
+/** Clears dynamically registered models parsed from `agy usage --json` descriptions (for test isolation). */
+export function clearDiscoveredModelPools(): void {
+  discoveredPoolModels.gemini.clear();
+  discoveredPoolModels.third_party.clear();
+}
+
+/**
+ * Extracts explicit model names listed in `agy usage --json` group descriptions, e.g.:
+ * `"Models within this group: Gemini Neon, Gemini Carbon, Gemini Helium, ..."`
+ */
+export function parseGroupDescriptionModels(description?: string): string[] {
+  if (!description) return [];
+  const m = description.match(/models?\s+within\s+this\s+group\s*:\s*(.+)$/i);
+  if (!m?.[1]) return [];
+  return m[1]
+    .split(",")
+    .map((s) => s.trim().replace(/\.$/, ""))
+    .filter((s) => s.length >= 3);
+}
+
+function normTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function matchesListedModel(lowerInput: string, entry: string): boolean {
+  const lowerEntry = entry.trim().toLowerCase();
+  if (!lowerEntry) return false;
+  if (lowerInput === lowerEntry) return true;
+  const inputTokens = normTokens(lowerInput);
+  const entryTokens = normTokens(lowerEntry);
+  if (inputTokens.length === 0 || entryTokens.length === 0) return false;
+  const inputSet = new Set(inputTokens);
+  if (entryTokens.length === 1) {
+    return inputSet.has(entryTokens[0]!);
+  }
+  if (entryTokens.every((tok) => inputSet.has(tok))) {
+    return true;
+  }
+  // Safe codename match for `"Gemini <Codename>"` / `"Claude <Codename>"` entries (e.g. `"krypton"` or `"krypton-high"`)
+  const first = entryTokens[0]!;
+  const second = entryTokens[1]!;
+  if (
+    entryTokens.length === 2 &&
+    (first === "gemini" || first === "claude") &&
+    second.length >= 4 &&
+    !/^\d+$/.test(second) &&
+    inputSet.has(second)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function classifyFromQuotaGroups(
+  lowerInput: string,
+  groups: readonly QuotaGroup[],
+): "gemini" | "third_party" | "unknown" {
+  for (const g of groups) {
+    if (g.pool !== "gemini" && g.pool !== "third_party") continue;
+    const listed = g.listedModels ?? parseGroupDescriptionModels(g.description);
+    if (listed.some((entry) => matchesListedModel(lowerInput, entry))) {
+      return g.pool;
+    }
+  }
+  return "unknown";
 }
 
 function classifyPool(name: string, bucketIds: string[]): QuotaGroup["pool"] {
@@ -47,7 +127,10 @@ function classifyPool(name: string, bucketIds: string[]): QuotaGroup["pool"] {
   return "other";
 }
 
-export function classifyModelPoolStrict(modelIdOrName: string): "gemini" | "third_party" | "unknown" {
+export function classifyModelPoolStrict(
+  modelIdOrName: string,
+  quota?: FirstPartyQuotaSnapshot | null,
+): "gemini" | "third_party" | "unknown" {
   const lower = modelIdOrName.trim().toLowerCase();
   if (!lower) return "unknown";
   if (
@@ -65,20 +148,31 @@ export function classifyModelPoolStrict(modelIdOrName: string): "gemini" | "thir
   }
   if (
     lower.includes("gemini") ||
-    lower.includes("neon") ||
-    lower.includes("carbon") ||
-    lower.includes("hydrogen") ||
     lower.includes("orchestrator") ||
     lower.includes("flash") ||
-    lower.includes("google")
+    lower.includes("google") ||
+    KNOWN_GEMINI_CODENAME_RE.test(lower)
   ) {
     return "gemini";
+  }
+  if (quota?.groups?.length) {
+    const fromSnapshot = classifyFromQuotaGroups(lower, quota.groups);
+    if (fromSnapshot !== "unknown") return fromSnapshot;
+  }
+  for (const entry of discoveredPoolModels.third_party) {
+    if (matchesListedModel(lower, entry)) return "third_party";
+  }
+  for (const entry of discoveredPoolModels.gemini) {
+    if (matchesListedModel(lower, entry)) return "gemini";
   }
   return "unknown";
 }
 
-export function classifyModelPool(modelIdOrName: string): "gemini" | "third_party" {
-  const strict = classifyModelPoolStrict(modelIdOrName);
+export function classifyModelPool(
+  modelIdOrName: string,
+  quota?: FirstPartyQuotaSnapshot | null,
+): "gemini" | "third_party" {
+  const strict = classifyModelPoolStrict(modelIdOrName, quota);
   return strict === "third_party" ? "third_party" : "gemini";
 }
 
@@ -178,10 +272,19 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
         g.name ?? "",
         buckets.map((b) => b.id),
       );
+      const listedModels = parseGroupDescriptionModels(g.description);
+      if ((pool === "gemini" || pool === "third_party") && listedModels.length > 0) {
+        const target = discoveredPoolModels[pool];
+        for (const modelName of listedModels) {
+          target.add(modelName);
+          if (target.size > 64) break;
+        }
+      }
       return {
         name: g.name ?? "Unknown Pool",
         pool,
         description: g.description,
+        ...(listedModels.length > 0 ? { listedModels } : {}),
         buckets,
         fiveHour: buckets.find((b) => b.window === "5h" || b.id.endsWith("-5h")),
         weekly: buckets.find((b) => b.window === "weekly" || b.id.endsWith("-weekly")),
@@ -256,8 +359,16 @@ export interface PivotSuggestion {
   poolChanged: boolean;
 }
 
+function poolHeadroomFraction(group?: QuotaGroup | null): number | null {
+  const fiveH = getBucketRemainingFraction(group?.fiveHour);
+  const weekly = getBucketRemainingFraction(group?.weekly);
+  if (fiveH !== null && weekly !== null) return Math.min(fiveH, weekly);
+  return fiveH ?? weekly;
+}
+
 /**
- * Recommends the smartest first-party model pivot based on live Gemini vs Claude/GPT 5h headroom.
+ * Recommends the smartest first-party model pivot based on live Gemini vs Claude/GPT
+ * effective headroom (`Math.min(fiveHour, weekly)`).
  */
 export function suggestPivotModel(
   quota: FirstPartyQuotaSnapshot | null,
@@ -276,74 +387,108 @@ export function suggestPivotModel(
       return {
         targetModel: direct,
         reason: `Explicit pivot to ${direct.name}`,
-        poolChanged: classifyModelPool(direct.modelId) !== classifyModelPool(currentModelId),
+        poolChanged:
+          classifyModelPool(direct.modelId, quota) !== classifyModelPool(currentModelId, quota),
       };
     }
   }
 
-  const currentPool = classifyModelPool(currentModelId);
+  const currentPool = classifyModelPool(currentModelId, quota);
   const g5Frac = getBucketRemainingFraction(quota?.gemini?.fiveHour);
+  const gWFrac = getBucketRemainingFraction(quota?.gemini?.weekly);
   const c5Frac = getBucketRemainingFraction(quota?.thirdParty?.fiveHour);
-  const g5 = g5Frac === null ? null : Math.round(g5Frac * 100);
-  const c5 = c5Frac === null ? null : Math.round(c5Frac * 100);
+  const cWFrac = getBucketRemainingFraction(quota?.thirdParty?.weekly);
+  const gHeadFrac = poolHeadroomFraction(quota?.gemini);
+  const cHeadFrac = poolHeadroomFraction(quota?.thirdParty);
 
-  // If on Gemini and Gemini 5h is tighter than Claude/GPT, pivot to best Claude/GPT pool model
-  if (currentPool === "gemini" && g5 !== null && (g5 <= 45 || (c5 !== null && g5 + 20 < c5))) {
+  const pct = (f: number | null): number | null => (f === null ? null : Math.round(f * 100));
+  const g5 = pct(g5Frac);
+  const gW = pct(gWFrac);
+  const c5 = pct(c5Frac);
+  const cW = pct(cWFrac);
+  const gHead = pct(gHeadFrac);
+  const cHead = pct(cHeadFrac);
+
+  const fmtWin = (head: number | null, h5: number | null, wk: number | null): string =>
+    head === null ? "?" : `${head}% (5h ${h5 ?? "?"}% · wk ${wk ?? "?"}%)`;
+
+  // If on Gemini and Gemini effective headroom is tighter than Claude/GPT, pivot to best Claude/GPT model
+  if (
+    currentPool === "gemini" &&
+    gHead !== null &&
+    (gHead <= 45 || (cHead !== null && gHead + 20 < cHead))
+  ) {
     const claudeCandidate =
       models.find((m) => m.modelId !== currentModelId && /sonnet/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /opus|claude/i.test(m.name + m.modelId));
-    if (claudeCandidate && c5 !== null && c5 > g5) {
+    if (claudeCandidate && cHead !== null && cHead > gHead) {
       return {
         targetModel: claudeCandidate,
-        reason: `Gemini 5h at ${g5}% vs Claude/GPT 5h at ${c5}% — switching to untouched first-party pool`,
+        reason: `Gemini headroom ${fmtWin(gHead, g5, gW)} vs Claude/GPT ${fmtWin(cHead, c5, cW)} — switching to healthier first-party pool`,
         poolChanged: true,
       };
     }
-    // Otherwise downshift within Gemini to fast/cost-effective Hydrogen or Orchestrator
+    // Otherwise downshift within Gemini to cost-effective Hydrogen, Helium, Carbon, or Orchestrator
     const saver =
       models.find((m) => m.modelId !== currentModelId && /hydrogen/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /helium/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /carbon/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /orchestrator/i.test(m.name + m.modelId));
     if (saver) {
       return {
         targetModel: saver,
-        reason: `Gemini 5h at ${g5}% — downshifting to cost-effective ${saver.name}`,
+        reason: `Gemini headroom ${fmtWin(gHead, g5, gW)} — downshifting to cost-effective ${saver.name}`,
         poolChanged: false,
       };
     }
   }
 
-  // If on Claude/GPT and it's tighter than Gemini, pivot back to Gemini
-  if (currentPool === "third_party" && g5 !== null && c5 !== null && g5 > c5) {
+  // If on Claude/GPT and its effective headroom is tighter than Gemini, pivot back to Gemini
+  if (currentPool === "third_party" && gHead !== null && cHead !== null && gHead > cHead) {
     const geminiCandidate =
       models.find((m) => m.modelId !== currentModelId && /neon/i.test(m.name + m.modelId)) ??
+      models.find((m) => m.modelId !== currentModelId && /helium/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /carbon|hydrogen/i.test(m.name + m.modelId));
     if (geminiCandidate) {
       return {
         targetModel: geminiCandidate,
-        reason: `Claude/GPT 5h at ${c5}% vs Gemini 5h at ${g5}% — pivoting back to Gemini pool`,
+        reason: `Claude/GPT headroom ${fmtWin(cHead, c5, cW)} vs Gemini ${fmtWin(gHead, g5, gW)} — pivoting back to Gemini pool`,
         poolChanged: true,
       };
     }
   }
 
-  // General ergonomic toggle: switch to opposite pool if healthy, else next alternative
-  const opposite = models.find(
-    (m) => m.modelId !== currentModelId && classifyModelPool(m.modelId) !== currentPool,
-  );
+  // General ergonomic toggle: switch to opposite pool only if it isn't exhausted when current pool has headroom
+  const oppositeHead = currentPool === "gemini" ? cHead : gHead;
+  const currentHead = currentPool === "gemini" ? gHead : cHead;
+  const oppositeExhausted =
+    oppositeHead !== null && oppositeHead <= 0 && (currentHead === null || currentHead > 0);
+  const opposite = oppositeExhausted
+    ? undefined
+    : models.find(
+        (m) =>
+          m.modelId !== currentModelId &&
+          classifyModelPool(m.modelId, quota) !== currentPool,
+      );
   if (opposite) {
     return {
       targetModel: opposite,
-      reason: `Balancing pools (Gemini 5h ${g5 ?? "?"}% · Claude/GPT 5h ${c5 ?? "?"}%)`,
+      reason: `Balancing pools (Gemini ${fmtWin(gHead, g5, gW)} · Claude/GPT ${fmtWin(cHead, c5, cW)})`,
       poolChanged: true,
     };
   }
-  const fallback = models.find((m) => m.modelId !== currentModelId);
+  const fallback =
+    models.find(
+      (m) =>
+        m.modelId !== currentModelId &&
+        classifyModelPool(m.modelId, quota) === currentPool &&
+        /hydrogen|helium|carbon|neon/i.test(m.name + m.modelId),
+    ) ?? models.find((m) => m.modelId !== currentModelId);
   return fallback
     ? {
         targetModel: fallback,
         reason: `Switching to ${fallback.name}`,
-        poolChanged: false,
+        poolChanged: classifyModelPool(fallback.modelId, quota) !== currentPool,
       }
     : null;
 }
@@ -365,8 +510,54 @@ export function formatBucketSummary(bucket?: QuotaBucket, nowMs = Date.now()): s
   return `${bucket.remainingPct}%${cd}`;
 }
 
-export const DEFAULT_AUXILIARY_MODEL = "Gemini 4 Hydrogen";
+export const DEFAULT_AUXILIARY_MODEL = "Gemini Hydrogen";
 export const FALLBACK_THIRD_PARTY_AUXILIARY_MODEL = "Claude Sonnet 5.5";
+
+/**
+ * Resolves a model ID from the live `availableModels` catalog when present,
+ * avoiding stale hardcoded IDs like `gemini-3-pro` / `gemini-3-flash`.
+ */
+export function resolvePreferredModelId(
+  models: readonly AcpModelInfo[] | undefined,
+  opts?: {
+    tier?: "fast" | "flagship";
+    pool?: "gemini" | "third_party";
+    fallback?: string;
+    quota?: FirstPartyQuotaSnapshot | null;
+  },
+): string {
+  const tier = opts?.tier ?? "fast";
+  const pool = opts?.pool ?? "gemini";
+  const fallback =
+    opts?.fallback ??
+    (pool === "third_party"
+      ? FALLBACK_THIRD_PARTY_AUXILIARY_MODEL
+      : tier === "flagship"
+        ? "gemini-4-neon-high"
+        : "gemini-4-hydrogen-low");
+
+  if (!models || models.length === 0) return fallback;
+
+  const inPool = models.filter(
+    (m) => classifyModelPool(m.modelId, opts?.quota) === pool,
+  );
+  const candidates = inPool.length > 0 ? inPool : [...models];
+
+  const patterns =
+    pool === "third_party"
+      ? tier === "fast"
+        ? [/sonnet.*low/i, /sonnet/i, /opus/i, /claude/i]
+        : [/opus.*high/i, /sonnet.*high/i, /opus/i, /sonnet/i]
+      : tier === "fast"
+        ? [/hydrogen.*low/i, /hydrogen/i, /helium.*low/i, /helium/i, /carbon.*low/i, /carbon/i, /flash/i]
+        : [/neon.*high/i, /neon/i, /helium.*high/i, /helium/i, /carbon.*high/i, /carbon/i, /hydrogen/i];
+
+  for (const re of patterns) {
+    const hit = candidates.find((m) => re.test(`${m.modelId} ${m.name}`));
+    if (hit) return hit.modelId;
+  }
+  return candidates[0]!.modelId;
+}
 
 /**
  * Resolves the auxiliary first-party model used by background helpers (guardian, /distill,
@@ -375,13 +566,14 @@ export const FALLBACK_THIRD_PARTY_AUXILIARY_MODEL = "Claude Sonnet 5.5";
  * Precedence:
  * 1. Explicit per-call override (`opts.explicit`)
  * 2. Persisted `config.json` `auxiliaryModel` (when non-empty and not `"auto"`)
- * 3. Pool-aware default: falls back to `Claude Sonnet 5.5` when Gemini 5h quota is critically
- *    low (<= 10%) and Claude/GPT 5h has healthy headroom (>= 25%); otherwise `Gemini 4 Hydrogen`.
+ * 3. Pool-aware default: falls back to `Claude Sonnet 5.5` (or live Sonnet model) when Gemini 5h quota is critically
+ *    low (<= 10%) and Claude/GPT 5h has healthy headroom (>= 25%); otherwise `Gemini Hydrogen` (or live Hydrogen/Helium model).
  */
 export function resolveAuxiliaryModel(opts?: {
   explicit?: string;
   configuredModel?: string;
   quota?: FirstPartyQuotaSnapshot | null;
+  availableModels?: readonly AcpModelInfo[];
 }): string {
   const explicit = opts?.explicit?.trim();
   if (explicit && explicit.toLowerCase() !== "auto") return explicit;
@@ -391,10 +583,19 @@ export function resolveAuxiliaryModel(opts?: {
 
   const g5 = opts?.quota?.gemini?.fiveHour?.remainingPct;
   const c5 = opts?.quota?.thirdParty?.fiveHour?.remainingPct;
-  if (typeof g5 === "number" && g5 <= 10 && (typeof c5 !== "number" || c5 >= 25)) {
-    return FALLBACK_THIRD_PARTY_AUXILIARY_MODEL;
+  const useThirdParty =
+    typeof g5 === "number" && g5 <= 10 && (typeof c5 !== "number" || c5 >= 25);
+
+  if (opts?.availableModels && opts.availableModels.length > 0) {
+    return resolvePreferredModelId(opts.availableModels, {
+      tier: "fast",
+      pool: useThirdParty ? "third_party" : "gemini",
+      quota: opts?.quota,
+      fallback: useThirdParty ? FALLBACK_THIRD_PARTY_AUXILIARY_MODEL : DEFAULT_AUXILIARY_MODEL,
+    });
   }
-  return DEFAULT_AUXILIARY_MODEL;
+
+  return useThirdParty ? FALLBACK_THIRD_PARTY_AUXILIARY_MODEL : DEFAULT_AUXILIARY_MODEL;
 }
 
 export interface QuotaSample {

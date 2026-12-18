@@ -23,6 +23,7 @@ export class RouteSessionStore {
       mkdirSync(dirname(dbPath), { recursive: true });
     }
     this.db = new Database(dbPath);
+    this.db.exec("PRAGMA busy_timeout = 5000;");
     if (dbPath !== ":memory:") {
       try {
         chmodSync(dbPath, 0o600);

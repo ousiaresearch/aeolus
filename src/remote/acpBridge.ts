@@ -471,6 +471,7 @@ export class RemoteAcpBridge {
   private proactiveNeedGap = false;
   private proactiveToolCalls: AcpToolCall[] = [];
   private proactiveActivityHandler: (() => void) | null = null;
+  private quotaRefreshInFlight: Promise<FirstPartyQuotaSnapshot | null> | null = null;
 
   constructor(opts: RemoteAcpBridgeOptions) {
     let initialTtlSec = 270;
@@ -661,6 +662,7 @@ export class RemoteAcpBridge {
   private async connectClient(previousSessionId: string | null): Promise<void> {
     const prevModelId = this.state.currentModelId;
     const prevModeId = this.state.currentModeId;
+    const prevEffort = this.state.currentEffort;
     const factory = this.opts.createClient ?? ((cOpts: AcpClientOptions) => new AgyAcpClient(cOpts));
     const client = factory({
       cwd: this.opts.cwd,
@@ -720,6 +722,19 @@ export class RemoteAcpBridge {
       try {
         await client.setMode(sess.sessionId, prevModeId);
         this.state.currentModeId = prevModeId;
+      } catch {
+        // non-fatal
+      }
+    }
+    if (
+      previousSessionId &&
+      prevEffort &&
+      prevEffort !== this.state.currentEffort &&
+      typeof client.setEffort === "function"
+    ) {
+      try {
+        const restoredEffort = await client.setEffort(sess.sessionId, prevEffort);
+        this.state.currentEffort = restoredEffort || prevEffort;
       } catch {
         // non-fatal
       }
@@ -2087,43 +2102,47 @@ export class RemoteAcpBridge {
   }
 
   async refreshQuota(): Promise<FirstPartyQuotaSnapshot | null> {
-    try {
-      const fetcher = this.opts.fetchQuota ?? fetchFirstPartyQuota;
-      this.state.quota = await fetcher();
-      return this.state.quota;
-    } catch {
-      return this.state.quota;
-    }
+    if (this.quotaRefreshInFlight) return this.quotaRefreshInFlight;
+    const task = (async () => {
+      try {
+        const fetcher = this.opts.fetchQuota ?? fetchFirstPartyQuota;
+        this.state.quota = await fetcher();
+        return this.state.quota;
+      } catch {
+        return this.state.quota;
+      } finally {
+        this.quotaRefreshInFlight = null;
+      }
+    })();
+    this.quotaRefreshInFlight = task;
+    return task;
   }
 
   /**
-   * Queries `agy acp 1.5.31`'s native zero-LLM-call `/usage` command when the live
-   * ACP session is idle, returning parsed cumulative token & refreshed quota telemetry.
+   * Queries `agy acp`'s native zero-LLM-call `/usage` command when the live
+   * ACP session is idle, returning parsed cumulative token & refreshed quota telemetry
+   * without mutating `this.state.messages`.
    */
   async fetchAcpUsageReport(): Promise<ParsedAcpUsageReport | null> {
     if (!this.client || !this.state.sessionId || this.isBusy()) return null;
+    this.promptInFlight = true;
+    this.proactiveTurnActive = true;
+    this.proactiveBufferText = "";
+    this.proactiveNeedGap = false;
+    this.proactiveToolCalls = [];
     try {
-      const beforeCount = this.state.messages.length;
-      const chunks: string[] = [];
-      const unsub = this.subscribe((ev) => {
-        if (ev.type === "delta" && ev.text) chunks.push(ev.text);
-      });
-      try {
-        await this.client.prompt(this.state.sessionId, "/usage");
-      } finally {
-        unsub();
-      }
-      const raw = chunks.join("").trim();
+      await this.client.prompt(this.state.sessionId, "/usage");
+      const raw = this.proactiveBufferText.trim();
       if (!raw) return null;
-      if (this.state.messages.length > beforeCount) {
-        const tail = this.state.messages[this.state.messages.length - 1];
-        if (tail?.role === "assistant" && tail.content.trim() === raw) {
-          this.state.messages.pop();
-        }
-      }
       return parseAcpUsageReport(raw);
     } catch {
       return null;
+    } finally {
+      this.proactiveBufferText = "";
+      this.proactiveNeedGap = false;
+      this.proactiveToolCalls = [];
+      this.proactiveTurnActive = false;
+      this.promptInFlight = false;
     }
   }
 

@@ -9,7 +9,8 @@ import {
   type AdmissionLease,
   type AdmissionRequest,
 } from "./admission.js";
-import type { FirstPartyQuotaSnapshot } from "./quota.js";
+import type { AcpModelInfo } from "../acp/types.js";
+import { resolvePreferredModelId, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { buildProactiveJournalCue } from "./journal.js";
 import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConversations.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
@@ -1039,6 +1040,8 @@ export async function runProactivePresenceTick(opts: {
   force?: boolean;
   defaultMode?: string;
   quota?: FirstPartyQuotaSnapshot | null;
+  refreshQuota?: () => Promise<FirstPartyQuotaSnapshot | null>;
+  availableModels?: readonly AcpModelInfo[];
   modelId?: string;
   capacityScope?: string;
   baseDir?: string;
@@ -1106,7 +1109,12 @@ export async function runProactivePresenceTick(opts: {
       baseDir: opts.baseDir,
       capacityScope: opts.capacityScope,
       profileId: opts.profileId,
-      modelId: opts.modelId ?? "gemini-3-flash",
+      modelId:
+        opts.modelId ??
+        resolvePreferredModelId(opts.availableModels, {
+          tier: "fast",
+          quota: opts.quota,
+        }),
       quota: opts.quota ?? null,
       estop: opts.estopActive === true,
       upperOverrideBps: opts.upperOverrideBps,
@@ -1143,10 +1151,14 @@ export async function runProactivePresenceTick(opts: {
   try {
     const res = await opts.invokeCheckIn(pulsePrompt);
     if (presenceLease) {
+      let postQuota: FirstPartyQuotaSnapshot | null = null;
+      if (opts.refreshQuota) {
+        postQuota = await opts.refreshQuota().catch(() => null);
+      }
       settleAdmissionLease(presenceLease, {
         outcome: res.ok ? "completed" : "failed",
-        postQuota: null,
-        stale: true,
+        postQuota,
+        stale: !postQuota || Boolean(postQuota.error),
       });
     }
     if (!res.ok) {
@@ -1317,6 +1329,8 @@ export async function runProactiveDreamTick(opts: {
   force?: boolean;
   defaultMode?: string;
   quota?: FirstPartyQuotaSnapshot | null;
+  refreshQuota?: () => Promise<FirstPartyQuotaSnapshot | null>;
+  availableModels?: readonly AcpModelInfo[];
   capacityScope?: string;
   baseDir?: string;
   profileId?: string;
@@ -1374,7 +1388,12 @@ export async function runProactiveDreamTick(opts: {
       baseDir: opts.baseDir,
       capacityScope: opts.capacityScope,
       profileId: opts.profileId,
-      modelId: opts.auxiliaryModel ?? "gemini-3-flash",
+      modelId:
+        opts.auxiliaryModel ??
+        resolvePreferredModelId(opts.availableModels, {
+          tier: "fast",
+          quota: opts.quota,
+        }),
       quota: opts.quota ?? null,
       estop: opts.estopActive === true,
       upperOverrideBps: opts.upperOverrideBps,
@@ -1401,10 +1420,14 @@ export async function runProactiveDreamTick(opts: {
   });
 
   if (dreamLease) {
+    let postQuota: FirstPartyQuotaSnapshot | null = null;
+    if (opts.refreshQuota) {
+      postQuota = await opts.refreshQuota().catch(() => null);
+    }
     settleAdmissionLease(dreamLease, {
       outcome: result.ok ? "completed" : "failed",
-      postQuota: null,
-      stale: true,
+      postQuota,
+      stale: !postQuota || Boolean(postQuota.error),
     });
   }
 
@@ -1431,6 +1454,8 @@ export async function runProactiveDreamTick(opts: {
           agentType: fresh.config.mode,
           now,
           quota: opts.quota,
+          refreshQuota: opts.refreshQuota,
+          availableModels: opts.availableModels,
           estopActive: opts.estopActive,
           parentRunId: dreamLease?.runId ?? null,
           capacityScope: opts.capacityScope,
