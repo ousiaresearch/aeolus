@@ -756,3 +756,183 @@ export function applyQuotaAutopilotCommand(
 
   return { ok: false, message: formatQuotaAutopilotStatus(dir, nowMs) };
 }
+
+// ── D01 Opt-In Lower-Cost Route Comparison (zero grading inference) ─────────
+
+export interface RoutineRouteSpec {
+  modelId: string;
+  effort: "none" | "low" | "medium" | "high";
+  pool: "gemini" | "third_party";
+}
+
+export interface MatchedRouteObservation {
+  taskId: string;
+  completed: boolean;
+  /** Total 5h basis points spent INCLUDING all retries for this task. */
+  totalCost5hBps: number;
+  /** Total weekly basis points spent INCLUDING all retries for this task. */
+  totalCostWeeklyBps: number;
+  retries: number;
+}
+
+export interface LowerCostRouteTrialInput {
+  /** Must be explicitly opted in per routine class; default false keeps baseline untouched. */
+  optIn: boolean;
+  routineClass: string;
+  /** Owner's active foreground model — NEVER rewritten by background route trials. */
+  ownerForegroundModelId: string;
+  permittedModelIds: ReadonlyArray<string>;
+  baseline: RoutineRouteSpec;
+  candidate: RoutineRouteSpec;
+  baselineObservations: ReadonlyArray<MatchedRouteObservation>;
+  candidateObservations: ReadonlyArray<MatchedRouteObservation>;
+  /** Minimum matched task pairs before promotion (default 5). */
+  minMatchedTasks?: number;
+  /** Maximum allowed weekly cap bps if candidate escalates back to baseline. */
+  escalationCapWeeklyBps?: number;
+}
+
+export interface LowerCostRouteTrialDecision {
+  adoptCandidate: boolean;
+  selectedRoute: RoutineRouteSpec;
+  /** Always equals `ownerForegroundModelId` — foreground default is NEVER rewritten. */
+  ownerForegroundModelId: string;
+  matchedTaskCount: number;
+  baselineCompletionRate: number;
+  candidateCompletionRate: number;
+  baselineMean5hBps: number;
+  candidateMean5hBps: number;
+  baselineMeanWeeklyBps: number;
+  candidateMeanWeeklyBps: number;
+  reason: string;
+}
+
+/**
+ * Compares an opt-in candidate `(modelId, effort)` against a routine class's baseline
+ * using matched historical task observations (including retries) with ZERO extra grading inference.
+ * Keeps the previous route whenever opt-in is off, completion rate drops, cost is not lower
+ * after retries, or matched sample size is insufficient.
+ */
+export function evaluateLowerCostRouteTrial(
+  input: LowerCostRouteTrialInput,
+): LowerCostRouteTrialDecision {
+  const minMatched = Math.max(1, input.minMatchedTasks ?? 5);
+  const baseByTask = new Map(input.baselineObservations.map((o) => [o.taskId, o]));
+  const matchedPairs: Array<[MatchedRouteObservation, MatchedRouteObservation]> = [];
+  for (const cand of input.candidateObservations) {
+    const base = baseByTask.get(cand.taskId);
+    if (base) matchedPairs.push([base, cand]);
+  }
+
+  const keep = (
+    reason: string,
+    stats?: {
+      baseRate: number;
+      candRate: number;
+      base5h: number;
+      cand5h: number;
+      baseWk: number;
+      candWk: number;
+    },
+  ): LowerCostRouteTrialDecision => ({
+    adoptCandidate: false,
+    selectedRoute: input.baseline,
+    ownerForegroundModelId: input.ownerForegroundModelId,
+    matchedTaskCount: matchedPairs.length,
+    baselineCompletionRate: stats?.baseRate ?? 0,
+    candidateCompletionRate: stats?.candRate ?? 0,
+    baselineMean5hBps: stats?.base5h ?? 0,
+    candidateMean5hBps: stats?.cand5h ?? 0,
+    baselineMeanWeeklyBps: stats?.baseWk ?? 0,
+    candidateMeanWeeklyBps: stats?.candWk ?? 0,
+    reason,
+  });
+
+  if (!input.optIn) {
+    return keep("Lower-cost route trial is off by default (opt-in required).");
+  }
+  if (!input.permittedModelIds.includes(input.candidate.modelId)) {
+    return keep(`Candidate model "${input.candidate.modelId}" is not in permitted models.`);
+  }
+  const candPool = classifyModelPoolStrict(input.candidate.modelId);
+  if (candPool === "unknown" || candPool !== input.candidate.pool) {
+    return keep(`Candidate pool mismatch or unknown pool for "${input.candidate.modelId}".`);
+  }
+  if (matchedPairs.length < minMatched) {
+    return keep(
+      `Uncertain comparison: need at least ${minMatched} matched tasks (have ${matchedPairs.length}); keeping previous route.`,
+    );
+  }
+
+  const n = matchedPairs.length;
+  const baseRate = matchedPairs.filter(([b]) => b.completed).length / n;
+  const candRate = matchedPairs.filter(([, c]) => c.completed).length / n;
+  const base5h = matchedPairs.reduce((s, [b]) => s + b.totalCost5hBps, 0) / n;
+  const cand5h = matchedPairs.reduce((s, [, c]) => s + c.totalCost5hBps, 0) / n;
+  const baseWk = matchedPairs.reduce((s, [b]) => s + b.totalCostWeeklyBps, 0) / n;
+  const candWk = matchedPairs.reduce((s, [, c]) => s + c.totalCostWeeklyBps, 0) / n;
+  const stats = { baseRate, candRate, base5h, cand5h, baseWk, candWk };
+
+  if (candRate < baseRate) {
+    return keep(
+      `Candidate completion rate (${(candRate * 100).toFixed(1)}%) is lower than baseline (${(baseRate * 100).toFixed(1)}%); keeping previous route.`,
+      stats,
+    );
+  }
+  if (
+    typeof input.escalationCapWeeklyBps === "number" &&
+    candWk > input.escalationCapWeeklyBps
+  ) {
+    return keep(
+      `Candidate weekly cost with retries (${candWk.toFixed(1)} bps) exceeds cap (${input.escalationCapWeeklyBps} bps).`,
+      stats,
+    );
+  }
+  if (!(cand5h < base5h && candWk <= baseWk)) {
+    return keep(
+      `Candidate does not reduce total cost after retries (5h: ${cand5h.toFixed(1)} vs ${base5h.toFixed(1)} bps; wk: ${candWk.toFixed(1)} vs ${baseWk.toFixed(1)} bps); keeping previous route.`,
+      stats,
+    );
+  }
+
+  return {
+    adoptCandidate: true,
+    selectedRoute: input.candidate,
+    ownerForegroundModelId: input.ownerForegroundModelId,
+    matchedTaskCount: n,
+    baselineCompletionRate: baseRate,
+    candidateCompletionRate: candRate,
+    baselineMean5hBps: base5h,
+    candidateMean5hBps: cand5h,
+    baselineMeanWeeklyBps: baseWk,
+    candidateMeanWeeklyBps: candWk,
+    reason: `Adopted opt-in route ${input.candidate.modelId} (${input.candidate.effort}) for ${input.routineClass}; foreground model "${input.ownerForegroundModelId}" unchanged.`,
+  };
+}
+
+/**
+ * Rechecks the effective model and pool right before a background launch so a failed
+ * switch or silent fallback cannot spend from an unintended or unknown pool.
+ */
+export function verifyEffectiveRouteBeforeLaunch(opts: {
+  expectedModelId: string;
+  expectedPool: "gemini" | "third_party";
+  effectiveModelId: string;
+}): { ok: boolean; effectivePool: "gemini" | "third_party" | "unknown"; reason: string } {
+  const effectivePool = classifyModelPoolStrict(opts.effectiveModelId);
+  if (effectivePool === "unknown") {
+    return {
+      ok: false,
+      effectivePool,
+      reason: `Effective model "${opts.effectiveModelId}" has an unknown quota pool; launch held.`,
+    };
+  }
+  if (opts.effectiveModelId !== opts.expectedModelId || effectivePool !== opts.expectedPool) {
+    return {
+      ok: false,
+      effectivePool,
+      reason: `Effective route mismatch: expected ${opts.expectedModelId} (${opts.expectedPool}), observed ${opts.effectiveModelId} (${effectivePool}).`,
+    };
+  }
+  return { ok: true, effectivePool, reason: "Effective model and pool verified before launch." };
+}
