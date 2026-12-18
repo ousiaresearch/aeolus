@@ -806,3 +806,172 @@ export async function applyBriefingCommand(
     message,
   };
 }
+
+// ── C03 Quiet-Day Structured Brief Templates ("Today" & "Follow a topic") ───
+
+export type BriefTemplateKind = "today" | "follow_topic";
+
+export interface BriefChangeItem {
+  id: string;
+  title: string;
+  summary: string;
+  link?: string;
+}
+
+export interface BriefTimeSensitiveItem {
+  id: string;
+  when: string;
+  text: string;
+}
+
+export interface BriefDeferredItem {
+  id: string;
+  title: string;
+  reason: string;
+  nextCheckAt?: string;
+}
+
+export interface BriefUnavailableSource {
+  sourceId: string;
+  /** Honest reason (e.g. "mail auth expired", "HTTP 503") — never reported as "empty". */
+  reason: string;
+}
+
+export interface StructuredBriefInput {
+  template: BriefTemplateKind;
+  routineId: string;
+  title?: string;
+  topic?: string;
+  /** True ONLY when the owner explicitly requested a quiet-day heartbeat. Default false (quiet day = silence). */
+  heartbeat?: boolean;
+  /** Max characters reserved for the change log so large logs NEVER crowd out time-sensitive reminders. */
+  maxChangeSectionChars?: number;
+  changes: BriefChangeItem[];
+  timeSensitive: BriefTimeSensitiveItem[];
+  deferred: BriefDeferredItem[];
+  unavailableSources: BriefUnavailableSource[];
+}
+
+export interface StructuredBriefOutput {
+  template: BriefTemplateKind;
+  /** True on a clean quiet day when no changes, reminders, deferred items, or gaps exist and heartbeat is false. */
+  silent: boolean;
+  text: string;
+  includedReminderIds: string[];
+  unavailableLabels: string[];
+  controlHint: string;
+}
+
+/**
+ * Builds one of the two everyday structured brief templates (`today` or `follow_topic`).
+ *
+ * Guarantees (C03):
+ * - Clean day with no changes, reminders, deferred tasks, or unavailable sources produces SILENCE
+ *   unless `heartbeat: true` is explicitly requested.
+ * - Time-sensitive reminders are ALWAYS preserved in full beside large change logs (separate char budget).
+ * - Unavailable feeds (e.g. unreadable mail) are explicitly labelled as gaps — NEVER reported as empty.
+ * - Includes one clear control line to snooze, pause, or narrow the routine.
+ */
+export function buildStructuredBriefTemplate(input: StructuredBriefInput): StructuredBriefOutput {
+  const hasChanges = input.changes.length > 0;
+  const hasReminders = input.timeSensitive.length > 0;
+  const hasDeferred = input.deferred.length > 0;
+  const hasGaps = input.unavailableSources.length > 0;
+  const controlHint = `Control: \`/work pause ${input.routineId}\` · snooze · narrow`;
+
+  if (!hasChanges && !hasReminders && !hasDeferred && !hasGaps) {
+    if (!input.heartbeat) {
+      return {
+        template: input.template,
+        silent: true,
+        text: "",
+        includedReminderIds: [],
+        unavailableLabels: [],
+        controlHint,
+      };
+    }
+    const header =
+      input.template === "follow_topic"
+        ? `**Follow: ${input.topic ?? input.title ?? "Topic"}** — quiet heartbeat`
+        : `**${input.title ?? "Today"}** — quiet heartbeat`;
+    return {
+      template: input.template,
+      silent: false,
+      text: `${header}\n- All checked sources are quiet; nothing new.\n- ${controlHint}`,
+      includedReminderIds: [],
+      unavailableLabels: [],
+      controlHint,
+    };
+  }
+
+  const header =
+    input.template === "follow_topic"
+      ? `**Follow: ${input.topic ?? input.title ?? "Topic"}**`
+      : `**${input.title ?? "Today"}**`;
+  const lines: string[] = [header];
+
+  // 1. Time-sensitive items FIRST so even a huge change log can NEVER crowd out a short reminder
+  const includedReminderIds: string[] = [];
+  if (hasReminders) {
+    lines.push("- **Time-sensitive:**");
+    for (const r of input.timeSensitive) {
+      includedReminderIds.push(r.id);
+      lines.push(`  - [${r.when}] ${r.text}`);
+    }
+  }
+
+  // 2. Unavailable sources labelled honestly (never conflated with "empty inbox" / "no changes")
+  const unavailableLabels: string[] = [];
+  if (hasGaps) {
+    lines.push("- **Unavailable sources (not checked):**");
+    for (const gap of input.unavailableSources) {
+      const label = `${gap.sourceId} unavailable (${gap.reason})`;
+      unavailableLabels.push(label);
+      lines.push(`  - ⚠ ${label}`);
+    }
+  }
+
+  // 3. What changed (bounded by maxChangeSectionChars so large logs stay compact)
+  if (hasChanges) {
+    const budget = Math.max(120, input.maxChangeSectionChars ?? 1200);
+    lines.push("- **What changed:**");
+    let used = 0;
+    let omitted = 0;
+    for (const ch of input.changes) {
+      const linkSuffix = ch.link ? ` (${ch.link})` : "";
+      const row = `  - ${ch.title}: ${ch.summary}${linkSuffix}`;
+      if (used + row.length > budget && used > 0) {
+        omitted += 1;
+        continue;
+      }
+      const trimmedRow = row.length > budget ? `${row.slice(0, budget - 1)}…` : row;
+      lines.push(trimmedRow);
+      used += trimmedRow.length;
+    }
+    if (omitted > 0) {
+      lines.push(`  - _(+${omitted} more change(s) truncated to keep brief compact)_`);
+    }
+  }
+
+  // 4. Deferred / waiting tasks
+  if (hasDeferred) {
+    lines.push("- **Deferred / waiting:**");
+    for (const d of input.deferred) {
+      const next = d.nextCheckAt ? ` · next check: ${d.nextCheckAt}` : "";
+      lines.push(`  - ${d.title} (${d.reason}${next})`);
+    }
+  }
+
+  // 5. One concise routine control line
+  lines.push(`- ${controlHint}`);
+
+  return {
+    template: input.template,
+    silent: false,
+    text: lines.join("\n"),
+    includedReminderIds,
+    unavailableLabels,
+    controlHint,
+  };
+}
+
