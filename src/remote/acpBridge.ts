@@ -43,6 +43,7 @@ import {
   type PromptCacheClockState,
 } from "../store/cacheClock.js";
 import { resolveAgentTypeDefaults } from "../store/agentTypes.js";
+import { consumeAmbientGazeDelta } from "../store/ambientGaze.js";
 import {
   parseAcpUsageReport,
   syncAgyConversationMetadata,
@@ -1393,6 +1394,8 @@ export class RemoteAcpBridge {
         }
         const allowRecall = !this.opts.createClient || Boolean(this.opts.onboardingDir);
         if (!text.startsWith("/") && allowRecall) {
+          const ambientDelta = consumeAmbientGazeDelta(this.opts.onboardingDir);
+          if (ambientDelta) prefixBlocks.push(ambientDelta);
           try {
             const recallBlock = buildAutoRecallContext(text, {
               dir: this.opts.onboardingDir,

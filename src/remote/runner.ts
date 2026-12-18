@@ -31,6 +31,7 @@ import { dispatchFlowEvent, type FlowEventPayload } from "../store/flows.js";
 import { syncRecallSources } from "../store/deepRecall.js";
 import { runFleetCouncil } from "../store/fleetCouncil.js";
 import { evaluateQuotaAutopilot, loadQuotaAutopilotConfig } from "../store/quotaAutopilot.js";
+import { tickAmbientGaze } from "../store/ambientGaze.js";
 import { DiscordGateway } from "./discord.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
 import {
@@ -774,6 +775,13 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
         }
       } catch (err) {
         console.error(`[watch] tick error: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      // 1.1 Zero-token Ambient Workbench Gaze (explicitly registered /projects + /watch + host health)
+      try {
+        tickAmbientGaze({ dir, estopActive: isEstopActive() });
+      } catch (err) {
+        console.error(`[gaze] tick error: ${err instanceof Error ? err.message : String(err)}`);
       }
 
       // 1.4 Smart Quota & Pool Autopilot background gate

@@ -11,6 +11,13 @@ import {
   readChemistryCues,
   readChemistryText,
 } from "../src/store/chemistry.js";
+import {
+  applyGazeCommand,
+  collectRegisteredProjects,
+  consumeAmbientGazeDelta,
+  tickAmbientGaze,
+} from "../src/store/ambientGaze.js";
+import { addProjectBookmark } from "../src/store/projects.js";
 import { runDreamConsolidation, undoLastDreamWrite } from "../src/store/dream.js";
 import { buildIdentitySystemPromptAppend } from "../src/store/memory.js";
 import {
@@ -190,5 +197,66 @@ describe("Wave 1 — Relational & Craft Memory (CHEMISTRY.md)", () => {
     expect(readFileSync(join(dir, "MEMORY.md"), "utf8")).not.toContain("Aeolus v0.3.0 Living Presence");
     expect(readChemistryText(dir)).not.toContain("Prefers original creative surprises");
     expect(readChemistryText(dir)).toContain("Keep things tight.");
+  });
+});
+
+describe("Wave 2 — Ambient Workbench Gaze (ambientGaze.ts)", () => {
+  test("injects <AMBIENT_DELTA> once on real change, suppresses steady-state (0 tokens), and respects /gaze on|off", () => {
+    const dir = makeTempDir();
+    let dirty = 2;
+    let watchFail = false;
+    let diskWarn: string[] = [];
+
+    const collectors = {
+      collectProjects: () => [{ name: "aeolus", path: "/tmp/aeolus", branch: "main", dirtyCount: dirty }],
+      collectFailingWatches: () =>
+        watchFail ? [{ name: "downlink", status: "failing" as const, lastDetail: "HTTP 503" }] : [],
+      collectHost: () => ({ loadPerCpu: 0.4, memFreePct: 62, diskUsedPct: 45, warnings: diskWarn }),
+    };
+
+    const t1 = tickAmbientGaze({ dir, now: new Date("2026-12-17T10:00:00Z"), force: true, collectors });
+    expect(t1.ran).toBe(true);
+    expect(t1.changed).toBe(true);
+    expect(t1.pendingDelta).toContain("<AMBIENT_DELTA>");
+    expect(t1.pendingDelta).toContain("project/aeolus (main): 2 dirty");
+
+    // One-shot consumption returns the delta once, then null on second turn
+    const d1 = consumeAmbientGazeDelta(dir, new Date("2026-12-17T10:01:00Z"));
+    expect(d1).toContain("<AMBIENT_DELTA>");
+    expect(consumeAmbientGazeDelta(dir, new Date("2026-12-17T10:02:00Z"))).toBeNull();
+
+    // Steady state re-scan produces NO new pending delta (0 tokens!)
+    const t2 = tickAmbientGaze({ dir, now: new Date("2026-12-17T10:10:00Z"), force: true, collectors });
+    expect(t2.changed).toBe(false);
+    expect(t2.pendingDelta).toBeNull();
+
+    // Real new signal (failing watch + host disk warning) queues fresh delta
+    watchFail = true;
+    diskWarn = ["disk 91% used"];
+    const t3 = tickAmbientGaze({ dir, now: new Date("2026-12-17T10:20:00Z"), force: true, collectors });
+    expect(t3.changed).toBe(true);
+    expect(t3.pendingDelta).toContain("watch/downlink: FAILING (HTTP 503)");
+    expect(t3.pendingDelta).toContain("host: disk 91% used");
+
+    // Turning gaze off clears pending delta immediately
+    const offRes = applyGazeCommand("off", { dir });
+    expect(offRes.ok).toBe(true);
+    expect(consumeAmbientGazeDelta(dir)).toBeNull();
+  });
+
+  test("only scans explicitly registered /projects bookmarks and ignores unregistered sibling directories", () => {
+    const dir = makeTempDir();
+    const workspaceRoot = makeTempDir("aeolus-gaze-ws-");
+    const registeredRepo = join(workspaceRoot, "registered-app");
+    const unregisteredRepo = join(workspaceRoot, "secret-sibling");
+    mkdirSync(registeredRepo, { recursive: true });
+    mkdirSync(unregisteredRepo, { recursive: true });
+
+    const added = addProjectBookmark({ name: "registered-app", path: registeredRepo, dir });
+    expect(added.ok).toBe(true);
+
+    const signals = collectRegisteredProjects(dir);
+    expect(signals.map((s) => s.name)).toEqual(["registered-app"]);
+    expect(signals.some((s) => s.path === unregisteredRepo)).toBe(false);
   });
 });
