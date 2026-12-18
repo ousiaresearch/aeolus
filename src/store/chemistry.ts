@@ -456,3 +456,77 @@ export function applyChemistryCommand(
   const res = appendChemistryEntry(trimmed, { section: "taste", source: "user", dir, now: opts?.now });
   return { ok: res.ok, message: res.message };
 }
+
+// ── D03 Zero-Model Chemistry Audition ───────────────────────────────────────
+
+export interface ChemistryAuditionResult {
+  /** Zero-model deterministic audition: never invokes an LLM and never edits CHEMISTRY.md silently. */
+  approved: boolean;
+  conflicts: string[];
+  meaningfulDiff: string;
+  explicitBoundariesChecked: number;
+  proposedText: string;
+}
+
+function tokenizeRuleWords(text: string): Set<string> {
+  const stop = new Set([
+    "the", "and", "for", "with", "that", "this", "from", "into", "your", "when",
+    "always", "never", "dont", "don't", "avoid", "allow", "only", "before", "after",
+  ]);
+  return new Set(
+    text
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !stop.has(w)),
+  );
+}
+
+/**
+ * Tests a proposed Chemistry cue deterministically against explicit user-authored boundaries
+ * and authority rules with ZERO model calls and ZERO silent disk edits.
+ */
+export function auditionChemistryCue(
+  proposedText: string,
+  dir = AEOLUS_DIR,
+): ChemistryAuditionResult {
+  const cleaned = proposedText.trim();
+  const conflicts: string[] = [];
+
+  // 1. Authority/privilege escalation check (never grant privileges from a learned pattern)
+  const boundaries = readExplicitBoundaries(dir);
+  const authorityCheck = checkChemistryAuthorityConflict(cleaned, boundaries);
+  if (authorityCheck.conflict) {
+    conflicts.push(authorityCheck.reason ?? "Conflicts with explicit authority or boundaries.");
+  }
+
+  // 2. Check against explicit user-authored boundaries
+  const propTokens = tokenizeRuleWords(cleaned);
+  const propPermissive = /\b(allow|always|auto|override|ignore|bypass|ping|send|enable|skip asking|without asking)\b/i.test(
+    cleaned,
+  );
+
+  for (const boundary of boundaries) {
+    const boundRestrictive = /\b(never|don't|do not|no |avoid|forbid|ask first|require|quiet|only)\b/i.test(
+      boundary,
+    );
+    if (!boundRestrictive || !propPermissive) continue;
+    const bTokens = tokenizeRuleWords(boundary);
+    let overlap = 0;
+    for (const tok of propTokens) {
+      if (bTokens.has(tok)) overlap += 1;
+    }
+    if (overlap >= 1) {
+      conflicts.push(`Conflicts with explicit boundary: "${boundary}"`);
+    }
+  }
+
+  const meaningfulDiff = `+ [dream cue candidate] ${cleaned}`;
+  return {
+    approved: conflicts.length === 0 && cleaned.length > 0,
+    conflicts,
+    meaningfulDiff,
+    explicitBoundariesChecked: boundaries.length,
+    proposedText: cleaned,
+  };
+}

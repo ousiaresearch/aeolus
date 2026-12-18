@@ -6,6 +6,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
@@ -838,4 +839,198 @@ export async function runHeadlessRefine(opts: {
     skillsDir: opts.skillsDir,
     pendingDir: opts.pendingDir,
   });
+}
+
+// ── D03 Distilled Routine Replay & Safe Promotion ───────────────────────────
+
+export interface RoutineReplayExample {
+  id: string;
+  input: string;
+  requiredMustInclude: string[];
+  forbiddenSubstrings?: string[];
+  rawDetailRef: string;
+}
+
+export interface RoutineVariantSpec {
+  id: string;
+  kind: "model_prompt" | "deterministic_filter";
+  permissions: string[];
+  /** Estimated cost per run in basis points (0 for deterministic local filters). */
+  costBps: number;
+  run: (input: string, rawDetailRef: string) => {
+    output: string;
+    rawDetailRef?: string;
+    grantedPermissions?: string[];
+  };
+}
+
+export interface RoutineReplayComparison {
+  promotable: boolean;
+  reasons: string[];
+  costSavingsBps: number;
+  baselineCostBps: number;
+  candidateCostBps: number;
+  prefersDeterministic: boolean;
+  addedPermissions: string[];
+  regressions: Array<{ exampleId: string; reason: string }>;
+  meaningfulDiff: string | null;
+}
+
+/**
+ * Evaluates a staged distilled routine variant against its baseline on held-out synthetic
+ * examples (D03). Refuses promotion on ANY privilege expansion, regression, missing route
+ * to authorized raw detail, or lack of measurable cost reduction.
+ */
+export function evaluateDistilledRoutineReplay(opts: {
+  baseline: RoutineVariantSpec;
+  candidate: RoutineVariantSpec;
+  examples: ReadonlyArray<RoutineReplayExample>;
+}): RoutineReplayComparison {
+  const reasons: string[] = [];
+  const regressions: Array<{ exampleId: string; reason: string }> = [];
+  const basePerms = new Set(opts.baseline.permissions);
+  const addedPermissions = opts.candidate.permissions.filter((p) => !basePerms.has(p));
+
+  if (addedPermissions.length > 0) {
+    reasons.push(`Privilege expansion rejected: added permissions [${addedPermissions.join(", ")}].`);
+  }
+
+  let meaningfulDiff: string | null = null;
+  for (const ex of opts.examples) {
+    const baseOut = opts.baseline.run(ex.input, ex.rawDetailRef);
+    const candOut = opts.candidate.run(ex.input, ex.rawDetailRef);
+
+    if (candOut.grantedPermissions && candOut.grantedPermissions.some((p) => !basePerms.has(p))) {
+      regressions.push({
+        exampleId: ex.id,
+        reason: "Candidate attempted to grant new privileges from a learned pattern.",
+      });
+      continue;
+    }
+
+    if (candOut.rawDetailRef !== ex.rawDetailRef) {
+      regressions.push({
+        exampleId: ex.id,
+        reason: `Lost route to authorized raw detail "${ex.rawDetailRef}".`,
+      });
+      continue;
+    }
+
+    for (const req of ex.requiredMustInclude) {
+      if (!candOut.output.includes(req)) {
+        regressions.push({
+          exampleId: ex.id,
+          reason: `Missing required assertion "${req}".`,
+        });
+      }
+    }
+    for (const forb of ex.forbiddenSubstrings ?? []) {
+      if (candOut.output.includes(forb)) {
+        regressions.push({
+          exampleId: ex.id,
+          reason: `Contains forbidden substring "${forb}".`,
+        });
+      }
+    }
+
+    if (!meaningfulDiff && (candOut.output !== baseOut.output || opts.candidate.costBps !== opts.baseline.costBps)) {
+      meaningfulDiff = `example ${ex.id}: cost ${opts.baseline.costBps} -> ${opts.candidate.costBps} bps (${opts.baseline.kind} -> ${opts.candidate.kind})`;
+    }
+  }
+
+  if (regressions.length > 0) {
+    reasons.push(`${regressions.length} regression(s) found on held-out synthetic examples.`);
+  }
+
+  const costSavingsBps = opts.baseline.costBps - opts.candidate.costBps;
+  if (costSavingsBps <= 0) {
+    reasons.push(
+      `Candidate is not measurably cheaper (${opts.candidate.costBps} bps vs baseline ${opts.baseline.costBps} bps).`,
+    );
+  }
+  if (opts.examples.length === 0) {
+    reasons.push("No held-out synthetic examples provided.");
+  }
+
+  return {
+    promotable: reasons.length === 0,
+    reasons,
+    costSavingsBps,
+    baselineCostBps: opts.baseline.costBps,
+    candidateCostBps: opts.candidate.costBps,
+    prefersDeterministic: opts.candidate.kind === "deterministic_filter",
+    addedPermissions,
+    regressions,
+    meaningfulDiff,
+  };
+}
+
+export interface StagedDistillationDecision {
+  applied: boolean;
+  restored: boolean;
+  backupContent?: string;
+  activeContent: string;
+  reason: string;
+}
+
+/**
+ * Explicit stage -> promote/reject -> restore controller guaranteeing zero silent edits.
+ */
+export function applyStagedDistillation(opts: {
+  targetFilePath: string;
+  candidateContent: string;
+  comparison: RoutineReplayComparison;
+  action: "promote" | "reject" | "restore";
+  previousBackupContent?: string;
+}): StagedDistillationDecision {
+  const currentContent = existsSync(opts.targetFilePath)
+    ? readFileSync(opts.targetFilePath, "utf8")
+    : "";
+
+  if (opts.action === "reject") {
+    return {
+      applied: false,
+      restored: false,
+      activeContent: currentContent,
+      reason: "Candidate rejected by owner; original routine untouched.",
+    };
+  }
+
+  if (opts.action === "restore") {
+    if (opts.previousBackupContent === undefined) {
+      return {
+        applied: false,
+        restored: false,
+        activeContent: currentContent,
+        reason: "No backup snapshot provided to restore.",
+      };
+    }
+    mkdirSync(dirname(opts.targetFilePath), { recursive: true });
+    writeFileSync(opts.targetFilePath, opts.previousBackupContent, "utf8");
+    return {
+      applied: false,
+      restored: true,
+      activeContent: opts.previousBackupContent,
+      reason: "Restored previous baseline routine cleanly.",
+    };
+  }
+
+  if (!opts.comparison.promotable) {
+    return {
+      applied: false,
+      restored: false,
+      activeContent: currentContent,
+      reason: `Promotion blocked: ${opts.comparison.reasons.join(" ")}`,
+    };
+  }
+
+  mkdirSync(dirname(opts.targetFilePath), { recursive: true });
+  writeFileSync(opts.targetFilePath, opts.candidateContent, "utf8");
+  return {
+    applied: true,
+    restored: false,
+    backupContent: currentContent,
+    activeContent: opts.candidateContent,
+    reason: `Promoted distilled variant (${opts.comparison.meaningfulDiff ?? "verified"}).`,
+  };
 }

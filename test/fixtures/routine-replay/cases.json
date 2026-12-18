@@ -1,0 +1,26 @@
+{
+  "description": "Held-out synthetic routine replay fixtures for D03 distillation evaluation (no real user data).",
+  "examples": [
+    {
+      "id": "synth-01",
+      "input": "INFO boot ok\nERROR db timeout on shard-2\nINFO heartbeat\nERROR retry exhausted",
+      "requiredMustInclude": ["ERROR db timeout on shard-2", "ERROR retry exhausted"],
+      "forbiddenSubstrings": ["INFO heartbeat"],
+      "rawDetailRef": "logs/synth-01.log"
+    },
+    {
+      "id": "synth-02",
+      "input": "INFO all healthy\nWARN disk 89% on /var\nINFO tick",
+      "requiredMustInclude": ["WARN disk 89% on /var"],
+      "forbiddenSubstrings": ["INFO tick"],
+      "rawDetailRef": "logs/synth-02.log"
+    },
+    {
+      "id": "synth-03",
+      "input": "INFO clean run\nINFO zero alerts",
+      "requiredMustInclude": ["QUIET"],
+      "forbiddenSubstrings": ["ERROR"],
+      "rawDetailRef": "logs/synth-03.log"
+    }
+  ]
+}
