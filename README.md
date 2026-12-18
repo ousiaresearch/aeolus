@@ -62,6 +62,10 @@ aeolus watch run downlink
 
 ---
 
+### Operating and developing Aeolus
+
+The bundled [`aeolus-agent` skill](plugins/aeolus-guard/skills/aeolus-agent/SKILL.md) explains which mechanism to use, how profiles and workspaces differ, and how to check results. See [operations](plugins/aeolus-guard/skills/aeolus-agent/references/operations.md) for setup, quota, automation, memory and gateways, or [development](plugins/aeolus-guard/skills/aeolus-agent/references/development.md) for the source map and isolated verification workflow. The separate `embody` skill handles companion artwork.
+
 ## Why Aeolus?
 
 Aeolus orchestrates strictly through Google's official, unmodified `agy` CLI interfaces (`agy acp`, `agy -p`, `agy plugin`, `agy usage --json`) — never scraping OAuth tokens or proxying credentials:
