@@ -645,3 +645,151 @@ export async function runGuardedBackgroundWork<T>(
     settlement,
   };
 }
+
+// ── D02 Opt-In Expiring Capacity Backlog Admission ──────────────────────────
+
+export interface SavedBacklogTask {
+  id: string;
+  title: string;
+  /** Must be explicitly opted in per task (never an unrestricted queue). */
+  optInExpiringCapacity: boolean;
+  /** Estimated duration to reach a safe checkpoint, in ms. */
+  estimatedCheckpointDurationMs: number;
+  upperBps: WindowPair<number>;
+}
+
+export interface ExpiringBacklogAdmissionInput {
+  /** Master opt-in flag — OFF by default. */
+  enabled: boolean;
+  tasks: ReadonlyArray<SavedBacklogTask>;
+  /** True when the owner is actively interacting in foreground — stops next backlog step immediately. */
+  foregroundActive: boolean;
+  /** Observed provider 5h reset timestamp in epoch ms (MUST be freshly observed, NEVER predicted). */
+  observedFiveHourResetAtMs: number | null;
+  /** True ONLY when reset timestamp came from fresh observed provider telemetry (not a predicted clock). */
+  resetEvidenceFresh: boolean;
+  /** Current timestamp in epoch ms. */
+  nowMs: number;
+  /** Maximum lead window before reset where expiring short capacity may be considered (default 45m). */
+  nearResetWindowMs?: number;
+  /** Safety buffer before reset or protected session start (default 5m). */
+  checkpointMarginMs?: number;
+  /** Optional next upcoming protected reservation start in epoch ms — no work crosses it unexamined. */
+  nextProtectedStartAtMs?: number | null;
+  /** Active reserve target stays intact even near reset! */
+  admissionTemplate: Omit<AdmissionRequest, "routineId" | "entryPath" | "upperOverrideBps" | "nowMs">;
+}
+
+export interface ExpiringBacklogDecision {
+  admit: boolean;
+  selectedTask: SavedBacklogTask | null;
+  verdict: AdmissionVerdict | "skip:disabled" | "skip:empty" | "hold:foreground" | "hold:reset_evidence" | "hold:window_crossing";
+  reason: string;
+  admissionDecision?: AdmissionDecision;
+}
+
+/**
+ * Evaluates whether ONE explicitly opted-in saved backlog task may use expiring short-window
+ * capacity without violating weekly capacity, active reserves, foreground priority, or
+ * protected session boundaries (D02).
+ */
+export function evaluateExpiringBacklogAdmission(
+  input: ExpiringBacklogAdmissionInput,
+): ExpiringBacklogDecision {
+  if (!input.enabled) {
+    return {
+      admit: false,
+      selectedTask: null,
+      verdict: "skip:disabled",
+      reason: "Expiring-capacity backlog is off by default.",
+    };
+  }
+  if (input.foregroundActive) {
+    return {
+      admit: false,
+      selectedTask: null,
+      verdict: "hold:foreground",
+      reason: "Owner foreground activity detected; stopping next backlog step immediately.",
+    };
+  }
+  const eligible = input.tasks.filter((t) => t.optInExpiringCapacity);
+  if (eligible.length === 0) {
+    return {
+      admit: false,
+      selectedTask: null,
+      verdict: "skip:empty",
+      reason: "Saved opt-in backlog is empty; launching nothing.",
+    };
+  }
+  if (!input.resetEvidenceFresh || input.observedFiveHourResetAtMs === null) {
+    return {
+      admit: false,
+      selectedTask: null,
+      verdict: "hold:reset_evidence",
+      reason: "Missing fresh observed reset evidence (predicted resets are never treated as observed).",
+    };
+  }
+
+  const nearWindowMs = input.nearResetWindowMs ?? 45 * 60_000;
+  const marginMs = input.checkpointMarginMs ?? 5 * 60_000;
+  const timeUntilReset = input.observedFiveHourResetAtMs - input.nowMs;
+  if (timeUntilReset <= 0 || timeUntilReset > nearWindowMs) {
+    return {
+      admit: false,
+      selectedTask: null,
+      verdict: "hold:reset_evidence",
+      reason: "Short window is not in the verified near-reset window.",
+    };
+  }
+
+  for (const task of eligible) {
+    const finishAtMs = input.nowMs + task.estimatedCheckpointDurationMs + marginMs;
+    if (finishAtMs > input.observedFiveHourResetAtMs) {
+      continue;
+    }
+    if (
+      typeof input.nextProtectedStartAtMs === "number" &&
+      input.nextProtectedStartAtMs > input.nowMs &&
+      finishAtMs > input.nextProtectedStartAtMs
+    ) {
+      return {
+        admit: false,
+        selectedTask: null,
+        verdict: "hold:window_crossing",
+        reason: `Task "${task.title}" would cross protected session start without re-examination; held.`,
+      };
+    }
+
+    // Enforce full unified admission (keeps active reserve targets AND weekly/budget bounds intact!)
+    const adm = admitBackgroundWork({
+      ...input.admissionTemplate,
+      routineId: `backlog:${task.id}`,
+      entryPath: "mission_step",
+      upperOverrideBps: task.upperBps,
+      nowMs: input.nowMs,
+    });
+    if (!adm.allow) {
+      return {
+        admit: false,
+        selectedTask: null,
+        verdict: adm.verdict,
+        reason: `Backlog task "${task.title}" held: ${adm.reason}`,
+        admissionDecision: adm,
+      };
+    }
+    return {
+      admit: true,
+      selectedTask: task,
+      verdict: adm.verdict,
+      reason: `Admitted opt-in backlog task "${task.title}" within expiring 5h window and weekly/reserve bounds.`,
+      admissionDecision: adm,
+    };
+  }
+
+  return {
+    admit: false,
+    selectedTask: null,
+    verdict: "hold:window_crossing",
+    reason: "No opt-in backlog task has enough time to checkpoint safely before reset.",
+  };
+}
