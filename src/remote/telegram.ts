@@ -159,6 +159,7 @@ import {
 } from "../store/proactive.js";
 import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyGazeCommand } from "../store/ambientGaze.js";
+import { applySparksCommand } from "../store/dreamSparks.js";
 import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
@@ -4457,6 +4458,16 @@ export class TelegramGateway {
       const dir = this.getProfileDir();
       const res = applyGazeCommand(arg, { dir });
       await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/sparks" || cmd === "/spark") {
+      const dir = this.getProfileDir();
+      const res = applySparksCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+      if (res.stagePath) {
+        await this.sendSafeFileToChat(route, res.stagePath, res.stageTitle);
+      }
       return;
     }
 

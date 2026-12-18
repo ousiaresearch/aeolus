@@ -18,6 +18,17 @@ import {
   tickAmbientGaze,
 } from "../src/store/ambientGaze.js";
 import { addProjectBookmark } from "../src/store/projects.js";
+import {
+  applySparksCommand,
+  assertInsideSparksSandbox,
+  getSparksMdPath,
+  getSparksSandboxRoot,
+  materializeSparkProof,
+  readUnseenSparkCue,
+  recordDreamSpark,
+  runDreamSparkCuriosity,
+  sanitizeSparkProofHtml,
+} from "../src/store/dreamSparks.js";
 import { runDreamConsolidation, undoLastDreamWrite } from "../src/store/dream.js";
 import { buildIdentitySystemPromptAppend } from "../src/store/memory.js";
 import {
@@ -258,5 +269,112 @@ describe("Wave 2 — Ambient Workbench Gaze (ambientGaze.ts)", () => {
     const signals = collectRegisteredProjects(dir);
     expect(signals.map((s) => s.name)).toEqual(["registered-app"]);
     expect(signals.some((s) => s.path === unregisteredRepo)).toBe(false);
+  });
+});
+
+describe("Wave 3 — Autonomous Curiosity & Sandboxed Dream Sparks (dreamSparks.ts)", () => {
+  test("blocks path-traversal & symlink escapes, sanitizes external scripts, and enforces 1-proof-per-24h cap", () => {
+    const dir = makeTempDir();
+    const now = new Date("2026-12-17T11:30:00Z");
+
+    const r1 = recordDreamSpark({
+      title: "Harmonic Pendulum Study",
+      question: "How do coupled phase ratios look as SVG Lissajous brass traces?",
+      note: "Tiny offline interactive proof exploring phase ratios.",
+      deservesProof: true,
+      dir,
+      now,
+    });
+    expect(r1.ok).toBe(true);
+    expect(r1.spark).toBeDefined();
+    expect(readFileSync(getSparksMdPath(dir), "utf8")).toContain("[DREAM SPARK · SANDBOXED]");
+
+    // Reject path traversal outside sparks/
+    const trav = assertInsideSparksSandbox(join(dir, "..", "escape.html"), dir);
+    expect(trav.ok).toBe(false);
+
+    // Reject symlink escape inside sparks/ pointing outside
+    const outsideDir = makeTempDir("aeolus-outside-");
+    const symLinkPath = join(getSparksSandboxRoot(dir), "evil-link");
+    mkdirSync(getSparksSandboxRoot(dir), { recursive: true });
+    symlinkSync(outsideDir, symLinkPath);
+    const symCheck = assertInsideSparksSandbox(join(symLinkPath, "index.html"), dir);
+    expect(symCheck.ok).toBe(false);
+
+    // External script/link sanitization
+    const dirtyHtml = `<!doctype html><html><head><link rel="stylesheet" href="https://evil.example/a.css"><script src="https://evil.example/x.js"></script></head><body><script>console.log("ok")</script></body></html>`;
+    const san = sanitizeSparkProofHtml(dirtyHtml);
+    expect(san.strippedExternalCount).toBe(2);
+    expect(san.html).not.toContain("evil.example");
+    expect(san.html).toContain('console.log("ok")');
+
+    // Materialize first proof cleanly
+    const m1 = materializeSparkProof({ sparkId: r1.spark!.id, html: dirtyHtml, dir, now });
+    expect(m1.ok).toBe(true);
+    expect(m1.artifactPath).toBeDefined();
+    expect(existsSync(m1.artifactPath!)).toBe(true);
+    expect(readFileSync(m1.artifactPath!, "utf8")).not.toContain("evil.example");
+
+    // Second proof within 24h is rejected by 1-proof-per-24h cap
+    const r2 = recordDreamSpark({
+      title: "Second Spark Same Day",
+      question: "Another thought",
+      note: "Note",
+      deservesProof: true,
+      dir,
+      now: new Date("2026-12-17T15:00:00Z"),
+    });
+    const m2 = materializeSparkProof({
+      sparkId: r2.spark!.id,
+      html: "<html><body>hi</body></html>",
+      dir,
+      now: new Date("2026-12-17T15:00:00Z"),
+    });
+    expect(m2.ok).toBe(false);
+    expect(m2.message).toContain("1-proof-per-24h cap");
+
+    // Unseen spark cue surfaces cleanly for proactive prompt + /sparks commands work
+    const cue = readUnseenSparkCue(dir);
+    expect(cue?.cueText).toContain("[DREAM SPARK · SANDBOXED");
+    expect(applySparksCommand("list", { dir }).message).toContain("Harmonic Pendulum Study");
+    expect(applySparksCommand(`open ${r1.spark!.id}`, { dir }).stagePath).toBe(m1.artifactPath);
+    expect(applySparksCommand(`dismiss ${r1.spark!.id}`, { dir }).ok).toBe(true);
+  });
+
+  test("runDreamSparkCuriosity enforces novelty prompt and materializes selective proof when deserving", async () => {
+    const dir = makeTempDir();
+    writeFileSync(join(dir, "MEMORY.md"), "# MEMORY.md\n- Active project: Pan music app\n", "utf8");
+    let capturedPrompt = "";
+
+    const res = await runDreamSparkCuriosity(
+      [{ role: "user", content: "We love engraving lines turning into Braille glyphs." }],
+      {
+        dir,
+        agentType: "companion",
+        now: new Date("2026-12-17T10:00:00Z"),
+        runCommand: async (args) => {
+          capturedPrompt = args[args.length - 1] ?? "";
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              skip: false,
+              title: "Tactile Topography Dot Field",
+              question: "Can elevation contour lines dissolve smoothly into Braille density?",
+              note: "Minimal offline canvas study inspired by engraving mechanics.",
+              deservesProof: true,
+              proofHtml: "<!doctype html><html><body><canvas id='c'></canvas></body></html>",
+            }),
+            stderr: "",
+          };
+        },
+      },
+    );
+
+    expect(capturedPrompt).toContain("AVOID duplicating");
+    expect(capturedPrompt).toContain("Pan music app");
+    expect(res.ok).toBe(true);
+    expect(res.created).toBe(true);
+    expect(res.materializedProof).toBe(true);
+    expect(res.spark?.artifactPath && existsSync(res.spark.artifactPath)).toBe(true);
   });
 });

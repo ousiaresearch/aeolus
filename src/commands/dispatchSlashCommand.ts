@@ -93,6 +93,7 @@ import {
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyGazeCommand } from "../store/ambientGaze.js";
+import { applySparksCommand } from "../store/dreamSparks.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
   appendMemoryFact,
@@ -449,6 +450,11 @@ export async function dispatchSlashCommand(
   }
   if (lower === "/gaze" || lower === "/ambient") {
     const res = applyGazeCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    return { handled: true };
+  }
+  if (lower === "/sparks" || lower === "/spark") {
+    const res = applySparksCommand(arg);
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     return { handled: true };
   }

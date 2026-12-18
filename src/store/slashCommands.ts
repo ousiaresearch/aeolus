@@ -376,6 +376,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/sparks",
+    usage: "[list|add <title> :: <note>|open <id>|dismiss <id>|proofs on|off]",
+    desc: "Inspect or manage autonomous Dream Sparks (SPARKS.md + sandboxed interactive proofs)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/pack",
     usage: "[list|inspect <id|path|url>|install <id|path|url>|apply <id>|export [file] [--include-soul]|rm <id>]",
     desc: "Browse, inspect, install, apply & export Shareable Specialist Packs",

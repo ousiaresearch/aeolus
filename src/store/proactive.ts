@@ -8,6 +8,7 @@ import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConvers
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
 import { getToolSecret } from "./toolVault.js";
 import { readChemistryCues } from "./chemistry.js";
+import { readUnseenSparkCue, runDreamSparkCuriosity } from "./dreamSparks.js";
 import {
   computeConversationFingerprint,
   readActiveOpenThreads,
@@ -953,11 +954,16 @@ export function buildProactivePulsePrompt(
       ? `\n\nWorking chemistry & explicit boundaries from CHEMISTRY.md (always honor):\n${chemistryCues.map((c) => `- ${c}`).join("\n")}`
       : "";
 
+  const sparkCue = readUnseenSparkCue(opts?.dir ?? AEOLUS_DIR);
+  const sparkBlock = sparkCue
+    ? `\n\nUnseen overnight Dream Spark (share naturally ONLY if timely — clearly labelled as a sandboxed dream curiosity):\n- ${sparkCue.cueText}`
+    : "";
+
   const guidance = config.customGuidance
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${threadsBlock}${chemistryBlock}${calendarBlock}${journalBlock}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${chemistryBlock}${sparkBlock}${calendarBlock}${journalBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(
@@ -1320,6 +1326,19 @@ export async function runProactiveDreamTick(opts: {
       compactResult = opts.compactFn
         ? opts.compactFn()
         : compactIdleAgyConversations({ dir, now: now.getTime() });
+    }
+
+    // Quietly cultivate an original overnight Dream Spark in companion mode (18h cooldown, strictly sandboxed)
+    if (fresh.config.mode === "companion" && !opts.runCommand) {
+      try {
+        await runDreamSparkCuriosity(opts.messages, {
+          dir,
+          agentType: fresh.config.mode,
+          now,
+        });
+      } catch {
+        // non-fatal curiosity pass
+      }
     }
   }
 

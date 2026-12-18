@@ -20,6 +20,7 @@ import {
 } from "../store/proactive.js";
 import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyGazeCommand } from "../store/ambientGaze.js";
+import { applySparksCommand } from "../store/dreamSparks.js";
 import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
 import {
   applyBriefingCommand,
@@ -464,6 +465,16 @@ async function dispatchRemoteAction(
       const args = typeof payload.args === "string" ? payload.args : "status";
       const outcome = applyGazeCommand(args, { dir });
       return { ok: outcome.ok, message: outcome.message };
+    }
+    case "sparks_command": {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      const args = typeof payload.args === "string" ? payload.args : "list";
+      const outcome = applySparksCommand(args, { dir });
+      return {
+        ok: outcome.ok,
+        message: outcome.message,
+        ...(outcome.stagePath ? { stagePath: outcome.stagePath, stageTitle: outcome.stageTitle } : {}),
+      };
     }
     case "presence_command": {
       const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
