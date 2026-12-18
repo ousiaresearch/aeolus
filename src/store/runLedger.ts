@@ -285,6 +285,22 @@ export function openRunLedger(dbPath: string): Database {
   return db;
 }
 
+function beginImmediateWithRetry(db: Database, maxAttempts = 8): void {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (attempt < maxAttempts - 1 && /locked|busy/i.test(msg)) {
+        Bun.sleepSync(15 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
 export class RunLedger {
   readonly dbPath: string;
   private db: Database;
@@ -373,7 +389,7 @@ export class RunLedger {
     const missedRunPolicy = input.missedRunPolicy ?? "latest_only";
     const isPidAlive = input.isPidAlive ?? defaultIsPidAlive;
 
-    this.db.exec("BEGIN IMMEDIATE");
+    beginImmediateWithRetry(this.db);
     try {
       const existingRow = this.db
         .query<RawRow, [string]>("SELECT * FROM run_occurrences WHERE occurrence_key = ?")
@@ -545,7 +561,7 @@ export class RunLedger {
     input: CompleteOccurrenceInput,
   ): CompleteOccurrenceResult {
     const nowMs = input.nowMs ?? Date.now();
-    this.db.exec("BEGIN IMMEDIATE");
+    beginImmediateWithRetry(this.db);
     try {
       const row = this.db
         .query<RawRow, [string]>("SELECT * FROM run_occurrences WHERE occurrence_key = ?")

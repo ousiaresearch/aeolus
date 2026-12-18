@@ -61,6 +61,11 @@ const res = ledger.claimOccurrence({
   routineId: "sched_race",
   slotUtc: "2026-12-18T16:05Z",
 });
+if (res.claimed) {
+  ledger.markDispatched(res.occurrence.occurrenceKey, res.generation);
+  await Bun.sleep(25);
+  ledger.completeOccurrence(res.occurrence.occurrenceKey, res.generation, { state: "completed" });
+}
 ledger.close();
 console.log(res.claimed ? "WIN" : "LOSE");
 `,
