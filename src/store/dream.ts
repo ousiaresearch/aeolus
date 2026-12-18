@@ -484,7 +484,7 @@ export function undoLastDreamWrite(opts?: {
   return {
     ok: true,
     revertedAuditId: target.id,
-    restoredFrom: target.backupPath,
+    restoredFrom: target.backupPath ?? target.chemistryBackupPath ?? undefined,
     message: `↩ Reverted dream consolidation \`${target.id}\` (${bytesBefore}B → ${bytesAfter}B).`,
   };
 }

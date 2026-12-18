@@ -411,7 +411,7 @@ export async function runDreamSparkCuriosity(
   const memoryPath = join(dir, "MEMORY.md");
   const memoryText = existsSync(memoryPath) ? readFileSync(memoryPath, "utf8").slice(0, 1400) : "";
   const proofGate = canMaterializeSparkProof(dir, now, isCompanion);
-  const auxModel = resolveAuxiliaryModel("dream", { quota: opts?.quota });
+  const auxModel = resolveAuxiliaryModel({ quota: opts?.quota });
 
   const recentSnippet = messages
     .slice(-10)

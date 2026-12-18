@@ -149,11 +149,11 @@ export function collectRegisteredProjects(dir = AEOLUS_DIR): AmbientProjectSigna
 export function collectFailingWatchProbes(dir = AEOLUS_DIR): AmbientWatchSignal[] {
   const probes = loadWatchProbes(dir);
   return probes
-    .filter((p) => p.enabled && p.lastStatus === "failing")
+    .filter((p) => p.enabled && p.status === "failing")
     .map((p) => ({
       name: p.name,
-      status: p.lastStatus,
-      lastDetail: p.lastDetail,
+      status: p.status,
+      lastDetail: p.lastSummary,
     }));
 }
 
