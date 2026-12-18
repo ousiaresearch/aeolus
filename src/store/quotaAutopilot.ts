@@ -11,11 +11,28 @@ import type { AcpModelInfo } from "../acp/types.js";
 import { AEOLUS_DIR } from "./discovery.js";
 import {
   classifyModelPoolStrict,
+  getBucketRemainingBps,
   getBucketRemainingFraction,
   suggestPivotModel,
   type FirstPartyQuotaSnapshot,
   type PivotSuggestion,
 } from "./quota.js";
+import {
+  cancelTimedReservation,
+  clearWeeklyBackgroundBudget,
+  formatReservationStatusLines,
+  getEffectiveReserveBps,
+  getEffectiveWeeklyBudgetBps,
+  loadReservationPolicy,
+  parseHhMm,
+  previewReservationQueue,
+  releaseTimedReservation,
+  saveTimedReservation,
+  setWeeklyBackgroundBudget,
+  type ProtectedWindow,
+  type QueuedRoutinePreviewItem,
+  type ReservationPool,
+} from "./reservations.js";
 
 export const QUOTA_AUTOPILOT_FILENAME = "quota-autopilot.json";
 
@@ -438,32 +455,155 @@ export async function resolveAutopilotBackgroundGate(opts: {
   };
 }
 
-export function formatQuotaAutopilotStatus(dir = AEOLUS_DIR): string {
+export function formatQuotaAutopilotStatus(dir = AEOLUS_DIR, nowMs = Date.now()): string {
   const cfg = loadQuotaAutopilotConfig(dir);
+  const policy = loadReservationPolicy({ dir });
+  const resLines = formatReservationStatusLines(policy, nowMs);
   return [
     "🔋 **Smart Quota & Pool Autopilot** (first-party `agy` protection)",
     `• Status: **${cfg.enabled ? "ON" : "OFF"}**`,
     `• Background reserve floor: **${cfg.reserveFloorPct}%** (${cfg.pauseBackgroundBelowFloor ? "pauses missions/dreams below floor" : "advisory only"})`,
     `• Pool-pivot warning threshold: **${cfg.warnThresholdPct}%**`,
     `• Silent auto-pivot on floor: **${cfg.autoPivotOnFloor ? "ON" : "OFF"}**`,
+    ...resLines,
     "",
-    "Commands: `/quota floor <pct>` · `/quota warn <pct>` · `/quota autopivot on|off` · `/quota on|off`",
+    "Commands: `/quota floor <pct>` · `/quota reserve <pool> <pct> <HH:MM>-<HH:MM> <tz> date=<YYYY-MM-DD>` · `/quota preview ...` · `/quota release <pool>` · `/quota cancel <pool>` · `/quota budget <pool> <pct|off>`",
   ].join("\n");
+}
+
+function parsePoolArg(raw: string | undefined): ReservationPool | null {
+  const norm = (raw ?? "").trim().toLowerCase();
+  if (norm === "gemini") return "gemini";
+  if (norm === "third_party" || norm === "third-party" || norm === "claude" || norm === "gpt") {
+    return "third_party";
+  }
+  return null;
+}
+
+function parsePctToBps(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/%$/, "");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  if (!Number.isFinite(num) || num < 0 || num > 100) return null;
+  return Math.round(num * 100);
+}
+
+function parseReserveCommandTokens(tokens: string[]): {
+  ok: true;
+  pool: ReservationPool;
+  targetBps: number;
+  startLocal: string;
+  endLocal: string;
+  timeZone: string;
+  date?: string;
+  endDate?: string;
+  protectedWindow: ProtectedWindow;
+  dryRun: boolean;
+  label?: string;
+} | { ok: false; error: string } {
+  const positional: string[] = [];
+  let date: string | undefined;
+  let endDate: string | undefined;
+  let protectedWindow: ProtectedWindow = "5h";
+  let dryRun = false;
+  let label: string | undefined;
+
+  for (const tok of tokens) {
+    if (tok === "--dry-run" || tok === "--preview") {
+      dryRun = true;
+      continue;
+    }
+    if (tok.startsWith("date=")) {
+      date = tok.slice(5).trim();
+      continue;
+    }
+    if (tok.startsWith("end-date=")) {
+      endDate = tok.slice(9).trim();
+      continue;
+    }
+    if (tok.startsWith("--window=") || tok.startsWith("window=")) {
+      const w = tok.split("=")[1]?.trim().toLowerCase();
+      if (w === "5h" || w === "weekly") {
+        protectedWindow = w;
+        continue;
+      }
+      return { ok: false, error: `Invalid window "${w ?? ""}". Use 5h or weekly.` };
+    }
+    if (tok.startsWith("label=")) {
+      label = tok.slice(6).trim();
+      continue;
+    }
+    positional.push(tok);
+  }
+
+  const pool = parsePoolArg(positional[0]);
+  if (!pool) {
+    return {
+      ok: false,
+      error:
+        "Usage: `/quota reserve <gemini|third_party> <pct> <HH:MM>-<HH:MM> <IANA-tz> date=<YYYY-MM-DD> [--window=5h|weekly] [--dry-run]`",
+    };
+  }
+  const targetBps = parsePctToBps(positional[1]);
+  if (targetBps === null) {
+    return { ok: false, error: `Invalid target percentage "${positional[1] ?? ""}". Expected 0–100%.` };
+  }
+  const rangeTok = positional[2] ?? "";
+  const [rawStart, rawEnd] = rangeTok.split("-");
+  const startParsed = rawStart ? parseHhMm(rawStart) : null;
+  const endParsed = rawEnd ? parseHhMm(rawEnd) : null;
+  if (!startParsed || !endParsed) {
+    return { ok: false, error: `Invalid time range "${rangeTok}". Expected HH:MM-HH:MM (24-hour).` };
+  }
+  const timeZone = positional[3] ?? "";
+  if (!timeZone) {
+    return { ok: false, error: "Missing IANA time zone (e.g. America/New_York or UTC)." };
+  }
+  if (!date && positional[4] && /^\d{4}-\d{2}-\d{2}$/.test(positional[4])) {
+    date = positional[4];
+  }
+
+  return {
+    ok: true,
+    pool,
+    targetBps,
+    startLocal: startParsed.normalized,
+    endLocal: endParsed.normalized,
+    timeZone,
+    date,
+    endDate,
+    protectedWindow,
+    dryRun,
+    label,
+  };
 }
 
 export function applyQuotaAutopilotCommand(
   rawArg: string,
-  opts?: { dir?: string },
+  opts?: {
+    dir?: string;
+    scope?: string;
+    quota?: FirstPartyQuotaSnapshot | null;
+    queue?: ReadonlyArray<QueuedRoutinePreviewItem>;
+    weeklySpentBps?: number;
+    committedBps?: [number, number];
+    weeklyPromisedBps?: number;
+    nowMs?: number;
+  },
 ): QuotaAutopilotCommandOutcome {
   const dir = opts?.dir ?? AEOLUS_DIR;
+  const storeOpts = opts?.scope ? { scope: opts.scope, baseDir: dir } : { dir };
+  const nowMs = opts?.nowMs ?? Date.now();
   const trimmed = rawArg.trim();
-  const parts = trimmed.split(/\s+/);
+  const parts = trimmed.split(/\s+/).filter(Boolean);
   const first = (parts[0] ?? "").toLowerCase();
   const sub = first === "autopilot" ? (parts[1] ?? "").toLowerCase() : first;
-  const val = first === "autopilot" ? (parts[2] ?? "") : (parts[1] ?? "");
+  const rest = first === "autopilot" ? parts.slice(2) : parts.slice(1);
+  const val = rest[0] ?? "";
 
   if (!sub || sub === "status" || sub === "help") {
-    return { ok: true, message: formatQuotaAutopilotStatus(dir) };
+    return { ok: true, message: formatQuotaAutopilotStatus(dir, nowMs) };
   }
   if (sub === "on" || sub === "enable") {
     saveQuotaAutopilotConfig({ enabled: true }, dir);
@@ -497,5 +637,122 @@ export function applyQuotaAutopilotCommand(
     return { ok: true, mutated: true, message: `🔋 Silent auto-pivot on floor: **${on ? "ON" : "OFF"}**.` };
   }
 
-  return { ok: false, message: formatQuotaAutopilotStatus(dir) };
+  if (sub === "budget") {
+    const pool = parsePoolArg(rest[0]);
+    if (!pool) {
+      return { ok: false, message: "Usage: `/quota budget <gemini|third_party> <0-100|off>`" };
+    }
+    const rawCap = (rest[1] ?? "").toLowerCase();
+    if (rawCap === "off" || rawCap === "clear" || rawCap === "none") {
+      const res = clearWeeklyBackgroundBudget(pool, { ...storeOpts, nowMs });
+      return { ok: true, mutated: true, message: `🔋 ${res.message}` };
+    }
+    const budgetBps = parsePctToBps(rest[1]);
+    if (budgetBps === null) {
+      return { ok: false, message: "Usage: `/quota budget <gemini|third_party> <0-100|off>`" };
+    }
+    const res = setWeeklyBackgroundBudget(pool, budgetBps, { ...storeOpts, nowMs });
+    return res.ok
+      ? { ok: true, mutated: true, message: `🔋 ${res.message}` }
+      : { ok: false, message: res.error ?? "Failed to update weekly background budget." };
+  }
+
+  if (sub === "release") {
+    const pool = parsePoolArg(rest[0]) ?? "gemini";
+    const res = releaseTimedReservation(pool, { ...storeOpts, nowMs });
+    return { ok: true, mutated: res.released, message: `🔋 ${res.message}` };
+  }
+
+  if (sub === "cancel") {
+    const pool = parsePoolArg(rest[0]) ?? "gemini";
+    const res = cancelTimedReservation(pool, { ...storeOpts, nowMs });
+    return { ok: true, mutated: res.cancelled, message: `🔋 ${res.message}` };
+  }
+
+  if (sub === "preview" || sub === "reserve") {
+    const cfg = loadQuotaAutopilotConfig(dir);
+    const policy = loadReservationPolicy(storeOpts);
+    const isPreviewOnly = sub === "preview";
+
+    // `/quota preview [pool]` with no candidate target previews the currently active reservation
+    if (isPreviewOnly && rest.length <= 1) {
+      const pool = parsePoolArg(rest[0]) ?? "gemini";
+      const reserveBps = getEffectiveReserveBps(policy, pool, nowMs);
+      const poolGroup = pool === "gemini" ? opts?.quota?.gemini : opts?.quota?.thirdParty;
+      const remainingBps: [number | null, number | null] = [
+        getBucketRemainingBps(poolGroup?.fiveHour),
+        getBucketRemainingBps(poolGroup?.weekly),
+      ];
+      const floorBps: [number, number] = [cfg.reserveFloorPct * 100, cfg.reserveFloorPct * 100];
+      const preview = previewReservationQueue({
+        pool,
+        policyRevision: policy.revision,
+        remainingBps,
+        floorBps,
+        reserveBps,
+        committedBps: opts?.committedBps ?? [0, 0],
+        weeklyBudgetBps: getEffectiveWeeklyBudgetBps(policy, pool),
+        weeklySpentBps: opts?.weeklySpentBps ?? 0,
+        weeklyPromisedBps: opts?.weeklyPromisedBps ?? 0,
+        dataOK: Boolean(opts?.quota && !opts.quota.error),
+        queue: opts?.queue ?? [],
+      });
+      return { ok: true, mutated: false, message: preview.summaryText };
+    }
+
+    const parsed = parseReserveCommandTokens(rest);
+    if (!parsed.ok) return { ok: false, message: parsed.error };
+
+    if (isPreviewOnly || parsed.dryRun) {
+      const reserveBps: [number, number] =
+        parsed.protectedWindow === "weekly" ? [0, parsed.targetBps] : [parsed.targetBps, 0];
+      const poolGroup = parsed.pool === "gemini" ? opts?.quota?.gemini : opts?.quota?.thirdParty;
+      const remainingBps: [number | null, number | null] = [
+        getBucketRemainingBps(poolGroup?.fiveHour),
+        getBucketRemainingBps(poolGroup?.weekly),
+      ];
+      const floorBps: [number, number] = [cfg.reserveFloorPct * 100, cfg.reserveFloorPct * 100];
+      const preview = previewReservationQueue({
+        pool: parsed.pool,
+        policyRevision: policy.revision,
+        remainingBps,
+        floorBps,
+        reserveBps,
+        committedBps: opts?.committedBps ?? [0, 0],
+        weeklyBudgetBps: getEffectiveWeeklyBudgetBps(policy, parsed.pool),
+        weeklySpentBps: opts?.weeklySpentBps ?? 0,
+        weeklyPromisedBps: opts?.weeklyPromisedBps ?? 0,
+        dataOK: Boolean(opts?.quota && !opts.quota.error),
+        queue: opts?.queue ?? [],
+      });
+      return { ok: true, mutated: false, message: preview.summaryText };
+    }
+
+    const saved = saveTimedReservation(
+      {
+        pool: parsed.pool,
+        targetBps: parsed.targetBps,
+        protectedWindow: parsed.protectedWindow,
+        date: parsed.date,
+        endDate: parsed.endDate,
+        timeZone: parsed.timeZone,
+        startLocal: parsed.startLocal,
+        endLocal: parsed.endLocal,
+        label: parsed.label,
+        nowMs,
+      },
+      storeOpts,
+    );
+    if (!saved.ok || !saved.reservation) {
+      return { ok: false, mutated: false, message: saved.error ?? "Could not save reservation." };
+    }
+    const r = saved.reservation;
+    return {
+      ok: true,
+      mutated: true,
+      message: `🔋 Saved local balance target for **${r.pool}**: keep **${(r.targetBps / 100).toFixed(2).replace(/\.?0+$/, "")}%** (${r.protectedWindow}) for **${r.date} ${r.startLocal}–${r.endLocal} ${r.timeZone}** (note: local Aeolus policy only; provider windows remain external).`,
+    };
+  }
+
+  return { ok: false, message: formatQuotaAutopilotStatus(dir, nowMs) };
 }

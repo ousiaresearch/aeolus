@@ -401,7 +401,7 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/quota") {
-    const res = applyQuotaAutopilotCommand(arg);
+    const res = applyQuotaAutopilotCommand(arg, { quota: state.quota });
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("Quota autopilot updated", "success");
     return { handled: true };

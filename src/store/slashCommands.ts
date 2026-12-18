@@ -330,8 +330,8 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/quota",
-    usage: "[status|floor <pct>|warn <pct>|autopivot on|off|on|off]",
-    desc: "Smart first-party agy quota floor & pool-pivot autopilot settings",
+    usage: "[status|floor <pct>|reserve <pool> <pct> <HH:MM>-<HH:MM> <tz> date=<YYYY-MM-DD>|preview|release|cancel|budget <pool> <pct|off>|on|off]",
+    desc: "Smart first-party agy quota floor, timed session reserve, weekly background cap & dry-run preview",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

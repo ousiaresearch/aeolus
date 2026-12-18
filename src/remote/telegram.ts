@@ -3478,7 +3478,8 @@ export class TelegramGateway {
       if (cmd === "/quota" && arg.trim()) {
         const dir = this.getProfileDir();
         const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
-        const isReadOnly = sub === "status" || sub === "help";
+        const isDryRun = arg.includes("--dry-run") || arg.includes("--preview");
+        const isReadOnly = sub === "status" || sub === "help" || sub === "preview" || isDryRun;
         if (!isReadOnly && !route.isPrivate) {
           await this.sendTextSafe(
             chatId,
@@ -3487,7 +3488,8 @@ export class TelegramGateway {
           );
           return;
         }
-        const outcome = applyQuotaAutopilotCommand(arg, { dir });
+        const snap = this.opts.bridge.getSnapshot();
+        const outcome = applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota });
         await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
         return;
       }
