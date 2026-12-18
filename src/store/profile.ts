@@ -147,6 +147,39 @@ export function getAeolusDir(): string {
   return INITIAL_PATHS.aeolusDir;
 }
 
+export interface CapacityScopePaths {
+  scope: string;
+  scopeDir: string;
+  costLedgerPath: string;
+  reservationsPath: string;
+}
+
+/**
+ * Resolves the shared local capacity scope directory for profiles that share
+ * a single Antigravity subscription on this machine.
+ * Only aggregate commitments, budget policy, and opaque routine IDs live here —
+ * prompts, titles, notes, and delivery destinations stay profile-local.
+ */
+export function resolveCapacityScopePaths(opts?: {
+  scope?: string | null;
+  baseDir?: string;
+  homeDir?: string;
+}): CapacityScopePaths {
+  const rawScope = (opts?.scope ?? "default").trim();
+  const safeScope =
+    rawScope && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(rawScope) ? rawScope : "default";
+  const root = opts?.baseDir
+    ? resolve(opts.baseDir)
+    : join(opts?.homeDir ?? homedir(), ".gemini", "aeolus");
+  const scopeDir = safeScope === "default" ? root : join(root, "scopes", safeScope);
+  return {
+    scope: safeScope,
+    scopeDir,
+    costLedgerPath: join(scopeDir, "routine-cost.db"),
+    reservationsPath: join(scopeDir, "reservations.json"),
+  };
+}
+
 export function getActiveProfilePaths(): ResolvedProfilePaths {
   return INITIAL_PATHS;
 }
