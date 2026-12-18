@@ -33,6 +33,14 @@ import {
   type QueuedRoutinePreviewItem,
   type ReservationPool,
 } from "./reservations.js";
+import {
+  enableShadowRollout,
+  evaluatePilotGate,
+  loadReserveRollout,
+  optInRoutineRollout,
+  optInScopeRollout,
+  safeDisableReserveRollout,
+} from "./reserveRollout.js";
 
 export const QUOTA_AUTOPILOT_FILENAME = "quota-autopilot.json";
 
@@ -459,15 +467,22 @@ export function formatQuotaAutopilotStatus(dir = AEOLUS_DIR, nowMs = Date.now())
   const cfg = loadQuotaAutopilotConfig(dir);
   const policy = loadReservationPolicy({ dir });
   const resLines = formatReservationStatusLines(policy, nowMs);
+  const rollout = loadReserveRollout(dir);
+  const gate = evaluatePilotGate(rollout);
+  const rolloutLine =
+    rollout.stage === "disabled"
+      ? "• Reserve rollout stage: **disabled** (legacy floor mode)"
+      : `• Reserve rollout stage: **${rollout.stage}** (evals: ${rollout.counters.totalEvaluations} · admitted: ${rollout.counters.admitted} · shadow holds: ${rollout.counters.shadowHolds} · enforced holds: ${rollout.counters.enforcedHolds} · pilot gate: ${gate.readyForScopeExpansion ? "READY" : "warming up"})`;
   return [
     "🔋 **Smart Quota & Pool Autopilot** (first-party `agy` protection)",
     `• Status: **${cfg.enabled ? "ON" : "OFF"}**`,
     `• Background reserve floor: **${cfg.reserveFloorPct}%** (${cfg.pauseBackgroundBelowFloor ? "pauses missions/dreams below floor" : "advisory only"})`,
     `• Pool-pivot warning threshold: **${cfg.warnThresholdPct}%**`,
     `• Silent auto-pivot on floor: **${cfg.autoPivotOnFloor ? "ON" : "OFF"}**`,
+    rolloutLine,
     ...resLines,
     "",
-    "Commands: `/quota floor <pct>` · `/quota reserve <pool> <pct> <HH:MM>-<HH:MM> <tz> date=<YYYY-MM-DD>` · `/quota preview ...` · `/quota release <pool>` · `/quota cancel <pool>` · `/quota budget <pool> <pct|off>`",
+    "Commands: `/quota floor <pct>` · `/quota reserve <pool> <pct> <HH:MM>-<HH:MM> <tz> date=<YYYY-MM-DD>` · `/quota preview` · `/quota rollout shadow|optin <id>|scope <name>|off` · `/quota release <pool>` · `/quota budget <pool> <pct|off>`",
   ].join("\n");
 }
 
@@ -667,6 +682,68 @@ export function applyQuotaAutopilotCommand(
     const pool = parsePoolArg(rest[0]) ?? "gemini";
     const res = cancelTimedReservation(pool, { ...storeOpts, nowMs });
     return { ok: true, mutated: res.cancelled, message: `🔋 ${res.message}` };
+  }
+
+  if (sub === "rollout") {
+    const action = (rest[0] ?? "status").toLowerCase();
+    if (action === "status") {
+      const r = loadReserveRollout(dir);
+      const g = evaluatePilotGate(r);
+      return {
+        ok: true,
+        mutated: false,
+        message: [
+          `🔋 **Reserve Rollout Status:** \`${r.stage}\``,
+          `• Opted-in routines: ${r.optedInRoutineIds.length > 0 ? r.optedInRoutineIds.join(", ") : "none"}`,
+          `• Opted-in scopes: ${r.optedInScopes.length > 0 ? r.optedInScopes.join(", ") : "none"}`,
+          `• Counters: evals=${r.counters.totalEvaluations}, admitted=${r.counters.admitted}, shadowHolds=${r.counters.shadowHolds}, enforcedHolds=${r.counters.enforcedHolds}, uncertain=${r.counters.uncertainCount}`,
+          `• Pilot gate: **${g.readyForScopeExpansion ? "READY" : "NOT READY"}**${g.reasons.length > 0 ? ` (${g.reasons.join("; ")})` : ""}`,
+        ].join("\n"),
+      };
+    }
+    if (action === "shadow") {
+      enableShadowRollout(dir, nowMs);
+      return {
+        ok: true,
+        mutated: true,
+        message: "🔋 Reserve rollout set to **shadow mode** (evaluates dual-window policy and records counters without blocking background work).",
+      };
+    }
+    if (action === "optin" || action === "routine") {
+      const routineId = rest[1]?.trim();
+      if (!routineId) return { ok: false, message: "Usage: `/quota rollout optin <routineId>`" };
+      optInRoutineRollout(routineId, dir, nowMs);
+      return {
+        ok: true,
+        mutated: true,
+        message: `🔋 Opted routine \`${routineId}\` into enforced reserve admission (other routines stay in shadow mode).`,
+      };
+    }
+    if (action === "scope") {
+      const scopeName = rest[1]?.trim() || "default";
+      const out = optInScopeRollout(scopeName, dir, { nowMs });
+      if (!out.ok) {
+        return {
+          ok: false,
+          mutated: false,
+          message: `🔋 Pilot gate blocked scope expansion: ${out.gate.reasons.join("; ")}`,
+        };
+      }
+      return {
+        ok: true,
+        mutated: true,
+        message: `🔋 Expanded enforced reserve admission to scope \`${scopeName}\`.`,
+      };
+    }
+    if (action === "off" || action === "disable" || action === "rollback") {
+      const rb = safeDisableReserveRollout({ dir, nowMs });
+      return {
+        ok: true,
+        mutated: true,
+        message: `🔋 Reserve rollout safely disabled (cancelled ${rb.cancelledHeldCount} held item(s) with zero auto-replay; all schedules preserved).`,
+      };
+    }
+    return { ok: false, message: "Usage: `/quota rollout [status|shadow|optin <routineId>|scope <name>|off]`" };
   }
 
   if (sub === "preview" || sub === "reserve") {

@@ -26,6 +26,13 @@ import {
   loadReservationPolicy,
 } from "./reservations.js";
 import {
+  getReserveRolloutPath,
+  loadReserveRollout,
+  recordRolloutCounter,
+  resolveRolloutPolicyForRoutine,
+} from "./reserveRollout.js";
+import { existsSync } from "node:fs";
+import {
   RoutineCostStore,
   type CostRunOutcome,
   type InputSizeBand,
@@ -231,6 +238,41 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
   const marginBps: WindowPair<number> = req.marginBps ?? DEFAULT_ADMISSION_MARGIN_BPS;
   const protectionOn = isProtectionEnabled(req, autopilotCfg.enabled, reserveBps, weeklyBudgetBps);
 
+  // Honor persisted reserve-rollout.json when present & active (shadow -> routine_opt_in -> scope_opt_in)
+  const hasRolloutFile = existsSync(getReserveRolloutPath(storage.policyDir));
+  const rolloutState = hasRolloutFile ? loadReserveRollout(storage.policyDir) : null;
+  const rolloutActive = Boolean(rolloutState && rolloutState.stage !== "disabled");
+  const resolvedShadow =
+    req.shadowMode !== undefined
+      ? req.shadowMode
+      : rolloutState && rolloutActive
+        ? resolveRolloutPolicyForRoutine(rolloutState, {
+            routineId: req.routineId,
+            scope: storage.scope,
+          }).shadowMode
+        : false;
+  const recordDecisionCounter = (decision: AdmissionDecision): AdmissionDecision => {
+    if (rolloutActive) {
+      try {
+        recordRolloutCounter(
+          {
+            totalEvaluations: 1,
+            admitted: decision.verdict === "run" ? 1 : 0,
+            shadowHolds: decision.shadowHeld ? 1 : 0,
+            enforcedHolds: !decision.allow && decision.verdict.startsWith("hold:") ? 1 : 0,
+            uncertainCount: decision.verdict === "reconcile" ? 1 : 0,
+            duplicatePrevented: decision.verdict === "skip:duplicate" ? 1 : 0,
+          },
+          storage.policyDir,
+          nowMs,
+        );
+      } catch {
+        // non-fatal counter update
+      }
+    }
+    return decision;
+  };
+
   // Quick-path non-booking evaluations (stop, reconcile, duplicate, interactive, local, change-only skip)
   if (estop || !enabled) {
     return {
@@ -245,7 +287,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
     };
   }
   if (req.unknownOutcome) {
-    return {
+    return recordDecisionCounter({
       verdict: "reconcile",
       allow: false,
       reason: "Previous run has an uncertain outcome; reconcile before retrying.",
@@ -254,10 +296,10 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
       projectedRemainingBps: [null, null],
       effectiveTargetBps: [Math.max(floorBps[0], reserveBps[0]), Math.max(floorBps[1], reserveBps[1])],
       projectedWeeklySpentBps: null,
-    };
+    });
   }
   if (req.duplicate) {
-    return {
+    return recordDecisionCounter({
       verdict: "skip:duplicate",
       allow: false,
       reason: "Occurrence was already claimed or completed.",
@@ -266,7 +308,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
       projectedRemainingBps: [null, null],
       effectiveTargetBps: [Math.max(floorBps[0], reserveBps[0]), Math.max(floorBps[1], reserveBps[1])],
       projectedWeeklySpentBps: null,
-    };
+    });
   }
   if (mode === "interactive") {
     return {
@@ -325,17 +367,17 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
     const detail = !entryPathKnown
       ? `Held: unknown billable background path "${req.entryPath}" while quota protection is active.`
       : `Held: unknown model pool for "${req.modelId}" while quota protection is active.`;
-    return {
+    return recordDecisionCounter({
       verdict: "hold:unknown",
-      allow: Boolean(req.shadowMode),
-      shadowHeld: Boolean(req.shadowMode),
+      allow: resolvedShadow,
+      shadowHeld: resolvedShadow || undefined,
       reason: detail,
       entryPath: req.entryPath,
       pool,
       projectedRemainingBps: [null, null],
       effectiveTargetBps: [Math.max(floorBps[0], reserveBps[0]), Math.max(floorBps[1], reserveBps[1])],
       projectedWeeklySpentBps: null,
-    };
+    });
   }
 
   // If protection is completely off and no overrides force protection, allow without holding
@@ -427,8 +469,8 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
       });
 
       if (detail.verdict !== "run") {
-        const allowViaShadow = Boolean(req.shadowMode && detail.verdict.startsWith("hold:"));
-        return {
+        const allowViaShadow = Boolean(resolvedShadow && detail.verdict.startsWith("hold:"));
+        return recordDecisionCounter({
           verdict: detail.verdict,
           allow: allowViaShadow,
           shadowHeld: allowViaShadow || undefined,
@@ -438,7 +480,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
           projectedRemainingBps: detail.projectedRemainingBps,
           effectiveTargetBps: detail.effectiveTargetBps,
           projectedWeeklySpentBps: detail.projectedWeeklySpentBps,
-        };
+        });
       }
 
       const booked5h = upper[0] ?? 0;
@@ -477,7 +519,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
         };
       }
 
-      return {
+      return recordDecisionCounter({
         verdict: "run",
         allow: true,
         reason: detail.reason,
@@ -503,7 +545,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
           weekKey,
           startedAtMs: nowMs,
         },
-      };
+      });
     });
   } finally {
     store.close();

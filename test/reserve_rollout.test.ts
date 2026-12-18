@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { exportEncryptedBackup, verifyEncryptedBackup } from "../src/store/backup.js";
+import { admitBackgroundWork } from "../src/store/admission.js";
+import { applyQuotaAutopilotCommand } from "../src/store/quotaAutopilot.js";
 import { loadSchedules, saveSchedules, type ScheduledAutomation } from "../src/store/orchestration.js";
 import { resolveCapacityScopePaths } from "../src/store/profile.js";
 import {
@@ -318,6 +320,51 @@ describe("B06 · Opt-in rollout, backup privacy & rollback drill", () => {
       );
       expect(rejected.ok).toBe(false);
       expect(rejected.stalePreview).toBe(true);
+    });
+  });
+
+  test("admitBackgroundWork honors persisted shadow mode automatically and increments local rollout counters", () => {
+    withTmpDir((dir) => {
+      const nowMs = Date.parse("2026-12-18T18:00:00Z");
+      const cmd = applyQuotaAutopilotCommand("rollout shadow", { dir, nowMs });
+      expect(cmd.ok).toBe(true);
+      expect(cmd.mutated).toBe(true);
+
+      // Low 5h balance would normally hold (hold:5h), but shadow mode observes & counts without blocking
+      const decision = admitBackgroundWork({
+        routineId: "proactive_presence",
+        entryPath: "proactive_presence",
+        dir,
+        modelId: "gemini-3-pro",
+        quota: {
+          fetchedAt: nowMs,
+          groups: [],
+          gemini: {
+            name: "Gemini",
+            pool: "gemini",
+            buckets: [],
+            fiveHour: { id: "g5", name: "5h", window: "5h", remainingFraction: 0.10, remainingPct: 10 },
+            weekly: { id: "gw", name: "wk", window: "weekly", remainingFraction: 0.80, remainingPct: 80 },
+          },
+        },
+        upperOverrideBps: [200, 100],
+        nowMs,
+      });
+
+      expect(decision.verdict).toBe("hold:5h");
+      expect(decision.allow).toBe(true);
+      expect(decision.shadowHeld).toBe(true);
+
+      const state = loadReserveRollout(dir);
+      expect(state.stage).toBe("shadow");
+      expect(state.counters.totalEvaluations).toBe(1);
+      expect(state.counters.shadowHolds).toBe(1);
+      expect(state.counters.enforcedHolds).toBe(0);
+
+      const status = applyQuotaAutopilotCommand("rollout status", { dir, nowMs });
+      expect(status.ok).toBe(true);
+      expect(status.message).toContain("shadow");
+      expect(status.message).toContain("shadowHolds=1");
     });
   });
 });
