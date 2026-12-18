@@ -7,8 +7,6 @@ import { tickDueSchedules } from "../store/orchestration.js";
 import {
   buildDailyBriefing,
   formatDailyBriefing,
-  formatDailyBriefingSpeechScript,
-  getBriefingSchedulePeriod,
   isBriefingSchedule,
   isVoiceBriefingSchedule,
 } from "../store/briefing.js";
@@ -620,18 +618,28 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           },
           startMission: async (goal) => {
             const c = createMission({ goal, cwd: opts.cwd }, { dir });
-            return c.ok ? `started ${c.mission.id}` : c.error;
+            return c.ok
+              ? { status: "completed", output: `started ${c.mission.id}` }
+              : { status: "failed", error: c.error };
           },
           runCouncil: async (question) => {
             const c = await runFleetCouncil({ question, cwd: opts.cwd });
-            if (c.ok) await notifyAllGateways(c.message);
-            return c.ok ? c.message.slice(0, 200) : c.error ?? "council failed";
+            if (c.ok) {
+              await notifyAllGateways(c.message);
+              return { status: "completed", output: c.message.slice(0, 200) };
+            }
+            return { status: "failed", error: c.error ?? "council failed" };
           },
           prompt: async (p) => {
-            if (bridge.isBusy()) return "skipped: busy";
+            if (bridge.isBusy()) {
+              return { status: "busy", output: "skipped: busy", retryAfterSec: 15 };
+            }
             const r = await bridge.runProactiveCheckIn(p, { timeoutMs: 90_000 });
-            if (r.ok && !r.silent && r.text) await notifyAllGateways(r.text);
-            return r.text || "done";
+            if (!r.ok) {
+              return { status: "failed", error: r.error ?? "prompt failed" };
+            }
+            if (!r.silent && r.text) await notifyAllGateways(r.text);
+            return { status: "completed", output: r.text || "done" };
           },
         },
       });
@@ -653,25 +661,15 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   scheduleTimer = setInterval(() => {
     if (scheduleTicking) return;
     scheduleTicking = true;
-    const briefingVoiceScripts = new Map<string, string>();
+    const dir = bridge.getOnboardingDir();
     void tickDueSchedules({
-      customExecutor: async (job) => {
-        if (!isBriefingSchedule(job)) return null;
-        const dir = bridge.getOnboardingDir();
-        const period = getBriefingSchedulePeriod(job);
-        const briefing = await buildDailyBriefing({ dir, period });
-        const formatted = formatDailyBriefing(briefing);
-        if (isVoiceBriefingSchedule(job)) {
-          briefingVoiceScripts.set(job.id, formatDailyBriefingSpeechScript(briefing));
-        }
-        return { exitCode: 0, stdout: formatted, stderr: "" };
-      },
+      briefingDir: dir,
       onRun: (res) => {
         console.log(
           `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
         );
         if (isBriefingSchedule(res.job) && res.ok && res.output.trim()) {
-          const voiceScript = briefingVoiceScripts.get(res.job.id);
+          const voiceScript = res.voiceScript;
           const wantVoice = isVoiceBriefingSchedule(res.job) && Boolean(voiceScript);
           void notifyAllGateways(res.output, {
             isProactiveCheckIn: true,
@@ -679,6 +677,13 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             voiceText: voiceScript,
           });
           return;
+        }
+        if (res.ok && res.outcome === "completed") {
+          void triggerFlows({
+            trigger: "schedule",
+            source: res.job.name,
+            summary: res.job.lastOutputPreview || "completed",
+          });
         }
         const icon = res.job.lastStatus === "ok" ? "✅" : "⚠";
         const preview = (res.job.lastOutputPreview ?? "").trim().slice(0, 600);

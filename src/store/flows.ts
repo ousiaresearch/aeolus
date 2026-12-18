@@ -38,6 +38,17 @@ export interface FlowActionSpec {
   arg?: string;
 }
 
+export type FlowActionStatus = "completed" | "busy" | "missing_executor" | "partial" | "failed";
+
+export interface FlowActionResult {
+  status: FlowActionStatus;
+  output?: string;
+  error?: string;
+  retryAfterSec?: number;
+}
+
+export type FlowActionReturn = string | void | FlowActionResult;
+
 export interface AutomationFlow {
   id: string;
   name: string;
@@ -48,6 +59,10 @@ export interface AutomationFlow {
   cooldownSec: number;
   actions: FlowActionSpec[];
   lastTriggeredAt?: string;
+  /** Separate short retry delay for transient busy outcomes — never consumes completion cooldown. */
+  retryAfterAt?: string;
+  /** Open incident keys (by normalized source) cleared on watch_recover so repeat failures re-alert once. */
+  activeIncidents?: Record<string, string>;
   runCount: number;
   createdAt: string;
 }
@@ -72,17 +87,18 @@ export interface FlowAuditEntry {
   trigger: FlowTriggerKind;
   source: string;
   ok: boolean;
+  outcome: FlowActionStatus;
   outputs: string[];
   error?: string;
 }
 
 export interface FlowActionExecutors {
-  notify?: (message: string) => Promise<void>;
-  briefing?: (arg?: string) => Promise<string>;
-  recallSync?: () => Promise<string>;
-  startMission?: (goal: string) => Promise<string>;
-  runCouncil?: (question: string) => Promise<string>;
-  prompt?: (text: string) => Promise<string>;
+  notify?: (message: string) => Promise<FlowActionReturn>;
+  briefing?: (arg?: string) => Promise<FlowActionReturn>;
+  recallSync?: () => Promise<FlowActionReturn>;
+  startMission?: (goal: string) => Promise<FlowActionReturn>;
+  runCouncil?: (question: string) => Promise<FlowActionReturn>;
+  prompt?: (text: string) => Promise<FlowActionReturn>;
 }
 
 export interface FlowCommandOutcome {
@@ -257,8 +273,26 @@ function interpolateTemplate(template: string, event: FlowEventPayload): string 
     .replace(/\{\{trigger\}\}/gi, event.trigger);
 }
 
+function normalizeActionReturn(
+  ret: FlowActionReturn,
+  fallbackOutput: string,
+): FlowActionResult {
+  if (ret && typeof ret === "object" && "status" in ret) {
+    return ret;
+  }
+  if (typeof ret === "string") {
+    const trimmed = ret.trim();
+    if (/^skipped:\s*busy\b/i.test(trimmed)) {
+      return { status: "busy", output: trimmed };
+    }
+    return { status: "completed", output: trimmed };
+  }
+  return { status: "completed", output: fallbackOutput };
+}
+
 /**
- * Evaluates matching flows for a daemon event with cooldown, cycle guard, and ESTOP safety.
+ * Evaluates matching flows for a daemon event with honest tagged outcomes,
+ * separate retry delay vs completion cooldown, incident recovery reset, and ESTOP safety.
  */
 export async function dispatchFlowEvent(
   event: FlowEventPayload,
@@ -267,6 +301,8 @@ export async function dispatchFlowEvent(
     estopActive: boolean;
     executors: FlowActionExecutors;
     now?: Date;
+    /** Optional default retry delay (seconds) when an action reports busy without specifying retryAfterSec. */
+    busyRetryDelaySec?: number;
   },
 ): Promise<{ triggered: FlowAuditEntry[] }> {
   if (opts.estopActive) return { triggered: [] };
@@ -275,6 +311,25 @@ export async function dispatchFlowEvent(
   const nowMs = now.getTime();
   const all = loadFlows(dir);
   const triggered: FlowAuditEntry[] = [];
+  let stateMutated = false;
+
+  const sourceKey = event.source.trim().toLowerCase();
+
+  // Recovery clears open failure incidents & alert cooldowns on matching watch_fail flows
+  if (event.trigger === "watch_recover") {
+    for (const flow of all) {
+      if (flow.trigger !== "watch_fail") continue;
+      if (flow.activeIncidents && flow.activeIncidents[sourceKey]) {
+        delete flow.activeIncidents[sourceKey];
+        if (Object.keys(flow.activeIncidents).length === 0) {
+          delete flow.activeIncidents;
+        }
+        delete flow.lastTriggeredAt;
+        delete flow.retryAfterAt;
+        stateMutated = true;
+      }
+    }
+  }
 
   for (const flow of all) {
     if (!flow.enabled || flow.trigger !== event.trigger) continue;
@@ -282,46 +337,127 @@ export async function dispatchFlowEvent(
       const hay = `${event.source} ${event.summary}`.toLowerCase();
       if (!hay.includes(flow.match.toLowerCase())) continue;
     }
+
+    // Separate transient retry delay check (for busy deferrals)
+    if (flow.retryAfterAt) {
+      const retryUntil = Date.parse(flow.retryAfterAt);
+      if (Number.isFinite(retryUntil) && nowMs < retryUntil) continue;
+    }
+
+    // Incident deduplication for watch_fail: one alert per unresolved incident, not one per poll
+    if (event.trigger === "watch_fail" && flow.activeIncidents?.[sourceKey]) {
+      continue;
+    }
+
+    // Completion cooldown (only stamped after a genuine completed run)
     if (flow.lastTriggeredAt && flow.cooldownSec > 0) {
       const elapsedSec = (nowMs - Date.parse(flow.lastTriggeredAt)) / 1000;
       if (Number.isFinite(elapsedSec) && elapsedSec < flow.cooldownSec) continue;
     }
 
     const outputs: string[] = [];
-    let ok = true;
+    const statuses: FlowActionStatus[] = [];
     let errorMsg: string | undefined;
+    let requestedRetryAfterSec: number | undefined;
 
     for (const act of flow.actions.slice(0, 4)) {
       const arg = act.arg ? interpolateTemplate(act.arg, event) : `${event.source}: ${event.summary}`;
       try {
-        if (act.kind === "notify" && opts.executors.notify) {
-          await opts.executors.notify(`⚡ [Flow: ${flow.name}] ${arg}`);
-          outputs.push("notified");
-        } else if (act.kind === "briefing" && opts.executors.briefing) {
-          const out = await opts.executors.briefing(act.arg);
-          outputs.push(out.slice(0, 200));
-        } else if (act.kind === "recall_sync" && opts.executors.recallSync) {
-          const out = await opts.executors.recallSync();
-          outputs.push(out.slice(0, 140));
-        } else if (act.kind === "start_mission" && opts.executors.startMission) {
-          const out = await opts.executors.startMission(arg);
-          outputs.push(out.slice(0, 160));
-        } else if (act.kind === "run_council" && opts.executors.runCouncil) {
-          const out = await opts.executors.runCouncil(arg);
-          outputs.push(out.slice(0, 200));
-        } else if (act.kind === "prompt" && opts.executors.prompt) {
-          const out = await opts.executors.prompt(arg);
-          outputs.push(out.slice(0, 200));
+        let res: FlowActionResult;
+        if (act.kind === "notify") {
+          if (!opts.executors.notify) {
+            res = { status: "missing_executor", error: "Missing notify executor" };
+          } else {
+            res = normalizeActionReturn(
+              await opts.executors.notify(`⚡ [Flow: ${flow.name}] ${arg}`),
+              "notified",
+            );
+          }
+        } else if (act.kind === "briefing") {
+          if (!opts.executors.briefing) {
+            res = { status: "missing_executor", error: "Missing briefing executor" };
+          } else {
+            res = normalizeActionReturn(await opts.executors.briefing(act.arg), "briefing");
+          }
+        } else if (act.kind === "recall_sync") {
+          if (!opts.executors.recallSync) {
+            res = { status: "missing_executor", error: "Missing recallSync executor" };
+          } else {
+            res = normalizeActionReturn(await opts.executors.recallSync(), "synced");
+          }
+        } else if (act.kind === "start_mission") {
+          if (!opts.executors.startMission) {
+            res = { status: "missing_executor", error: "Missing startMission executor" };
+          } else {
+            res = normalizeActionReturn(await opts.executors.startMission(arg), "started");
+          }
+        } else if (act.kind === "run_council") {
+          if (!opts.executors.runCouncil) {
+            res = { status: "missing_executor", error: "Missing runCouncil executor" };
+          } else {
+            res = normalizeActionReturn(await opts.executors.runCouncil(arg), "council");
+          }
+        } else if (act.kind === "prompt") {
+          if (!opts.executors.prompt) {
+            res = { status: "missing_executor", error: "Missing prompt executor" };
+          } else {
+            res = normalizeActionReturn(await opts.executors.prompt(arg), "done");
+          }
+        } else {
+          res = { status: "missing_executor", error: `Unsupported action kind: ${act.kind}` };
+        }
+
+        statuses.push(res.status);
+        if (res.output) outputs.push(res.output.slice(0, 200));
+        if (res.error) errorMsg = redactSecrets(res.error).slice(0, 200);
+        if (typeof res.retryAfterSec === "number" && res.retryAfterSec > 0) {
+          requestedRetryAfterSec = Math.max(requestedRetryAfterSec ?? 0, res.retryAfterSec);
+        }
+        if (res.status === "failed" || res.status === "busy" || res.status === "missing_executor") {
+          break;
         }
       } catch (err) {
-        ok = false;
+        statuses.push("failed");
         errorMsg = redactSecrets(err instanceof Error ? err.message : String(err)).slice(0, 200);
         break;
       }
     }
 
-    flow.lastTriggeredAt = now.toISOString();
-    flow.runCount += 1;
+    const completedCount = statuses.filter((s) => s === "completed").length;
+    let outcome: FlowActionStatus;
+    if (statuses.length > 0 && completedCount === statuses.length) {
+      outcome = "completed";
+    } else if (completedCount > 0 || statuses.includes("partial")) {
+      outcome = "partial";
+    } else if (statuses.includes("busy")) {
+      outcome = "busy";
+    } else if (statuses.includes("missing_executor")) {
+      outcome = "missing_executor";
+    } else {
+      outcome = "failed";
+    }
+
+    const ok = outcome === "completed";
+
+    if (ok) {
+      flow.lastTriggeredAt = now.toISOString();
+      delete flow.retryAfterAt;
+      flow.runCount += 1;
+      if (event.trigger === "watch_fail") {
+        flow.activeIncidents = { ...(flow.activeIncidents ?? {}), [sourceKey]: now.toISOString() };
+      }
+      stateMutated = true;
+    } else if (outcome === "busy") {
+      // Never consume completion cooldown or increment runCount on busy deferral
+      const delaySec = requestedRetryAfterSec ?? opts.busyRetryDelaySec ?? 0;
+      if (delaySec > 0) {
+        flow.retryAfterAt = new Date(nowMs + delaySec * 1000).toISOString();
+        stateMutated = true;
+      } else if (flow.retryAfterAt) {
+        delete flow.retryAfterAt;
+        stateMutated = true;
+      }
+    }
 
     const audit: FlowAuditEntry = {
       timestamp: now.toISOString(),
@@ -330,6 +466,7 @@ export async function dispatchFlowEvent(
       trigger: event.trigger,
       source: event.source,
       ok,
+      outcome,
       outputs,
       ...(errorMsg ? { error: errorMsg } : {}),
     };
@@ -337,7 +474,7 @@ export async function dispatchFlowEvent(
     triggered.push(audit);
   }
 
-  if (triggered.length > 0) saveFlows(all, dir);
+  if (stateMutated) saveFlows(all, dir);
   return { triggered };
 }
 
