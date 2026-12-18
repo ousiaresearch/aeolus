@@ -346,8 +346,8 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/skill",
-    usage: "[list|recipes|install <recipe|url|github:owner/repo> [--scope workspace]|rm <name>]",
-    desc: "Security-audited skill installer (SG-01..12 fail-closed) & built-in starter recipes",
+    usage: "[list|catalog [--all]|pack [list|install|rm] <pack>|recipes|install <id|url|git:owner/repo[@ref]> [--scope workspace] [--force]|rm <name>]",
+    desc: "Security-audited Tier 2 optional skill packs & skill installer (SG-01..12 fail-closed)",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

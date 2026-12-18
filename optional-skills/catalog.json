@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "apple",
+      "title": "Apple Ecosystem (macOS)",
+      "description": "Native macOS integrations for Apple Notes, Apple Reminders, and iMessage/SMS via local CLIs and AppleScript."
+    },
+    {
+      "id": "linux-ops",
+      "title": "Linux & Container Ops",
+      "description": "Server-side systemd unit operations and Docker Compose container triage for Linux VPS and homelab hosts."
+    },
+    {
+      "id": "gamedev",
+      "title": "Game Development & Interactive Toys",
+      "description": "Godot 4 craft, GDScript engineering, playable HTML5 Canvas/WebAudio micro-games, and game-feel iteration."
+    },
+    {
+      "id": "research-pro",
+      "title": "Academic & Data Analysis",
+      "description": "Deep arXiv paper synthesis and reproducible local CSV/JSON/SQLite data profiling without hallucinated figures."
+    },
+    {
+      "id": "personal-studio",
+      "title": "Personal Studio & Publishing",
+      "description": "Software release engineering, owned music library/EQ curation, and static studio site auditing and publishing."
+    }
+  ],
+  "skills": [
+    {
+      "id": "apple-notes",
+      "pack": "apple",
+      "path": "apple/apple-notes",
+      "tagline": "Inspect, search, create, and organize Apple Notes on macOS via memo CLI or osascript",
+      "platforms": ["darwin"],
+      "anyBins": ["memo", "osascript"]
+    },
+    {
+      "id": "apple-reminders",
+      "pack": "apple",
+      "path": "apple/apple-reminders",
+      "tagline": "Manage macOS Apple Reminders lists, due dates, and Aeolus /work handoffs via remindctl or osascript",
+      "platforms": ["darwin"],
+      "anyBins": ["remindctl", "osascript"]
+    },
+    {
+      "id": "apple-imessage",
+      "pack": "apple",
+      "path": "apple/apple-imessage",
+      "tagline": "Read, search, and confirmation-gated send for macOS iMessage/SMS via imsg CLI or osascript",
+      "platforms": ["darwin"],
+      "anyBins": ["imsg", "osascript"]
+    },
+    {
+      "id": "systemd-service",
+      "pack": "linux-ops",
+      "path": "linux-ops/systemd-service",
+      "tagline": "Diagnose, inspect, diff, and safely manage Linux user and system systemd units and journald logs",
+      "platforms": ["linux"],
+      "requiresBins": ["systemctl"]
+    },
+    {
+      "id": "docker-compose-ops",
+      "pack": "linux-ops",
+      "path": "linux-ops/docker-compose-ops",
+      "tagline": "Inspect, debug, and safely operate Docker containers and Compose stacks with bounded logs and volume safety",
+      "platforms": ["linux", "darwin"],
+      "requiresBins": ["docker"]
+    },
+    {
+      "id": "godot-craft",
+      "pack": "gamedev",
+      "path": "gamedev/godot-craft",
+      "tagline": "Typed GDScript 4 architecture, scene-tree hygiene, physics/shader debugging, and game-feel tuning for Godot 4",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "web-arcade",
+      "pack": "gamedev",
+      "path": "gamedev/web-arcade",
+      "tagline": "Build crisp, playable HTML5 Canvas/WebAudio micro-games and interactive toys with fixed-timestep loops and live QA",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "arxiv-papers",
+      "pack": "research-pro",
+      "path": "research-pro/arxiv-papers",
+      "tagline": "Search, fetch, critically dissect, and compare arXiv papers separating empirical results from speculation",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "data-wrangler",
+      "pack": "research-pro",
+      "path": "research-pro/data-wrangler",
+      "tagline": "Profile, query, clean, and chart local CSV, JSON, SQLite, and Parquet datasets reproducibly",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "release-captain",
+      "pack": "personal-studio",
+      "path": "personal-studio/release-captain",
+      "tagline": "Execute verified software releases with version parity, SHA-256 checksums, zero-hype changelogs, and rollback plans",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "music-curator",
+      "pack": "personal-studio",
+      "path": "personal-studio/music-curator",
+      "tagline": "Analyze owned music exports, taste profiles, vibe clusters, playlists, and acoustic EQ curves locally",
+      "platforms": ["linux", "darwin", "win32"]
+    },
+    {
+      "id": "static-publish",
+      "pack": "personal-studio",
+      "path": "personal-studio/static-publish",
+      "tagline": "Build, audit, visually QA, and safely ship static websites and interactive studio proofs",
+      "platforms": ["linux", "darwin", "win32"]
+    }
+  ]
+}

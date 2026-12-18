@@ -6,6 +6,7 @@ import {
   AEOLUS_BUNDLE_HASH,
   AEOLUS_VERSION,
   EMBEDDED_EIKON_FILES,
+  EMBEDDED_OPTIONAL_SKILL_FILES,
   EMBEDDED_PLUGIN_FILES,
 } from "./embeddedBundle.js";
 
@@ -52,21 +53,24 @@ export function getBundleExtractRoot(baseDir = join(BASE_AEOLUS_DIR, "bundle")):
  */
 export function ensureEmbeddedAssetsExtracted(
   baseDir = join(BASE_AEOLUS_DIR, "bundle"),
-): { eikonsDir: string; pluginDir: string; extracted: boolean } {
+): { eikonsDir: string; pluginDir: string; optionalSkillsDir: string; extracted: boolean } {
   const root = getBundleExtractRoot(baseDir);
   const eikonsDir = join(root, "eikons");
   const pluginDir = join(root, "plugins", "aeolus-guard");
+  const optionalSkillsDir = join(root, "optional-skills");
   const stampPath = join(root, ".stamp");
 
   const hasEmbedded =
-    Object.keys(EMBEDDED_PLUGIN_FILES).length > 0 || Object.keys(EMBEDDED_EIKON_FILES).length > 0;
+    Object.keys(EMBEDDED_PLUGIN_FILES).length > 0 ||
+    Object.keys(EMBEDDED_OPTIONAL_SKILL_FILES).length > 0 ||
+    Object.keys(EMBEDDED_EIKON_FILES).length > 0;
   if (!hasEmbedded) {
-    return { eikonsDir, pluginDir, extracted: false };
+    return { eikonsDir, pluginDir, optionalSkillsDir, extracted: false };
   }
 
   try {
     if (existsSync(stampPath) && readFileSync(stampPath, "utf8").trim() === AEOLUS_BUNDLE_HASH) {
-      return { eikonsDir, pluginDir, extracted: true };
+      return { eikonsDir, pluginDir, optionalSkillsDir, extracted: true };
     }
   } catch {
     // re-extract
@@ -85,6 +89,12 @@ export function ensureEmbeddedAssetsExtracted(
     }
   }
 
+  for (const [rel, content] of Object.entries(EMBEDDED_OPTIONAL_SKILL_FILES)) {
+    const dest = join(optionalSkillsDir, rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content, "utf8");
+  }
+
   for (const [rel, content] of Object.entries(EMBEDDED_EIKON_FILES)) {
     const dest = join(eikonsDir, rel);
     mkdirSync(dirname(dest), { recursive: true });
@@ -93,7 +103,7 @@ export function ensureEmbeddedAssetsExtracted(
 
   mkdirSync(root, { recursive: true });
   writeFileSync(stampPath, `${AEOLUS_BUNDLE_HASH}\n`, "utf8");
-  return { eikonsDir, pluginDir, extracted: true };
+  return { eikonsDir, pluginDir, optionalSkillsDir, extracted: true };
 }
 
 /**
@@ -116,6 +126,18 @@ export function resolveBundledPluginDir(repoRoot = SOURCE_REPO_ROOT): string {
     return sourceDir;
   }
   return ensureEmbeddedAssetsExtracted().pluginDir;
+}
+
+/**
+ * Resolves the bundled Tier 2 `optional-skills/` catalog directory (prefers repo checkout in dev,
+ * transparently extracts embedded optional-skill files when running as a standalone binary).
+ */
+export function resolveOptionalSkillsDir(repoRoot = SOURCE_REPO_ROOT): string {
+  const sourceDir = join(repoRoot, "optional-skills");
+  if (existsSync(join(sourceDir, "catalog.json"))) {
+    return sourceDir;
+  }
+  return ensureEmbeddedAssetsExtracted().optionalSkillsDir;
 }
 
 export function getAeolusVersionString(): string {

@@ -77,6 +77,13 @@ try {
     join(repoRoot, "plugins", "aeolus-guard"),
     (rel) => !rel.endsWith(".pyc") && !rel.endsWith(".DS_Store") && !rel.includes("/__pycache__/"),
   );
+  const optionalSkillsRoot = join(repoRoot, "optional-skills");
+  const optionalSkillFiles = existsSync(optionalSkillsRoot)
+    ? collectFiles(
+        optionalSkillsRoot,
+        (rel) => !rel.endsWith(".pyc") && !rel.endsWith(".DS_Store") && !rel.includes("/__pycache__/"),
+      )
+    : {};
   const eikonFiles = collectFiles(
     join(repoRoot, "assets", "eikons"),
     (rel) => rel.endsWith(".eikon") || rel.endsWith(".diagnostics.json"),
@@ -87,6 +94,9 @@ try {
   for (const [k, v] of Object.entries(pluginFiles)) {
     hash.update(`p:${k}\0${v}\0`);
   }
+  for (const [k, v] of Object.entries(optionalSkillFiles)) {
+    hash.update(`o:${k}\0${v}\0`);
+  }
   for (const [k, v] of Object.entries(eikonFiles)) {
     hash.update(`e:${k}\0${v}\0`);
   }
@@ -96,6 +106,7 @@ try {
 export const AEOLUS_VERSION = ${JSON.stringify(version)};
 export const AEOLUS_BUNDLE_HASH = ${JSON.stringify(bundleHash)};
 export const EMBEDDED_PLUGIN_FILES: Record<string, string> = ${JSON.stringify(pluginFiles)};
+export const EMBEDDED_OPTIONAL_SKILL_FILES: Record<string, string> = ${JSON.stringify(optionalSkillFiles)};
 export const EMBEDDED_EIKON_FILES: Record<string, string> = ${JSON.stringify(eikonFiles)};
 `;
 
@@ -130,7 +141,7 @@ export const EMBEDDED_EIKON_FILES: Record<string, string> = ${JSON.stringify(eik
   if (target) buildCmd.push("--target", target);
 
   console.log(
-    `Compiling Aeolus v${version} (${Object.keys(pluginFiles).length} plugin files, ${Object.keys(eikonFiles).length} eikon assets, hash ${bundleHash})…`,
+    `Compiling Aeolus v${version} (${Object.keys(pluginFiles).length} plugin files, ${Object.keys(optionalSkillFiles).length} optional-skill files, ${Object.keys(eikonFiles).length} eikon assets, hash ${bundleHash})…`,
   );
   const res = Bun.spawnSync(buildCmd, {
     cwd: repoRoot,

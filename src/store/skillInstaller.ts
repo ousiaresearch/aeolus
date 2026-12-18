@@ -14,6 +14,14 @@ import { basename, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 import { validatePublicRecallUrl } from "./deepRecall.js";
 import {
+  evaluateSkillEligibility,
+  findOptionalPack,
+  findOptionalSkill,
+  loadOptionalSkillCatalog,
+  type SkillEligibilityEnv,
+  type SkillEligibilityResult,
+} from "./optionalSkills.js";
+import {
   auditSkill,
   lintSkill,
   type SkillAuditResult,
@@ -119,8 +127,19 @@ export interface SkillInstallResult {
   ok: boolean;
   skillName?: string;
   installedPath?: string;
+  source?: "optional" | "recipe" | "local" | "remote";
+  eligibility?: SkillEligibilityResult;
   audit?: SkillAuditResult;
   lint?: SkillLintResult;
+  error?: string;
+}
+
+export interface PackInstallResult {
+  ok: boolean;
+  packId: string;
+  installed: Array<{ id: string; grade: string; path: string }>;
+  skipped: Array<{ id: string; reasons: string[] }>;
+  failed: Array<{ id: string; error: string }>;
   error?: string;
 }
 
@@ -168,18 +187,21 @@ function resolveTargetToUrl(target: string): { ok: true; url: string; suggestedN
     };
   }
 
-  // github:owner/repo[/path/to/skill] shorthand -> raw.githubusercontent.com
-  const ghMatch = trimmed.match(/^(?:github:)?([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)(?:\/(.+))?$/);
+  // github:owner/repo[/path/to/skill][@ref] or git:owner/repo[/path/to/skill][@ref] -> raw.githubusercontent.com
+  const ghMatch = trimmed.match(
+    /^(?:github:|git:)?([a-zA-Z0-9_.-]+)\/([a-zA-Z0-9_.-]+)(?:\/([^@\s]+))?(?:@([a-zA-Z0-9_./-]+))?$/,
+  );
   if (ghMatch) {
     const owner = ghMatch[1]!;
     const repo = ghMatch[2]!;
     const subpath = (ghMatch[3] ?? "").replace(/^\/+|\/+$/g, "");
+    const ref = (ghMatch[4] ?? "main").replace(/^\/+|\/+$/g, "") || "main";
     const rawPath = subpath
       ? subpath.toLowerCase().endsWith(".md")
         ? subpath
         : `${subpath}/SKILL.md`
       : "SKILL.md";
-    const url = `https://raw.githubusercontent.com/${owner}/${repo}/main/${rawPath}`;
+    const url = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${rawPath}`;
     const suggestedName = (subpath ? basename(subpath.replace(/\/SKILL\.md$/i, "")) : repo)
       .toLowerCase()
       .replace(/[^a-z0-9-]/g, "-")
@@ -189,14 +211,15 @@ function resolveTargetToUrl(target: string): { ok: true; url: string; suggestedN
 
   return {
     ok: false,
-    error: `Unknown skill recipe or source "${target}". Run \`aeolus skill recipes\` or pass an https:// URL or github:owner/repo/path.`,
+    error: `Unknown optional skill, recipe, or source "${target}". Run \`aeolus skill catalog\`, \`aeolus skill recipes\`, or pass an https:// URL or git:owner/repo[@ref].`,
   };
 }
 
 /**
- * Installs a built-in recipe, local directory, or remote SKILL.md into a temp staging sandbox,
- * runs Aeolus's full 12-rule `auditSkill` + `lintSkill`, fails closed on grade D/F or critical/high findings,
- * and atomically installs into the profile or workspace skills directory.
+ * Installs a Tier 2 optional skill, built-in recipe, local directory, or remote SKILL.md into
+ * a temp staging sandbox, runs OS/binary gating (for optional skills unless `force: true`) plus
+ * Aeolus's full 12-rule `auditSkill` + `lintSkill`, fails closed on grade D/F or critical/high
+ * findings, and atomically installs into the profile or workspace skills directory.
  */
 export async function installAuditedSkill(
   target: string,
@@ -204,26 +227,63 @@ export async function installAuditedSkill(
     scope?: SkillInstallScope;
     dir?: string;
     cwd?: string;
+    optionalDir?: string;
+    force?: boolean;
+    platform?: NodeJS.Platform;
+    hasBin?: (bin: string) => boolean;
     allowWarnings?: boolean;
     fetchFn?: typeof fetch;
   },
 ): Promise<SkillInstallResult> {
   const trimmed = target.trim();
-  if (!trimmed) return { ok: false, error: "Specify a skill recipe ID, URL, local directory, or github:owner/repo." };
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: "Specify an optional skill ID, recipe ID, URL, local directory, or git:owner/repo[@ref].",
+    };
+  }
 
   const scope: SkillInstallScope = opts?.scope ?? "profile";
   const stageRoot = mkdtempSync(join(tmpdir(), "aeolus-skill-stage-"));
 
   try {
     let skillName = "";
-    const recipe = BUILTIN_SKILL_RECIPES.find((r) => r.id === trimmed.toLowerCase());
+    let source: SkillInstallResult["source"] = "remote";
+    let eligibility: SkillEligibilityResult | undefined;
 
-    if (recipe) {
+    const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
+    const optionalMatch = findOptionalSkill(trimmed, catalog);
+    const recipe = !optionalMatch
+      ? BUILTIN_SKILL_RECIPES.find((r) => r.id === trimmed.toLowerCase())
+      : undefined;
+
+    if (optionalMatch) {
+      source = "optional";
+      eligibility = evaluateSkillEligibility(optionalMatch.entry, {
+        platform: opts?.platform,
+        hasBin: opts?.hasBin,
+      });
+      if (!eligibility.eligible && !opts?.force) {
+        return {
+          ok: false,
+          skillName: optionalMatch.entry.id,
+          source,
+          eligibility,
+          error: `Skill "${optionalMatch.entry.id}" is gated on this host (${eligibility.reasons.join("; ")}). Pass --force to install anyway.`,
+        };
+      }
+      skillName = optionalMatch.entry.id;
+      const stageDir = join(stageRoot, skillName);
+      mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+      cpSync(optionalMatch.dir, stageDir, { recursive: true, dereference: false });
+    } else if (recipe) {
+      source = "recipe";
       skillName = recipe.id;
       const stageDir = join(stageRoot, skillName);
       mkdirSync(stageDir, { recursive: true, mode: 0o700 });
       writeFileSync(join(stageDir, "SKILL.md"), recipe.markdown, { encoding: "utf8", mode: 0o600 });
     } else if (!/^https?:\/\//i.test(trimmed) && existsSync(resolve(opts?.cwd ?? process.cwd(), trimmed))) {
+      source = "local";
       const srcAbs = resolve(opts?.cwd ?? process.cwd(), trimmed);
       const st = lstatSync(srcAbs);
       if (st.isSymbolicLink()) {
@@ -242,6 +302,7 @@ export async function installAuditedSkill(
         cpSync(srcAbs, join(stageDir, "SKILL.md"), { dereference: false });
       }
     } else {
+      source = "remote";
       const resolved = resolveTargetToUrl(trimmed);
       if (!resolved.ok) return { ok: false, error: resolved.error };
       skillName = resolved.suggestedName;
@@ -331,12 +392,97 @@ export async function installAuditedSkill(
       ok: true,
       skillName: finalName,
       installedPath: destDir,
+      source,
+      eligibility,
       audit,
       lint,
     };
   } finally {
     rmSync(stageRoot, { recursive: true, force: true });
   }
+}
+
+/**
+ * Installs every eligible skill in a Tier 2 optional pack (or all skills if `force: true`),
+ * running the full security audit + lint gate per skill.
+ */
+export async function installOptionalPack(
+  packId: string,
+  opts?: {
+    scope?: SkillInstallScope;
+    dir?: string;
+    cwd?: string;
+    optionalDir?: string;
+    force?: boolean;
+    platform?: NodeJS.Platform;
+    hasBin?: (bin: string) => boolean;
+    allowWarnings?: boolean;
+  },
+): Promise<PackInstallResult> {
+  const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
+  const found = findOptionalPack(packId, catalog);
+  if (!found) {
+    const valid = catalog.packs.map((p) => p.id).join(", ") || "none";
+    return {
+      ok: false,
+      packId,
+      installed: [],
+      skipped: [],
+      failed: [],
+      error: `Unknown optional pack "${packId}". Available packs: ${valid}.`,
+    };
+  }
+
+  const installed: PackInstallResult["installed"] = [];
+  const skipped: PackInstallResult["skipped"] = [];
+  const failed: PackInstallResult["failed"] = [];
+
+  for (const { entry } of found.skills) {
+    const elig = evaluateSkillEligibility(entry, {
+      platform: opts?.platform,
+      hasBin: opts?.hasBin,
+    });
+    if (!elig.eligible && !opts?.force) {
+      skipped.push({ id: entry.id, reasons: elig.reasons });
+      continue;
+    }
+    const res = await installAuditedSkill(entry.id, opts);
+    if (res.ok && res.installedPath) {
+      installed.push({
+        id: res.skillName ?? entry.id,
+        grade: res.audit?.grade ?? "A",
+        path: res.installedPath,
+      });
+    } else {
+      failed.push({ id: entry.id, error: res.error ?? "Install failed." });
+    }
+  }
+
+  return {
+    ok: failed.length === 0 && (installed.length > 0 || skipped.length > 0),
+    packId: found.pack.id,
+    installed,
+    skipped,
+    failed,
+  };
+}
+
+export function removeOptionalPack(
+  packId: string,
+  opts?: { scope?: SkillInstallScope; dir?: string; cwd?: string; optionalDir?: string },
+): { ok: boolean; removed: string[]; error?: string } {
+  const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
+  const found = findOptionalPack(packId, catalog);
+  if (!found) {
+    return { ok: false, removed: [], error: `Unknown optional pack "${packId}".` };
+  }
+  const removed: string[] = [];
+  for (const { entry } of found.skills) {
+    if (removeInstalledSkill(entry.id, opts)) {
+      removed.push(entry.id);
+    }
+  }
+  return { ok: true, removed };
 }
 
 export function listInstalledProfileSkills(opts?: { dir?: string; cwd?: string }): Array<{
@@ -380,9 +526,86 @@ export function removeInstalledSkill(
   return false;
 }
 
+function formatCatalogOutput(opts: {
+  dir?: string;
+  cwd?: string;
+  optionalDir?: string;
+  platform?: NodeJS.Platform;
+  hasBin?: (bin: string) => boolean;
+  showAll?: boolean;
+  packFilter?: string;
+}): string {
+  const catalog = loadOptionalSkillCatalog(opts.optionalDir);
+  const installed = new Set(listInstalledProfileSkills(opts).map((s) => s.name));
+  const env: SkillEligibilityEnv = { platform: opts.platform, hasBin: opts.hasBin };
+
+  const packsToShow = opts.packFilter
+    ? catalog.packs.filter((p) => p.id === opts.packFilter!.toLowerCase())
+    : catalog.packs;
+
+  if (packsToShow.length === 0) {
+    return opts.packFilter
+      ? `No optional pack named "${opts.packFilter}". Available packs: ${catalog.packs.map((p) => p.id).join(", ") || "none"}.`
+      : "No Tier 2 optional skill catalog found.";
+  }
+
+  let hiddenCount = 0;
+  const lines: string[] = [
+    `📦 **Tier 2 Optional Skill Catalog (${catalog.skills.length} skills · ${catalog.packs.length} packs · Grade A)**`,
+  ];
+
+  for (const pack of packsToShow) {
+    const packSkills = catalog.skills.filter((s) => s.pack === pack.id);
+    const visibleLines: string[] = [];
+
+    for (const s of packSkills) {
+      const elig = evaluateSkillEligibility(s, env);
+      const isInstalled = installed.has(s.id);
+      if (!elig.eligible && !isInstalled && !opts.showAll) {
+        hiddenCount += 1;
+        continue;
+      }
+      const badge = isInstalled
+        ? "✅ installed"
+        : elig.eligible
+          ? "● ready"
+          : `⊘ ${elig.reasons.join("; ")}`;
+      visibleLines.push(`  • \`${s.id}\` [${badge}] — ${s.tagline}`);
+    }
+
+    if (visibleLines.length > 0 || opts.showAll) {
+      lines.push("", `**${pack.title}** (\`${pack.id}\`)`);
+      if (visibleLines.length > 0) {
+        lines.push(...visibleLines);
+      } else {
+        lines.push("  _(no skills matched current host filter)_");
+      }
+    }
+  }
+
+  if (hiddenCount > 0 && !opts.showAll) {
+    lines.push(
+      "",
+      `_${hiddenCount} host-gated skill(s) hidden on this OS/PATH — pass \`--all\` to inspect everything._`,
+    );
+  }
+  lines.push(
+    "",
+    "Install one: `aeolus skill install <id>` · Install pack: `aeolus skill pack install <pack>` · Remove: `aeolus skill rm <id>`",
+  );
+  return lines.join("\n");
+}
+
 export async function applySkillCommand(
   rawArg: string,
-  opts?: { dir?: string; cwd?: string; fetchFn?: typeof fetch },
+  opts?: {
+    dir?: string;
+    cwd?: string;
+    optionalDir?: string;
+    platform?: NodeJS.Platform;
+    hasBin?: (bin: string) => boolean;
+    fetchFn?: typeof fetch;
+  },
 ): Promise<SkillCommandOutcome> {
   const trimmed = rawArg.trim();
   const parts = trimmed.split(/\s+/);
@@ -391,11 +614,12 @@ export async function applySkillCommand(
 
   if (!trimmed || sub === "list" || sub === "ls") {
     const installed = listInstalledProfileSkills(opts);
+    const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
     const lines = [
-      `🧩 **Audited Skills (${installed.length} installed · ${BUILTIN_SKILL_RECIPES.length} built-in recipes)**`,
+      `🧩 **Audited Skills (${installed.length} installed · ${catalog.skills.length} Tier 2 optional across ${catalog.packs.length} packs · ${BUILTIN_SKILL_RECIPES.length} recipes)**`,
     ];
     if (installed.length === 0) {
-      lines.push("No custom skills installed yet.");
+      lines.push("No optional or custom skills installed yet.");
     } else {
       for (const s of installed) {
         lines.push(`• **${s.name}** (${s.scope} · Grade ${s.grade}) — \`${s.path}\``);
@@ -403,40 +627,154 @@ export async function applySkillCommand(
     }
     lines.push(
       "",
-      "Commands: `aeolus skill recipes` · `aeolus skill install <recipe|url|github:owner/repo> [--scope workspace]` · `aeolus skill rm <name>`",
+      "Commands: `aeolus skill catalog [--all]` · `aeolus skill pack install <pack>` · `aeolus skill install <id|url|git:owner/repo[@ref]> [--scope workspace] [--force]` · `aeolus skill rm <name>`",
     );
     return { ok: true, message: lines.join("\n") };
   }
 
-  if (sub === "recipes" || sub === "catalog") {
+  if (sub === "catalog" || sub === "optional" || sub === "packs") {
+    const showAll = /(?:^|\s)(?:--all|-a)(?:\s|$)/i.test(rest);
+    const packMatch = rest.match(/(?:^|\s)--pack(?:=|\s+)([a-z0-9_-]+)/i);
+    const positionalPack = rest
+      .replace(/(?:^|\s)(?:--all|-a)\b/gi, "")
+      .replace(/(?:^|\s)--pack(?:=|\s+)[a-z0-9_-]+/gi, "")
+      .trim();
+    const packFilter = packMatch?.[1] ?? (positionalPack || undefined);
+    return {
+      ok: true,
+      message: formatCatalogOutput({
+        ...opts,
+        showAll,
+        packFilter,
+      }),
+    };
+  }
+
+  if (sub === "recipes") {
     const lines = [
       "📦 **Pre-Audited Starter Skill Recipes (Grade A)**",
       ...BUILTIN_SKILL_RECIPES.map((r) => `• \`${r.id}\` — ${r.tagline}`),
       "",
-      "Install any recipe with: `aeolus skill install <id>`",
+      "Install any recipe with: `aeolus skill install <id>` (or run `aeolus skill catalog` for the 12 Tier 2 optional skills)",
     ];
     return { ok: true, message: lines.join("\n") };
   }
 
-  if (sub === "install" || sub === "add") {
+  if (sub === "pack") {
     const workspaceScope = /\s--scope(?:=|\s+)workspace\b/i.test(rest);
-    const allowWarnings = /\s--allow-warnings\b/i.test(rest);
+    const force = /(?:^|\s)--force\b/i.test(rest);
+    const allowWarnings = /(?:^|\s)--allow-warnings\b/i.test(rest);
+    const cleaned = rest
+      .replace(/\s--scope(?:=|\s+)(?:profile|workspace)\b/gi, "")
+      .replace(/(?:^|\s)--force\b/gi, "")
+      .replace(/(?:^|\s)--allow-warnings\b/gi, "")
+      .trim();
+    const [packActionRaw, packTarget] = cleaned.split(/\s+/);
+    const packAction = (packActionRaw ?? "").toLowerCase();
+
+    if (!packAction || packAction === "list" || packAction === "ls") {
+      const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
+      const lines = [
+        `📦 **Tier 2 Optional Skill Packs (${catalog.packs.length})**`,
+        ...catalog.packs.map((p) => {
+          const count = catalog.skills.filter((s) => s.pack === p.id).length;
+          return `• \`${p.id}\` (${count} skills) — ${p.title}: ${p.description}`;
+        }),
+        "",
+        "Run `aeolus skill catalog <pack>` or `aeolus skill pack install <pack>`.",
+      ];
+      return { ok: true, message: lines.join("\n") };
+    }
+
+    if (packAction === "install" || packAction === "add" || packAction === "enable") {
+      if (!packTarget) {
+        return {
+          ok: false,
+          message: "Usage: `aeolus skill pack install <pack> [--scope profile|workspace] [--force]`",
+        };
+      }
+      const res = await installOptionalPack(packTarget, {
+        ...opts,
+        scope: workspaceScope ? "workspace" : "profile",
+        force,
+        allowWarnings,
+      });
+      if (res.error) return { ok: false, message: `🛡 ${res.error}` };
+      const lines = [`📦 **Pack \`${res.packId}\`**`];
+      if (res.installed.length > 0) {
+        lines.push(
+          `✅ Installed (${res.installed.length}): ${res.installed.map((s) => `\`${s.id}\` (Grade ${s.grade})`).join(", ")}`,
+        );
+      }
+      if (res.skipped.length > 0) {
+        lines.push(
+          `⊘ Skipped on this host (${res.skipped.length}): ${res.skipped.map((s) => `\`${s.id}\` (${s.reasons.join("; ")})`).join(", ")}`,
+        );
+      }
+      if (res.failed.length > 0) {
+        lines.push(
+          `✖ Failed (${res.failed.length}): ${res.failed.map((s) => `\`${s.id}\` (${s.error})`).join(", ")}`,
+        );
+      }
+      return {
+        ok: res.failed.length === 0,
+        mutated: res.installed.length > 0,
+        message: lines.join("\n"),
+      };
+    }
+
+    if (packAction === "rm" || packAction === "remove" || packAction === "disable") {
+      if (!packTarget) return { ok: false, message: "Usage: `aeolus skill pack rm <pack>`" };
+      const res = removeOptionalPack(packTarget, {
+        ...opts,
+        scope: workspaceScope ? "workspace" : undefined,
+      });
+      if (!res.ok) return { ok: false, message: res.error ?? `Failed to remove pack "${packTarget}".` };
+      return res.removed.length > 0
+        ? {
+            ok: true,
+            mutated: true,
+            message: `🗑 Removed ${res.removed.length} skill(s) from pack \`${packTarget}\`: ${res.removed.map((s) => `\`${s}\``).join(", ")}`,
+          }
+        : { ok: false, message: `No installed skills from pack "${packTarget}" found.` };
+    }
+
+    return {
+      ok: false,
+      message: "Usage: `aeolus skill pack [list|install|rm] <pack> [--scope profile|workspace] [--force]`",
+    };
+  }
+
+  if (sub === "install" || sub === "add" || sub === "enable") {
+    const workspaceScope = /\s--scope(?:=|\s+)workspace\b/i.test(rest);
+    const allowWarnings = /(?:^|\s)--allow-warnings\b/i.test(rest);
+    const force = /(?:^|\s)--force\b/i.test(rest);
     const target = rest
       .replace(/\s--scope(?:=|\s+)(?:profile|workspace)\b/gi, "")
-      .replace(/\s--allow-warnings\b/gi, "")
+      .replace(/(?:^|\s)--allow-warnings\b/gi, "")
+      .replace(/(?:^|\s)--force\b/gi, "")
       .trim();
     if (!target) {
       return {
         ok: false,
-        message: "Usage: `aeolus skill install <recipe|https-url|github:owner/repo> [--scope profile|workspace]`",
+        message:
+          "Usage: `aeolus skill install <id|pack:<pack>|https-url|git:owner/repo[@ref]> [--scope profile|workspace] [--force]`",
       };
     }
+
+    if (/^pack:/i.test(target)) {
+      const packId = target.slice("pack:".length).trim();
+      return applySkillCommand(
+        `pack install ${packId}${workspaceScope ? " --scope workspace" : ""}${force ? " --force" : ""}${allowWarnings ? " --allow-warnings" : ""}`,
+        opts,
+      );
+    }
+
     const res = await installAuditedSkill(target, {
+      ...opts,
       scope: workspaceScope ? "workspace" : "profile",
-      dir: opts?.dir,
-      cwd: opts?.cwd,
+      force,
       allowWarnings,
-      fetchFn: opts?.fetchFn,
     });
     if (!res.ok) return { ok: false, message: `🛡 ${res.error}` };
     return {
@@ -446,16 +784,21 @@ export async function applySkillCommand(
     };
   }
 
-  if (sub === "rm" || sub === "remove" || sub === "delete") {
-    if (!rest) return { ok: false, message: "Usage: `aeolus skill rm <name>`" };
-    const removed = removeInstalledSkill(rest, opts);
+  if (sub === "rm" || sub === "remove" || sub === "delete" || sub === "disable") {
+    const target = rest.trim();
+    if (!target) return { ok: false, message: "Usage: `aeolus skill rm <name|pack:<pack>>`" };
+    if (/^pack:/i.test(target)) {
+      return applySkillCommand(`pack rm ${target.slice("pack:".length).trim()}`, opts);
+    }
+    const removed = removeInstalledSkill(target, opts);
     return removed
-      ? { ok: true, mutated: true, message: `🗑 Removed skill "${rest}".` }
-      : { ok: false, message: `No installed skill matching "${rest}".` };
+      ? { ok: true, mutated: true, message: `🗑 Removed skill "${target}".` }
+      : { ok: false, message: `No installed skill matching "${target}".` };
   }
 
   return {
     ok: false,
-    message: "Unknown `skill` subcommand. Try `list`, `recipes`, `install <target>`, or `rm <name>`.",
+    message:
+      "Unknown `skill` subcommand. Try `list`, `catalog [--all]`, `pack [list|install|rm] <pack>`, `recipes`, `install <target>`, or `rm <name>`.",
   };
 }

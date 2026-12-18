@@ -113,6 +113,7 @@ import {
 import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
 import { applyWorkCommand } from "../store/workView.js";
+import { applySkillCommand } from "../store/skillInstaller.js";
 import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
@@ -3311,7 +3312,7 @@ export class TelegramGateway {
           "- `/plan [task]` · `/artifact [name]` · `/sendfile <path>` · `/diff` · `/pr` · `/ci` · `/lsp`",
           "- `/verify [cmd]` · `/review [focus]` · `/rollback [list|<id>]`",
           "- `/memory [show|timeline|digest|dream|undo]` · `/remember <fact>` · `/pack`",
-          "- `/skills [list|audit|lint]` · `/kanban [list|add|done]` · `/insights`",
+          "- `/skills [list|audit|lint]` · `/skill [catalog|pack|install|rm]` · `/kanban [list|add|done]` · `/insights`",
           "",
           "**Cockpit & Daemon Ops**",
           "- `/web` — Mobile Web PWA (60s HTTPS ticket) · `/doctor`",
@@ -5402,6 +5403,33 @@ export class TelegramGateway {
     if (cmd === "/skills") {
       const snap = this.opts.bridge.getSnapshot();
       await this.sendTextSafe(chatId, this.scrub(handleSkillsSubcommand(arg, snap.cwd)), threadOpt);
+      return;
+    }
+
+    if (cmd === "/skill") {
+      const snap = this.opts.bridge.getSnapshot();
+      const subParts = arg.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const sub0 = subParts[0] ?? "";
+      const sub1 = subParts[1] ?? "";
+      const isMutating =
+        sub0 === "install" ||
+        sub0 === "add" ||
+        sub0 === "enable" ||
+        sub0 === "rm" ||
+        sub0 === "remove" ||
+        sub0 === "delete" ||
+        sub0 === "disable" ||
+        (sub0 === "pack" && (sub1 === "install" || sub1 === "add" || sub1 === "enable" || sub1 === "rm" || sub1 === "remove" || sub1 === "disable"));
+      if (isMutating && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Mutating `/skill` commands are restricted to private DM chats.",
+          threadOpt,
+        );
+        return;
+      }
+      const res = await applySkillCommand(arg, { dir: this.getProfileDir(), cwd: snap.cwd });
+      await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
       return;
     }
 

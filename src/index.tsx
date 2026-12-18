@@ -159,7 +159,7 @@ Usage:
   aeolus people [list|add|promise|waiting|done ...] People & commitments continuity graph
   aeolus flow [list|add|toggle|history|rm] Event-driven zero-token automation pipelines
   aeolus quota [status|floor|warn|autopivot] Smart first-party agy quota floor & pool autopilot
-  aeolus skill [list|recipes|install|rm] Security-audited skill installer (SG-01..12 fail-closed)
+  aeolus skill [list|catalog|pack|recipes|install|rm] Audited Tier 2 optional packs & skill installer (SG-01..12)
   aeolus backup [export|verify|import]   AES-256-GCM encrypted portable profile backup & migration
   aeolus sandbox [--dry-run]            Sync .aeolus/policy.json to native agy OS sandbox settings
   aeolus watch [list|add|run|tick|urgent|toggle|rm] Zero-token HTTP/command watch probes for ops triage
