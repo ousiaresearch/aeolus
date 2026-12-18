@@ -37,6 +37,15 @@ import {
   getDefaultProactiveConfig,
   saveProactivePresence,
 } from "../src/store/proactive.js";
+import {
+  STAGE_SANDBOX_CSP,
+  listStageItems,
+  parseStageDirectives,
+  readStageItemContent,
+  registerStageItem,
+} from "../src/store/stage.js";
+import { createMobileWebFetchHandler } from "../src/remote/webServer.js";
+import { buildMobileAppHtml } from "../src/remote/mobileAppHtml.js";
 
 const tempDirs: string[] = [];
 
@@ -376,5 +385,94 @@ describe("Wave 3 — Autonomous Curiosity & Sandboxed Dream Sparks (dreamSparks.
     expect(res.created).toBe(true);
     expect(res.materializedProof).toBe(true);
     expect(res.spark?.artifactPath && existsSync(res.spark.artifactPath)).toBe(true);
+  });
+});
+
+describe("Wave 4 — Shared Vision (Look) & Sandboxed Live Stage", () => {
+  test("parses <aeolus-stage>, enforces containment, serves CSP-locked /api/stage/:id, and wires PWA Look + Stage UI", async () => {
+    const dir = makeTempDir();
+    const ws = makeTempDir("aeolus-stage-ws-");
+    const outsideDir = makeTempDir("aeolus-stage-out-");
+    const outsideHtml = join(outsideDir, "secret.html");
+    writeFileSync(outsideHtml, "<html><body>OUTSIDE</body></html>", "utf8");
+
+    // 1. Parse directive cleanly
+    const parsed = parseStageDirectives(
+      `Look at this:\n<aeolus-stage path="${join(ws, "proof.html")}" title="Phase Study" />`,
+    );
+    expect(parsed.cleanText).toBe("Look at this:");
+    expect(parsed.items.length).toBe(1);
+    expect(parsed.items[0]!.title).toBe("Phase Study");
+
+    // 2. Containment blocks files outside sparks/, stage/, and workspace
+    const blocked = registerStageItem({ path: outsideHtml, title: "Evil", dir, workspaceDir: ws });
+    expect(blocked.ok).toBe(false);
+
+    // 3. Valid proof inside workspace registers & sanitizes external scripts
+    const proofPath = join(ws, "proof.html");
+    writeFileSync(
+      proofPath,
+      `<!doctype html><html><head><script src="https://cdn.evil/x.js"></script></head><body><h1>Phase Study</h1></body></html>`,
+      "utf8",
+    );
+    const reg = registerStageItem({ path: proofPath, title: "Phase Study", dir, workspaceDir: ws });
+    expect(reg.ok).toBe(true);
+    expect(reg.item).toBeDefined();
+
+    // 4. Materialized Dream Spark automatically appears in listStageItems
+    const spk = recordDreamSpark({
+      title: "Braille Horizon",
+      question: "Contour density?",
+      note: "Tiny canvas study",
+      deservesProof: true,
+      dir,
+    });
+    materializeSparkProof({
+      sparkId: spk.spark!.id,
+      html: "<!doctype html><html><body><svg></svg></body></html>",
+      dir,
+    });
+    const allItems = listStageItems({ dir, workspaceDir: ws });
+    expect(allItems.length).toBe(2);
+    expect(allItems.some((i) => i.source === "spark" && i.title === "Braille Horizon")).toBe(true);
+
+    // 5. Auth-gated /api/stage & CSP-locked /api/stage/:id endpoints
+    const fakeBridge: any = {
+      getOnboardingDir: () => dir,
+      getSnapshot: () => ({ cwd: ws, messages: [], paused: false }),
+    };
+    const handler = createMobileWebFetchHandler({ bridge: fakeBridge, token: "stage-tok" });
+
+    const unauth = await handler(new Request("http://127.0.0.1:4190/api/stage"));
+    expect(unauth?.status).toBe(401);
+
+    const listRes = await handler(
+      new Request("http://127.0.0.1:4190/api/stage", {
+        headers: { Authorization: "Bearer stage-tok" },
+      }),
+    );
+    expect(listRes?.status).toBe(200);
+    const listJson = (await listRes!.json()) as { ok: boolean; items: Array<{ id: string; title: string }> };
+    expect(listJson.ok).toBe(true);
+    expect(listJson.items.length).toBe(2);
+
+    const itemRes = await handler(
+      new Request(`http://127.0.0.1:4190/api/stage/${reg.item!.id}?token=stage-tok`),
+    );
+    expect(itemRes?.status).toBe(200);
+    expect(itemRes!.headers.get("Content-Security-Policy")).toBe(STAGE_SANDBOX_CSP);
+    expect(itemRes!.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    const body = await itemRes!.text();
+    expect(body).toContain("<h1>Phase Study</h1>");
+    expect(body).not.toContain("cdn.evil");
+
+    // 6. Direct readStageItemContent check + PWA Look camera & Stage markup present
+    expect(readStageItemContent(reg.item!.id, { dir, workspaceDir: ws }).ok).toBe(true);
+    const pwaHtml = buildMobileAppHtml();
+    expect(pwaHtml).toContain('id="cameraInput"');
+    expect(pwaHtml).toContain('capture="environment"');
+    expect(pwaHtml).toContain('id="lookBtn"');
+    expect(pwaHtml).toContain('data-sheet="stage"');
+    expect(pwaHtml).toContain('sandbox", "allow-scripts"');
   });
 });

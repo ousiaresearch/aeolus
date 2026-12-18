@@ -21,6 +21,12 @@ import {
 import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyGazeCommand } from "../store/ambientGaze.js";
 import { applySparksCommand } from "../store/dreamSparks.js";
+import {
+  STAGE_SANDBOX_CSP,
+  listStageItems,
+  readStageItemContent,
+  registerStageItem,
+} from "../store/stage.js";
 import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
 import {
   applyBriefingCommand,
@@ -470,9 +476,21 @@ async function dispatchRemoteAction(
       const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
       const args = typeof payload.args === "string" ? payload.args : "list";
       const outcome = applySparksCommand(args, { dir });
+      let stageId: string | undefined;
+      if (outcome.stagePath) {
+        const reg = registerStageItem({
+          path: outcome.stagePath,
+          title: outcome.stageTitle,
+          source: "spark",
+          dir,
+          workspaceDir: bridge.getSnapshot().cwd,
+        });
+        if (reg.ok && reg.item) stageId = reg.item.id;
+      }
       return {
         ok: outcome.ok,
         message: outcome.message,
+        ...(stageId ? { stageId } : {}),
         ...(outcome.stagePath ? { stagePath: outcome.stagePath, stageTitle: outcome.stageTitle } : {}),
       };
     }
@@ -1386,6 +1404,53 @@ export function createMobileWebFetchHandler(opts: {
             "Content-Type": resolved.mimeType,
             "Content-Disposition": `${wantInline ? "inline" : "attachment"}; filename="${safeName}"`,
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+          },
+        }),
+      );
+    }
+
+    if (url.pathname === "/api/stage" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const items = listStageItems({ dir: dir ?? AEOLUS_DIR, workspaceDir: snap.cwd });
+      return wrap(
+        Response.json(
+          { ok: true, items },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname.startsWith("/api/stage/") && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const stageId = decodeURIComponent(url.pathname.slice("/api/stage/".length)).trim();
+      const snap = opts.bridge.getSnapshot();
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const res = readStageItemContent(stageId, { dir: dir ?? AEOLUS_DIR, workspaceDir: snap.cwd });
+      if (!res.ok || !res.content || !res.mimeType) {
+        return wrap(Response.json({ ok: false, error: res.error ?? "Not found" }, { status: 404 }));
+      }
+      return wrap(
+        new Response(res.content, {
+          headers: {
+            "Content-Type": res.mimeType,
+            "Content-Security-Policy": STAGE_SANDBOX_CSP,
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
           },
         }),

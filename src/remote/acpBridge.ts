@@ -44,6 +44,7 @@ import {
 } from "../store/cacheClock.js";
 import { resolveAgentTypeDefaults } from "../store/agentTypes.js";
 import { consumeAmbientGazeDelta } from "../store/ambientGaze.js";
+import { parseStageDirectives, registerStageItem } from "../store/stage.js";
 import {
   parseAcpUsageReport,
   syncAgyConversationMetadata,
@@ -1501,6 +1502,18 @@ export class RemoteAcpBridge {
         }
       }
 
+      if (assistantText.includes("<aeolus-stage")) {
+        const parsedSt = parseStageDirectives(assistantText);
+        for (const item of parsedSt.items) {
+          registerStageItem({
+            path: item.path,
+            title: item.title,
+            dir: this.opts.onboardingDir,
+            workspaceDir: this.state.cwd,
+          });
+        }
+      }
+
       if (assistantText.includes("<aeolus-journal")) {
         const parsedJ = parseJournalDirectives(assistantText);
         if (parsedJ.found) {
@@ -1723,6 +1736,18 @@ export class RemoteAcpBridge {
         parsed.urgent && !parsed.text.startsWith("🚨")
           ? `🚨 ${parsed.text}`
           : parsed.text;
+
+      if (finalText.includes("<aeolus-stage")) {
+        const parsedSt = parseStageDirectives(finalText);
+        for (const item of parsedSt.items) {
+          registerStageItem({
+            path: item.path,
+            title: item.title,
+            dir: this.opts.onboardingDir,
+            workspaceDir: this.state.cwd,
+          });
+        }
+      }
 
       const msg: BridgeMessage = {
         id: `proactive-${Date.now()}-${this.state.messages.length}`,

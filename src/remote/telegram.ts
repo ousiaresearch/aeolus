@@ -160,6 +160,7 @@ import {
 import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyGazeCommand } from "../store/ambientGaze.js";
 import { applySparksCommand } from "../store/dreamSparks.js";
+import { parseStageDirectives, registerStageItem } from "../store/stage.js";
 import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
@@ -2039,9 +2040,20 @@ export class TelegramGateway {
       if (Number.isFinite(n) && n > 0) targets.add(n);
     }
 
-    const parsedFiles = parseSendFileDirectives(text);
-    const cleanText = parsedFiles.cleanText || (parsedFiles.files.length > 0 ? "" : text);
+    const parsedStage = parseStageDirectives(text);
+    const parsedFiles = parseSendFileDirectives(parsedStage.cleanText);
     const dir = this.getProfileDir();
+    const stageFilesToAttach = parsedStage.items.map((st) => {
+      registerStageItem({
+        path: st.path,
+        title: st.title,
+        dir,
+        workspaceDir: this.opts.bridge.getSnapshot().cwd,
+      });
+      return { path: st.path, caption: st.title ? `◈ Live Stage: ${st.title}` : undefined };
+    });
+    const allFiles = [...parsedFiles.files, ...stageFilesToAttach];
+    const cleanText = parsedFiles.cleanText || (allFiles.length > 0 ? "" : text);
     const voiceCfg = opts?.isProactiveCheckIn ? loadVoiceConfig(dir) : null;
     const wantVoice = Boolean(
       opts?.forceVoice ||
@@ -2066,7 +2078,7 @@ export class TelegramGateway {
           msgId = await this.sendTextSafe(chatId, cleanText, { disableNotification: false });
         }
         let sentAnyFile = false;
-        for (const fileDir of parsedFiles.files.slice(0, 6)) {
+        for (const fileDir of allFiles.slice(0, 6)) {
           const sendRes = await this.sendSafeFileToChat(ownerRoute, fileDir.path, fileDir.caption);
           if (sendRes.ok) {
             sentAnyFile = true;
@@ -7080,14 +7092,25 @@ export class TelegramGateway {
         return;
       }
 
-      // Extract optional `<aeolus-send-file>`, `<aeolus-choices>`, & `<aeolus-hatch>` directives
-      const parsedFiles = parseSendFileDirectives(rawFinalText);
+      // Extract optional `<aeolus-stage>`, `<aeolus-send-file>`, `<aeolus-choices>`, & `<aeolus-hatch>` directives
+      const parsedStage = parseStageDirectives(rawFinalText);
+      const parsedFiles = parseSendFileDirectives(parsedStage.cleanText);
       const parsedChoices = parseStructuredChoices(parsedFiles.cleanText);
       const parsedHatch = parseHatchDirectives(parsedChoices.cleanText);
+      const stageAttach = parsedStage.items.map((st) => {
+        registerStageItem({
+          path: st.path,
+          title: st.title,
+          dir: this.getProfileDir(),
+          workspaceDir: this.opts.bridge.getSnapshot().cwd,
+        });
+        return { path: st.path, caption: st.title ? `◈ Live Stage: ${st.title}` : undefined };
+      });
+      const outboundFiles = [...parsedFiles.files, ...stageAttach];
       const finalText =
         parsedHatch.cleanText ||
         parsedChoices.choices?.question ||
-        (parsedFiles.files.length > 0 || parsedHatch.found ? "" : rawFinalText);
+        (outboundFiles.length > 0 || parsedHatch.found ? "" : rawFinalText);
       const scrubbed = this.scrub(finalText);
       const chunks = scrubbed ? chunkTelegramHtmlAware(scrubbed, TELEGRAM_MAX_LEN) : [];
 
@@ -7238,8 +7261,8 @@ export class TelegramGateway {
         await this.deleteMessageSafe(chatId, staleId);
       }
 
-      // Deliver any agent-requested `<aeolus-send-file path="..." />` attachments cleanly
-      for (const fileDir of parsedFiles.files.slice(0, 6)) {
+      // Deliver any agent-requested `<aeolus-send-file>` & `<aeolus-stage>` attachments cleanly
+      for (const fileDir of outboundFiles.slice(0, 6)) {
         const sendRes = await this.sendSafeFileToChat(route, fileDir.path, fileDir.caption);
         if (!sendRes.ok) {
           await this.sendTextSafe(chatId, `⚠ Could not attach \`${fileDir.path}\`: ${sendRes.error}`, {

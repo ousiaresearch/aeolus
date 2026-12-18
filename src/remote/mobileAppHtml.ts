@@ -490,6 +490,8 @@ export function buildMobileAppHtml(): string {
 
   <div class="composer">
     <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
+    <input id="cameraInput" type="file" accept="image/*" capture="environment" style="display:none" />
+    <button class="composer-tool" id="lookBtn" type="button" title="Look — snap photo with camera" aria-label="Snap photo with camera"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
     <button class="composer-tool" id="uploadBtn" type="button" title="Attach image, audio or file" aria-label="Attach file"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
     <button class="composer-tool" id="voiceBtn" type="button" title="Record voice note (native agy audio)" aria-label="Record voice note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
     <textarea id="prompt" rows="1" placeholder="Message Aeolus…"></textarea>
@@ -516,6 +518,10 @@ export function buildMobileAppHtml(): string {
   </div>
   <div class="deck-section">Workspace &amp; Fleet</div>
   <div class="deck-grid">
+    <button class="deck-tile" data-sheet="stage" type="button"><span class="deck-tile-name">live stage</span><span class="deck-tile-desc">Sandboxed proofs &amp; sparks</span></button>
+    <button class="deck-tile" data-sheet="sparks" type="button"><span class="deck-tile-name">sparks</span><span class="deck-tile-desc">Overnight curiosity log</span></button>
+    <button class="deck-tile" data-sheet="gaze" type="button"><span class="deck-tile-name">gaze</span><span class="deck-tile-desc">Ambient workbench delta</span></button>
+    <button class="deck-tile" data-sheet="chemistry" type="button"><span class="deck-tile-name">chemistry</span><span class="deck-tile-desc">Rhythms &amp; boundaries</span></button>
     <button class="deck-tile" data-sheet="fleet" type="button"><span class="deck-tile-name">fleet</span><span class="deck-tile-desc">Profiles &amp; council</span></button>
     <button class="deck-tile" data-sheet="packs" type="button"><span class="deck-tile-name">packs</span><span class="deck-tile-desc">Specialist packs</span></button>
     <button class="deck-tile" data-sheet="artifacts" type="button"><span class="deck-tile-name">artifacts</span><span class="deck-tile-desc">Inspect &amp; comment</span></button>
@@ -820,14 +826,32 @@ export function buildMobileAppHtml(): string {
       }
     }
 
-    const contentText = m.role === "assistant" ? stripHatchXml(m.content || "") : (m.content || "");
-    if (entry.lastContent !== contentText) {
-      entry.lastContent = contentText;
+    const rawContent = m.role === "assistant" ? stripHatchXml(m.content || "") : (m.content || "");
+    const stageRefs = [];
+    const contentText = rawContent.replace(/<aeolus-stage\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/aeolus-stage>)/gi, (_all, attrs, inner) => {
+      const tm = attrs.match(/\\btitle\\s*=\\s*(?:"([^"]+)"|'([^']+)')/i);
+      const pm = attrs.match(/\\bpath\\s*=\\s*(?:"([^"]+)"|'([^']+)')/i);
+      stageRefs.push({ title: (tm && (tm[1] || tm[2])) || (inner || "").trim() || "Interactive Proof", path: (pm && (pm[1] || pm[2])) || "" });
+      return "";
+    }).trim();
+    if (entry.lastContent !== rawContent) {
+      entry.lastContent = rawContent;
       entry.copyBtn.style.display = contentText ? "" : "none";
       if (entry.speakBtn) entry.speakBtn.style.display = (m.role === "assistant" && contentText) ? "" : "none";
       entry.bodyHost.replaceChildren();
       if (contentText) {
         entry.bodyHost.appendChild(renderRichBody(contentText));
+      }
+      for (const sr of stageRefs) {
+        const sBtn = document.createElement("button");
+        sBtn.className = "btn primary";
+        sBtn.type = "button";
+        sBtn.style.marginTop = "8px";
+        sBtn.style.fontFamily = "var(--font-mono)";
+        sBtn.style.fontSize = "11.5px";
+        sBtn.textContent = "◈ Open on Stage: " + sr.title;
+        sBtn.onclick = () => openSheet("stage", sr.title);
+        entry.bodyHost.appendChild(sBtn);
       }
     }
 
@@ -1209,9 +1233,117 @@ export function buildMobileAppHtml(): string {
     }).catch(() => showToast("Not connected"));
   }
 
-  function openSheet(kind) {
+  function openSheet(kind, focusArg) {
     const sc = $("sheetContent");
     sc.innerHTML = "";
+    if (kind === "stage") {
+      sc.innerHTML = "<h3>◈ Live Stage — Sandboxed Interactive Proofs</h3><div style='font-family:var(--font-mono);font-size:11px;color:var(--muted);margin-bottom:8px'>Loading staged proofs &amp; Dream Sparks…</div>";
+      $("sheetBackdrop").classList.add("open");
+      (async () => {
+        try {
+          const tok = urlToken || localStorage.getItem("aeolus_remote_token") || "";
+          const hdrs = tok ? { Authorization: "Bearer " + tok } : {};
+          const res = await fetch("/api/stage", { headers: hdrs, credentials: "same-origin" });
+          const data = await res.json().catch(() => ({ ok: false, items: [] }));
+          const items = Array.isArray(data.items) ? data.items : [];
+          sc.innerHTML = "<h3>◈ Live Stage — Sandboxed Interactive Proofs</h3>";
+          if (!items.length) {
+            const empty = document.createElement("div");
+            empty.style.cssText = "font-family:var(--font-reading);font-size:13px;color:var(--muted);padding:10px 0";
+            empty.textContent = "No interactive proofs staged yet. Overnight Dream Sparks or <aeolus-stage /> proofs appear here automatically.";
+            sc.appendChild(empty);
+            return;
+          }
+          let active = items.find((i) => i.id === focusArg || i.title === focusArg) || items[0];
+          const tabRow = document.createElement("div");
+          tabRow.style.cssText = "display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px";
+          const frame = document.createElement("iframe");
+          frame.setAttribute("sandbox", "allow-scripts");
+          frame.setAttribute("referrerpolicy", "no-referrer");
+          frame.style.cssText = "width:100%;height:360px;border:1px solid var(--border-strong);border-radius:5px;background:var(--bg);display:block";
+          const metaLine = document.createElement("div");
+          metaLine.style.cssText = "font-family:var(--font-mono);font-size:10.5px;color:var(--muted);margin:6px 0 8px";
+          const selectItem = (item) => {
+            active = item;
+            const qTok = tok ? ("?token=" + encodeURIComponent(tok)) : "";
+            frame.src = "/api/stage/" + encodeURIComponent(item.id) + qTok;
+            metaLine.textContent = (item.source === "spark" ? "DREAM SPARK · SANDBOXED" : "LIVE PROOF") + " · " + item.title + " · " + Math.max(1, Math.round((item.bytes || 0) / 1024)) + " KB · CSP locked";
+            tabRow.querySelectorAll("button").forEach((b) => b.classList.toggle("primary", b.dataset.stageId === item.id));
+          };
+          for (const item of items.slice(0, 6)) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "pill";
+            b.dataset.stageId = item.id;
+            b.textContent = item.title;
+            b.onclick = () => selectItem(item);
+            tabRow.appendChild(b);
+          }
+          sc.appendChild(tabRow);
+          sc.appendChild(frame);
+          sc.appendChild(metaLine);
+          selectItem(active);
+          const replyRow = document.createElement("div");
+          replyRow.style.cssText = "display:flex;gap:6px;margin-top:4px";
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.placeholder = "Comment on this proof…";
+          inp.style.cssText = "flex:1;padding:8px 10px;border-radius:4px;border:1px solid var(--border-strong);background:var(--surface2);color:var(--text);font-size:13px";
+          const sendBtn = document.createElement("button");
+          sendBtn.type = "button";
+          sendBtn.className = "btn primary";
+          sendBtn.textContent = "Send";
+          sendBtn.onclick = () => {
+            const note = inp.value.trim();
+            if (!note) return;
+            sendAction({ type: "prompt", text: "[Live Stage: " + active.title + "] " + note });
+            closeSheet();
+          };
+          inp.onkeydown = (e) => { if (e.key === "Enter") sendBtn.click(); };
+          replyRow.appendChild(inp);
+          replyRow.appendChild(sendBtn);
+          sc.appendChild(replyRow);
+        } catch {
+          sc.innerHTML = "<h3>◈ Live Stage</h3><div style='color:var(--muted)'>Could not load stage items.</div>";
+        }
+      })();
+      return;
+    }
+    if (kind === "sparks" || kind === "gaze" || kind === "chemistry") {
+      const actionType = kind + "_command";
+      const titles = { sparks: "✦ Dream Sparks", gaze: "◈ Ambient Workbench Gaze", chemistry: "◈ Working Chemistry (CHEMISTRY.md)" };
+      sc.innerHTML = "<h3>" + titles[kind] + "</h3><div style='color:var(--muted);font-family:var(--font-mono);font-size:11.5px'>Loading…</div>";
+      $("sheetBackdrop").classList.add("open");
+      (async () => {
+        try {
+          const tok = urlToken || localStorage.getItem("aeolus_remote_token") || "";
+          const hdrs = Object.assign({ "Content-Type": "application/json" }, tok ? { Authorization: "Bearer " + tok } : {});
+          const res = await fetch("/api/action", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: hdrs,
+            body: JSON.stringify({ type: actionType, args: kind === "gaze" ? "now" : "show" }),
+          });
+          const out = await res.json().catch(() => ({ ok: false }));
+          sc.innerHTML = "<h3>" + titles[kind] + "</h3>";
+          const pre = document.createElement("div");
+          pre.style.cssText = "white-space:pre-wrap;font-family:var(--font-mono);font-size:11.5px;line-height:1.5;color:var(--text);background:var(--surface2);border:1px solid var(--border);border-radius:4px;padding:10px;margin-bottom:10px;max-height:300px;overflow:auto";
+          pre.textContent = (out && out.message) || "No output.";
+          sc.appendChild(pre);
+          if (kind === "sparks") {
+            const stBtn = document.createElement("button");
+            stBtn.type = "button";
+            stBtn.className = "btn primary";
+            stBtn.textContent = "◈ Open Live Stage";
+            stBtn.onclick = () => openSheet("stage");
+            sc.appendChild(stBtn);
+          }
+        } catch {
+          sc.innerHTML = "<h3>" + titles[kind] + "</h3><div style='color:var(--muted)'>Failed to load.</div>";
+        }
+      })();
+      return;
+    }
     if (kind === "deck") {
       const tpl = $("fieldDeckTemplate");
       if (tpl && tpl.content) {
@@ -2396,7 +2528,7 @@ export function buildMobileAppHtml(): string {
   }
 
   // Multimodal upload (image / audio / file -> /api/upload -> native ACP content blocks)
-  async function uploadBlob(blob, fileName, mimeType) {
+  async function uploadBlob(blob, fileName, mimeType, defaultPrompt) {
     const buf = await blob.arrayBuffer();
     const bytes = new Uint8Array(buf);
     let bin = "";
@@ -2404,8 +2536,9 @@ export function buildMobileAppHtml(): string {
       bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
     }
     const dataBase64 = btoa(bin);
-    const caption = promptEl.value.trim();
-    if (caption) { promptEl.value = ""; promptEl.style.height = "auto"; }
+    const typed = promptEl.value.trim();
+    const caption = typed || (defaultPrompt || "");
+    if (typed) { promptEl.value = ""; promptEl.style.height = "auto"; }
     showToast("Uploading " + fileName + "…");
     const res = await fetch("/api/upload", {
       method: "POST",
@@ -2417,6 +2550,13 @@ export function buildMobileAppHtml(): string {
     showToast(out.ok ? "Sent " + fileName : (out.error || "Upload failed"));
   }
 
+  $("lookBtn").onclick = () => $("cameraInput").click();
+  $("cameraInput").onchange = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    e.target.value = "";
+    await uploadBlob(file, file.name || "look.jpg", file.type || "image/jpeg", "Take a look at this.");
+  };
   $("uploadBtn").onclick = () => $("fileInput").click();
   $("fileInput").onchange = async (e) => {
     const file = e.target.files && e.target.files[0];
