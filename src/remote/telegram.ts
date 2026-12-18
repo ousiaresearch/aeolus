@@ -414,7 +414,8 @@ const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 export const TELEGRAM_BOT_COMMANDS = [
   { command: "help", description: "Show grouped command reference" },
   { command: "status", description: "Session, context, cache, quotas & quick actions" },
-  { command: "quota", description: "Live Gemini & Claude/GPT pools + autopilot floor" },
+  { command: "quota", description: "Live Gemini & Claude/GPT pools, reserves & rollout" },
+  { command: "work", description: "Owner-scoped Work ledger (Running, Waiting, Needs you)" },
   { command: "usage", description: "Dual-pool quota + session context/cache stats" },
   { command: "context", description: "Context window, pin thresholds & cache warmth" },
   { command: "compress", description: "Compact session context (alias: /compact)" },
@@ -469,6 +470,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "sprite", description: "Live animated companion activity card (on/off/test)" },
   { command: "embody", description: "Design, animate & compile your companion's 8-frame pixel form" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
+  { command: "skill", description: "Tier 2 optional skill packs & audited installer" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
   { command: "doctor", description: "Run first-party harness health check" },
   { command: "insights", description: "SQLite FTS5 cross-tool session analytics" },
@@ -3494,7 +3496,12 @@ export class TelegramGateway {
         surface: "telegram",
         dir,
       });
-      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
+      const reply_markup =
+        isReadOnly && route.isPrivate ? this.buildWorkInlineKeyboard(outcome.snapshot) : undefined;
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), {
+        ...threadOpt,
+        reply_markup,
+      });
       return;
     }
 
@@ -6661,7 +6668,90 @@ export class TelegramGateway {
       return;
     }
 
+    // Inline Work ledger quick actions: `wk:refresh`, `wk:quota`, `wk:release:<pool>`
+    if (data.startsWith("wk:")) {
+      const dir = this.getProfileDir();
+      const action = data.slice(3);
+      if (action === "refresh") {
+        const outcome = applyWorkCommand("status", {
+          actorOwner: "local",
+          owner: "local",
+          surface: "telegram",
+          dir,
+        });
+        await this.answerCallbackSafe(cb.id, "Work ledger refreshed");
+        if (chatId && cb.message?.message_id) {
+          const isPrivate = chatId > 0;
+          await this.editMessageSafe(
+            chatId,
+            cb.message.message_id,
+            this.scrub(outcome.message),
+            isPrivate ? this.buildWorkInlineKeyboard(outcome.snapshot) : undefined,
+          );
+        }
+        return;
+      }
+      if (action === "quota") {
+        const outcome = applyQuotaAutopilotCommand("status", {
+          dir,
+          quota: this.opts.bridge.getSnapshot().quota,
+        });
+        await this.answerCallbackSafe(cb.id, "Loaded quota status");
+        if (chatId) {
+          await this.sendTextSafe(chatId, this.scrub(outcome.message), {
+            threadId,
+          });
+        }
+        return;
+      }
+      if (action.startsWith("release:")) {
+        if (!chatId || chatId < 0) {
+          await this.answerCallbackSafe(cb.id, "Private DM required");
+          return;
+        }
+        const pool = action.slice("release:".length).trim();
+        const rel = applyQuotaAutopilotCommand(`release ${pool}`, { dir });
+        const refreshed = applyWorkCommand("status", {
+          actorOwner: "local",
+          owner: "local",
+          surface: "telegram",
+          dir,
+        });
+        await this.answerCallbackSafe(cb.id, rel.mutated ? `Released ${pool} reserve` : "No active reserve");
+        if (cb.message?.message_id) {
+          await this.editMessageSafe(
+            chatId,
+            cb.message.message_id,
+            this.scrub(`${rel.message}\n\n${refreshed.message}`),
+            this.buildWorkInlineKeyboard(refreshed.snapshot),
+          );
+        }
+        return;
+      }
+    }
+
     await this.answerCallbackSafe(cb.id);
+  }
+
+  private buildWorkInlineKeyboard(
+    snapshot?: { activeReserves?: Array<{ pool: string }> },
+  ): { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } {
+    const rows: Array<Array<{ text: string; callback_data: string }>> = [
+      [
+        { text: "🔄 Refresh", callback_data: "wk:refresh" },
+        { text: "🔋 Quota Status", callback_data: "wk:quota" },
+      ],
+    ];
+    const reserves = snapshot?.activeReserves ?? [];
+    if (reserves.length > 0) {
+      rows.push(
+        reserves.slice(0, 2).map((r) => ({
+          text: `🔓 Release ${r.pool} reserve`,
+          callback_data: `wk:release:${r.pool}`,
+        })),
+      );
+    }
+    return { inline_keyboard: rows };
   }
 
   private async sendSafeFileToChat(

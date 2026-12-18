@@ -17,13 +17,13 @@ OpenTUI cockpit, native `aeolus-guard` plugin, zero-token watch probes, 29-tool 
 - **Python 3.9+** (`python3`) for native `aeolus-guard` hooks
 - **macOS or Linux** (`arm64` / `x64`) — Bun is **not** required for the standalone binary
 
-### 1. Install ([`v0.2.1` release](https://github.com/ousiaresearch/aeolus/releases/tag/v0.2.1))
+### 1. Install ([`v0.2.2` release](https://github.com/ousiaresearch/aeolus/releases/tag/v0.2.2))
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
 ```
 
-*(Verifies `SHA-256` checksums fail-closed against `checksums.txt`, installs to `~/.local/bin/aeolus`, and installs the bundled `aeolus-guard` plugin automatically. Pin any tag with `AEOLUS_VERSION=v0.2.1`, or install via Homebrew: `brew install --formula https://raw.githubusercontent.com/ousiaresearch/aeolus/main/Formula/aeolus.rb`.)*
+*(Verifies `SHA-256` checksums fail-closed against `checksums.txt`, installs to `~/.local/bin/aeolus`, and installs the bundled `aeolus-guard` plugin automatically. Pin any tag with `AEOLUS_VERSION=v0.2.2`, or install via Homebrew: `brew install --formula https://raw.githubusercontent.com/ousiaresearch/aeolus/main/Formula/aeolus.rb`.)*
 
 ### 2. Initialize & Verify
 

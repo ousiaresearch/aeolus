@@ -33,10 +33,11 @@ Use for Ousia Research's **Aeolus** (`ousiaresearch/aeolus`), the terminal cockp
 | React to an event | `aeolus flow list` | Inspect the trigger and actions; a triggered prompt may spend quota. |
 | Repeat a prompt | `aeolus schedule list` | Check the runner, clock, destination and cost. `run` and `tick` execute work. |
 | Complete a multi-step goal | `aeolus mission list` | Inspect checkpoints with `mission status <id>` before stepping or retrying. |
-| Background budget | `aeolus quota status` | Shows Autopilot settings, not a guarantee of provider headroom. |
+| Background budget & reserves | `aeolus quota status` / `/quota reserve\|preview\|rollout` | Shows Autopilot settings, timed local reserves, weekly cap, and shadow/opt-in rollout stage (client-side policy, never a provider lock). |
+| Unified work ledger | `/work` (`GET /api/work`) | Owner-scoped live ledger grouping Running, Waiting for quota, Needs you, Upcoming, and Done across Terminal, Telegram, Mobile, and Discord. |
 | Personalization | `aeolus memory audit` | Inspect recorded writes before changing or undoing anything. |
 | Remote connection | `aeolus daemon status` | Identify the actual gateway and profile. Check transport, identity and delivery separately. |
-| Bundled capabilities | `aeolus plugin path`, `aeolus plugin validate` | Inspect the bundled guard. `aeolus skill list` is a separate installer inventory. |
+| Bundled & optional skills | `aeolus plugin validate`, `aeolus skill catalog` | Inspect the 18 bundled `aeolus-guard` core skills or browse/install the 12 OS/binary-gated Tier 2 optional skills across 5 packs. |
 
 ## Drill down only as needed
 
@@ -49,4 +50,4 @@ If the host offers `skill_view`, use the skill name `aeolus-agent` and the relat
 
 Check the actual target after any change: same profile, workspace, job ID, user and delivery destination. Distinguish **configured**, **admitted**, **ran**, **effect confirmed** and **delivered**. A busy skip, a sent request, or a lost acknowledgment does not prove completion. Reconcile external effects before retrying. Report what changed, what you verified and anything still unknown.
 
-Treat the installed help, current source and observed behavior as authoritative over this guide. Never turn roadmap items into imaginary commands: a timed session reserve and a unified Work view are proposals at the source baseline in the development notes.
+Treat the installed help, current source and observed behavior as authoritative over this guide. Timed session reserves (`/quota reserve|preview|budget|rollout`), the owner-scoped `/work` ledger, and the 18+12 tiered skill system are shipped client-side capabilities—always confirm live profile state rather than assuming defaults.

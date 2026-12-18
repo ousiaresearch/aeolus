@@ -504,7 +504,60 @@ function parsePctToBps(raw: string | undefined): number | null {
   return Math.round(num * 100);
 }
 
-function parseReserveCommandTokens(tokens: string[]): {
+function formatLocalDateInTimeZone(nowMs: number, timeZone: string): string | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date(nowMs));
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveDateKeyword(
+  raw: string,
+  nowMs: number,
+  timeZone: string,
+): string | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === "today" || lower === "tonight") {
+    return formatLocalDateInTimeZone(nowMs, timeZone);
+  }
+  if (lower === "tomorrow") {
+    return formatLocalDateInTimeZone(nowMs + 24 * 60 * 60_000, timeZone);
+  }
+  return null;
+}
+
+function resolveDefaultLocalTimeZone(dir?: string): string {
+  if (dir) {
+    try {
+      const presencePath = join(dir, "presence.json");
+      if (existsSync(presencePath)) {
+        const parsed = JSON.parse(readFileSync(presencePath, "utf8")) as { timezone?: unknown };
+        if (typeof parsed.timezone === "string" && parsed.timezone.trim()) {
+          return parsed.timezone.trim();
+        }
+      }
+    } catch {
+      // fall through
+    }
+  }
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function parseReserveCommandTokens(
+  tokens: string[],
+  opts?: { nowMs?: number; defaultTimeZone?: string },
+): {
   ok: true;
   pool: ReservationPool;
   targetBps: number;
@@ -519,6 +572,7 @@ function parseReserveCommandTokens(tokens: string[]): {
 } | { ok: false; error: string } {
   const positional: string[] = [];
   let date: string | undefined;
+  let dateKeyword: string | undefined;
   let endDate: string | undefined;
   let protectedWindow: ProtectedWindow = "5h";
   let dryRun = false;
@@ -530,7 +584,13 @@ function parseReserveCommandTokens(tokens: string[]): {
       continue;
     }
     if (tok.startsWith("date=")) {
-      date = tok.slice(5).trim();
+      const rawDate = tok.slice(5).trim();
+      const lower = rawDate.toLowerCase();
+      if (lower === "today" || lower === "tonight" || lower === "tomorrow") {
+        dateKeyword = lower;
+      } else {
+        date = rawDate;
+      }
       continue;
     }
     if (tok.startsWith("end-date=")) {
@@ -549,6 +609,11 @@ function parseReserveCommandTokens(tokens: string[]): {
       label = tok.slice(6).trim();
       continue;
     }
+    const lowerTok = tok.toLowerCase();
+    if (lowerTok === "today" || lowerTok === "tonight" || lowerTok === "tomorrow") {
+      dateKeyword = lowerTok;
+      continue;
+    }
     positional.push(tok);
   }
 
@@ -557,7 +622,7 @@ function parseReserveCommandTokens(tokens: string[]): {
     return {
       ok: false,
       error:
-        "Usage: `/quota reserve <gemini|third_party> <pct> <HH:MM>-<HH:MM> <IANA-tz> date=<YYYY-MM-DD> [--window=5h|weekly] [--dry-run]`",
+        "Usage: `/quota reserve <gemini|third_party> <pct> <HH:MM>-<HH:MM> [IANA-tz] <tonight|tomorrow|date=YYYY-MM-DD> [--window=5h|weekly] [--dry-run]`",
     };
   }
   const targetBps = parsePctToBps(positional[1]);
@@ -571,12 +636,28 @@ function parseReserveCommandTokens(tokens: string[]): {
   if (!startParsed || !endParsed) {
     return { ok: false, error: `Invalid time range "${rangeTok}". Expected HH:MM-HH:MM (24-hour).` };
   }
-  const timeZone = positional[3] ?? "";
+
+  let timeZone = positional[3] ?? "";
+  if (timeZone && /^\d{4}-\d{2}-\d{2}$/.test(timeZone) && !date) {
+    date = timeZone;
+    timeZone = "";
+  }
   if (!timeZone) {
-    return { ok: false, error: "Missing IANA time zone (e.g. America/New_York or UTC)." };
+    if (dateKeyword || date) {
+      timeZone = opts?.defaultTimeZone ?? "UTC";
+    } else {
+      return { ok: false, error: "Missing IANA time zone (e.g. America/New_York or UTC)." };
+    }
   }
   if (!date && positional[4] && /^\d{4}-\d{2}-\d{2}$/.test(positional[4])) {
     date = positional[4];
+  }
+  if (!date && dateKeyword) {
+    const resolved = resolveDateKeyword(dateKeyword, opts?.nowMs ?? Date.now(), timeZone);
+    if (!resolved) {
+      return { ok: false, error: `Invalid IANA time zone "${timeZone}".` };
+    }
+    date = resolved;
   }
 
   return {
@@ -777,7 +858,10 @@ export function applyQuotaAutopilotCommand(
       return { ok: true, mutated: false, message: preview.summaryText };
     }
 
-    const parsed = parseReserveCommandTokens(rest);
+    const parsed = parseReserveCommandTokens(rest, {
+      nowMs,
+      defaultTimeZone: resolveDefaultLocalTimeZone(dir),
+    });
     if (!parsed.ok) return { ok: false, message: parsed.error };
 
     if (isPreviewOnly || parsed.dryRun) {

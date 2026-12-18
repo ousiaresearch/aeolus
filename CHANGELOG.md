@@ -5,6 +5,32 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
+## [0.2.2] — Intelligent Autonomy, Quota Reserves, Unified Work Ledger & 30-Skill Tiered Pack
+
+### Added
+- **Dual-Window Quota Reserves, Cost Learning & Safe Rollout (`src/store/admissionCore.ts`, `reservations.ts`, `routineCost.ts`, `admission.ts`, `reserveRollout.ts`):**
+  - Client-side timed session reservations (`/quota reserve`, `/quota preview`, `/quota release`, `/quota cancel`) and weekly background allowance caps (`/quota budget`) enforcing independent full-precision `5h` and `weekly` window tests while keeping foreground owner turns unblocked.
+  - Supports explicit `date=YYYY-MM-DD` confirmation as well as mobile shorthand (`tonight` / `tomorrow` with profile local timezone) and dry-run queue previews with stale-preview token invalidation.
+  - Local SQLite routine cost ledger (`>=5` clean samples before leaving `"learning"`, late settlement without double-booking, shared capacity scopes) and staged rollout (`shadow` → `routine_opt_in` → `scope_opt_in`, `/quota rollout`) with local pilot counters and instant rollback.
+- **Unified Owner-Scoped Work Ledger (`/work`, `GET /api/work`, Mobile PWA Work sheet):**
+  - Canonical ledger across Terminal, Telegram (with inline Refresh / Quota Status / Release Reserve buttons), Mobile Web PWA (new `work` chip, Field Deck tile, and read-only Work Ledger sheet), and Discord grouping work into Running, Waiting for quota, Needs you, Upcoming, and Done.
+  - Enforces strict owner/profile isolation, `(owner, occurrenceKey, issueGeneration)` alert dismissals, aggregate-only sibling scope totals, and contradictory `enabled && paused` schedule conflict surfacing.
+- **30-Skill Two-Tier Library (`plugins/aeolus-guard/skills/` + `optional-skills/`):**
+  - **Tier 1 Core Pack (18 bundled skills in `aeolus-guard`):** Expanded from 2 to 18 exhaustive, lint-clean, Grade-A audited skills (`aeolus-agent`, `embody`, `aeolus-skillcraft`, `aeolus-forge`, `aeolus-debug`, `aeolus-review`, `aeolus-audit`, `aeolus-bench`, `aeolus-scout`, `aeolus-digest`, `aeolus-studio`, `aeolus-rhythm`, `aeolus-browse`, `aeolus-watch`, `aeolus-memory`, `aeolus-comms`, `aeolus-connect`, `aeolus-fleet`), each under the 3,000-token progressive-disclosure cap with linked companion `references/playbook.md`.
+  - **Tier 2 Optional Skill Packs (12 skills across 5 domain packs):** Added `apple`, `linux-ops`, `gamedev`, `research-pro`, and `personal-studio` packs embedded into the standalone binary (`src/store/optionalSkills.ts`, `scripts/build_binary.ts`) with deterministic OS and `PATH` binary gating (`--all`, `--force`), pack install/remove (`aeolus skill catalog`, `aeolus skill pack install <pack>`), OpenClaw-style `git:owner/repo[@ref]` remote installs, `/skill` Telegram parity, and `agy`-discoverable `.agents/skills/` default scope (plus `--scope global` → `~/.gemini/config/skills/`).
+- **Everyday Routines, Quiet Briefings & Opt-In Experiments (Stages C–D):**
+  - Per-source change cursors and content fingerprints (`src/store/routineInputs.ts`), plain-language validated routine drafts and in-place reminder date updates (`src/store/routineDraft.ts`), quiet-day `today` & `follow_topic` briefing templates with honest unavailable-source gap labels (`src/store/briefing.ts`).
+  - Opt-in lower-cost route trials (`D01`), expiring-capacity backlog admission (`D02`), and held-out synthetic routine replay distillation + zero-model Chemistry cue audition (`D03`).
+- **Methodical Skill & Tool Selection Guardrail (`plugins/aeolus-guard/rules/AGENTS.md`):**
+  - Added Rule #6 enforcing on-demand `SKILL.md` activation, progressive `references/playbook.md` drill-down, and cheapest-tool-first selection within the 1,600-byte prompt ceiling.
+
+### Fixed & Hardened
+- **Atomic Run Claims & Safe Resume (`src/store/runLedger.ts`, `missions.ts`, `runner.ts`):** SQLite WAL run ledger with `busy_timeout = 5000`, `BEGIN IMMEDIATE` retry, monotonic `generation` fencing, pre- vs post-dispatch `uncertain` hard stops, workspace/permission re-verification on resume, delivery-only retry without model re-execution, and explicit catch-up policies (`latest_only`, `expire`, `preserve`).
+- **Flow Outcomes & Presence Integrity:** Tagged `FlowActionStatus` separating `retryAfterAt` from completion cooldown, `watch_recover` incident reset, reversible Chemistry-only dream undo with SHA-256 hashes and strict 2 KB UTF-8 cap, authoritative vs advisory boundary separation, and raw-history exclusion from encrypted backups.
+- **Telegram Command Menus:** Registered `/work` and `/skill` in `TELEGRAM_BOT_COMMANDS` synced via `syncBotCommandMenus`.
+
+---
+
 ## [0.2.1] — Ousia Research Brand Alignment, Field Instrument PWA & Cold-Start Polish
 
 ### Added

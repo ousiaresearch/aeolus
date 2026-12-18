@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
 import { validatePublicRecallUrl } from "./deepRecall.js";
@@ -121,7 +121,7 @@ description: Distill spoken reflections, wins, and open thoughts into concise da
   },
 ];
 
-export type SkillInstallScope = "profile" | "workspace";
+export type SkillInstallScope = "profile" | "workspace" | "global";
 
 export interface SkillInstallResult {
   ok: boolean;
@@ -162,11 +162,31 @@ function hasSymlinkInside(rootDir: string): boolean {
   return walk(rootDir);
 }
 
-function resolveInstallRoot(scope: SkillInstallScope, opts?: { dir?: string; cwd?: string }): string {
+function resolveInstallRoot(
+  scope: SkillInstallScope,
+  opts?: { dir?: string; cwd?: string; homeDir?: string },
+): string {
   if (scope === "workspace") {
     return join(resolve(opts?.cwd ?? process.cwd()), ".agents", "skills");
   }
+  if (scope === "global") {
+    return join(resolve(opts?.homeDir ?? homedir()), ".gemini", "config", "skills");
+  }
   return join(opts?.dir ?? AEOLUS_DIR, "skills");
+}
+
+function parseExplicitScope(raw: string): SkillInstallScope | null {
+  const m = raw.match(/(?:^|\s)--scope(?:=|\s+)(profile|workspace|global)\b/i);
+  if (!m) return null;
+  const val = m[1]!.toLowerCase();
+  if (val === "workspace" || val === "global" || val === "profile") return val;
+  return null;
+}
+
+function resolveDefaultScope(opts?: { cwd?: string }): SkillInstallScope {
+  // Default to workspace (`.agents/skills/`) whenever a workspace `cwd` is supplied
+  // so Antigravity (`agy`) natively discovers newly installed skills on the next turn.
+  return opts?.cwd ? "workspace" : "profile";
 }
 
 function resolveTargetToUrl(target: string): { ok: true; url: string; suggestedName: string } | { ok: false; error: string } {
@@ -227,6 +247,7 @@ export async function installAuditedSkill(
     scope?: SkillInstallScope;
     dir?: string;
     cwd?: string;
+    homeDir?: string;
     optionalDir?: string;
     force?: boolean;
     platform?: NodeJS.Platform;
@@ -412,6 +433,7 @@ export async function installOptionalPack(
     scope?: SkillInstallScope;
     dir?: string;
     cwd?: string;
+    homeDir?: string;
     optionalDir?: string;
     force?: boolean;
     platform?: NodeJS.Platform;
@@ -469,7 +491,7 @@ export async function installOptionalPack(
 
 export function removeOptionalPack(
   packId: string,
-  opts?: { scope?: SkillInstallScope; dir?: string; cwd?: string; optionalDir?: string },
+  opts?: { scope?: SkillInstallScope; dir?: string; cwd?: string; homeDir?: string; optionalDir?: string },
 ): { ok: boolean; removed: string[]; error?: string } {
   const catalog = loadOptionalSkillCatalog(opts?.optionalDir);
   const found = findOptionalPack(packId, catalog);
@@ -485,20 +507,32 @@ export function removeOptionalPack(
   return { ok: true, removed };
 }
 
-export function listInstalledProfileSkills(opts?: { dir?: string; cwd?: string }): Array<{
+export function listInstalledProfileSkills(opts?: {
+  dir?: string;
+  cwd?: string;
+  homeDir?: string;
+}): Array<{
   name: string;
   scope: SkillInstallScope;
   path: string;
   grade: string;
 }> {
   const out: Array<{ name: string; scope: SkillInstallScope; path: string; grade: string }> = [];
-  for (const scope of ["profile", "workspace"] as const) {
+  const scopes: SkillInstallScope[] = opts?.cwd
+    ? ["workspace", "global", "profile"]
+    : opts?.homeDir
+      ? ["global", "profile"]
+      : ["profile", "workspace"];
+  const seen = new Set<string>();
+  for (const scope of scopes) {
     const root = resolveInstallRoot(scope, opts);
     if (!existsSync(root)) continue;
     try {
       for (const entry of readdirSync(root)) {
         const full = join(root, entry);
+        if (seen.has(full)) continue;
         if (!existsSync(join(full, "SKILL.md"))) continue;
+        seen.add(full);
         const a = auditSkill(full);
         out.push({ name: entry, scope, path: full, grade: a.grade });
       }
@@ -511,11 +545,17 @@ export function listInstalledProfileSkills(opts?: { dir?: string; cwd?: string }
 
 export function removeInstalledSkill(
   name: string,
-  opts?: { scope?: SkillInstallScope; dir?: string; cwd?: string },
+  opts?: { scope?: SkillInstallScope; dir?: string; cwd?: string; homeDir?: string },
 ): boolean {
   const clean = name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (!clean) return false;
-  const scopes: SkillInstallScope[] = opts?.scope ? [opts.scope] : ["profile", "workspace"];
+  const scopes: SkillInstallScope[] = opts?.scope
+    ? [opts.scope]
+    : opts?.cwd
+      ? ["workspace", "global", "profile"]
+      : opts?.homeDir
+        ? ["global", "profile"]
+        : ["profile", "workspace"];
   for (const s of scopes) {
     const target = join(resolveInstallRoot(s, opts), clean);
     if (existsSync(target)) {
@@ -601,6 +641,7 @@ export async function applySkillCommand(
   opts?: {
     dir?: string;
     cwd?: string;
+    homeDir?: string;
     optionalDir?: string;
     platform?: NodeJS.Platform;
     hasBin?: (bin: string) => boolean;
@@ -661,11 +702,11 @@ export async function applySkillCommand(
   }
 
   if (sub === "pack") {
-    const workspaceScope = /\s--scope(?:=|\s+)workspace\b/i.test(rest);
+    const explicitScope = parseExplicitScope(rest);
     const force = /(?:^|\s)--force\b/i.test(rest);
     const allowWarnings = /(?:^|\s)--allow-warnings\b/i.test(rest);
     const cleaned = rest
-      .replace(/\s--scope(?:=|\s+)(?:profile|workspace)\b/gi, "")
+      .replace(/(?:^|\s)--scope(?:=|\s+)(?:profile|workspace|global)\b/gi, "")
       .replace(/(?:^|\s)--force\b/gi, "")
       .replace(/(?:^|\s)--allow-warnings\b/gi, "")
       .trim();
@@ -690,12 +731,12 @@ export async function applySkillCommand(
       if (!packTarget) {
         return {
           ok: false,
-          message: "Usage: `aeolus skill pack install <pack> [--scope profile|workspace] [--force]`",
+          message: "Usage: `aeolus skill pack install <pack> [--scope workspace|global|profile] [--force]`",
         };
       }
       const res = await installOptionalPack(packTarget, {
         ...opts,
-        scope: workspaceScope ? "workspace" : "profile",
+        scope: explicitScope ?? resolveDefaultScope(opts),
         force,
         allowWarnings,
       });
@@ -727,7 +768,7 @@ export async function applySkillCommand(
       if (!packTarget) return { ok: false, message: "Usage: `aeolus skill pack rm <pack>`" };
       const res = removeOptionalPack(packTarget, {
         ...opts,
-        scope: workspaceScope ? "workspace" : undefined,
+        scope: explicitScope ?? undefined,
       });
       if (!res.ok) return { ok: false, message: res.error ?? `Failed to remove pack "${packTarget}".` };
       return res.removed.length > 0
@@ -741,16 +782,16 @@ export async function applySkillCommand(
 
     return {
       ok: false,
-      message: "Usage: `aeolus skill pack [list|install|rm] <pack> [--scope profile|workspace] [--force]`",
+      message: "Usage: `aeolus skill pack [list|install|rm] <pack> [--scope workspace|global|profile] [--force]`",
     };
   }
 
   if (sub === "install" || sub === "add" || sub === "enable") {
-    const workspaceScope = /\s--scope(?:=|\s+)workspace\b/i.test(rest);
+    const explicitScope = parseExplicitScope(rest);
     const allowWarnings = /(?:^|\s)--allow-warnings\b/i.test(rest);
     const force = /(?:^|\s)--force\b/i.test(rest);
     const target = rest
-      .replace(/\s--scope(?:=|\s+)(?:profile|workspace)\b/gi, "")
+      .replace(/(?:^|\s)--scope(?:=|\s+)(?:profile|workspace|global)\b/gi, "")
       .replace(/(?:^|\s)--allow-warnings\b/gi, "")
       .replace(/(?:^|\s)--force\b/gi, "")
       .trim();
@@ -758,21 +799,21 @@ export async function applySkillCommand(
       return {
         ok: false,
         message:
-          "Usage: `aeolus skill install <id|pack:<pack>|https-url|git:owner/repo[@ref]> [--scope profile|workspace] [--force]`",
+          "Usage: `aeolus skill install <id|pack:<pack>|https-url|git:owner/repo[@ref]> [--scope workspace|global|profile] [--force]`",
       };
     }
 
     if (/^pack:/i.test(target)) {
       const packId = target.slice("pack:".length).trim();
       return applySkillCommand(
-        `pack install ${packId}${workspaceScope ? " --scope workspace" : ""}${force ? " --force" : ""}${allowWarnings ? " --allow-warnings" : ""}`,
+        `pack install ${packId}${explicitScope ? ` --scope ${explicitScope}` : ""}${force ? " --force" : ""}${allowWarnings ? " --allow-warnings" : ""}`,
         opts,
       );
     }
 
     const res = await installAuditedSkill(target, {
       ...opts,
-      scope: workspaceScope ? "workspace" : "profile",
+      scope: explicitScope ?? resolveDefaultScope(opts),
       force,
       allowWarnings,
     });

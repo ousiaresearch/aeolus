@@ -481,6 +481,7 @@ export function buildMobileAppHtml(): string {
 
   <div class="chips">
     <button class="chip chip-deck" data-sheet="deck" type="button">⊞ deck</button>
+    <button class="chip" data-sheet="work" type="button">work</button>
     <button class="chip" data-sheet="briefing" type="button">briefing</button>
     <button class="chip" data-sheet="recall" type="button">recall</button>
     <button class="chip" data-sheet="missions" type="button">missions</button>
@@ -507,6 +508,7 @@ export function buildMobileAppHtml(): string {
   <h3>Field Deck</h3>
   <div class="deck-section">Tools &amp; Memory</div>
   <div class="deck-grid">
+    <button class="deck-tile" data-sheet="work" type="button"><span class="deck-tile-name">work</span><span class="deck-tile-desc">Ledger, holds &amp; reserves</span></button>
     <button class="deck-tile" data-sheet="briefing" type="button"><span class="deck-tile-name">briefing</span><span class="deck-tile-desc">Daily summary &amp; schedule</span></button>
     <button class="deck-tile" data-sheet="reminders" type="button"><span class="deck-tile-name">reminders</span><span class="deck-tile-desc">Timed pings &amp; check-ins</span></button>
     <button class="deck-tile" data-sheet="recall" type="button"><span class="deck-tile-name">recall</span><span class="deck-tile-desc">Deep knowledge vault</span></button>
@@ -1550,6 +1552,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "recall") {
       sc.innerHTML = "<h3>🧠 Deep Recall Vault</h3><p style='color:var(--muted);font-size:12px'>Loading knowledge vault…</p>";
       loadRecallSheet(sc);
+    } else if (kind === "work") {
+      sc.innerHTML = "<h3>🗂 Work Ledger</h3><p style='color:var(--muted);font-size:12px'>Loading running, waiting &amp; upcoming work…</p>";
+      loadWorkSheet(sc);
     } else if (kind === "missions") {
       sc.innerHTML = "<h3>🚀 Autonomous Missions</h3><p style='color:var(--muted);font-size:12px'>Loading background missions…</p>";
       loadMissionsSheet(sc);
@@ -1660,6 +1665,74 @@ export function buildMobileAppHtml(): string {
       }
     } catch {
       sc.innerHTML = "<h3>📓 Journal</h3><p style='color:var(--err)'>Failed to load journal.</p>";
+    }
+  }
+
+  async function loadWorkSheet(sc) {
+    try {
+      const res = await fetch("/api/work", { credentials: "same-origin" });
+      if (!res.ok) { sc.innerHTML = "<h3>🗂 Work Ledger</h3><p style='color:var(--err)'>Failed to load Work ledger.</p>"; return; }
+      const data = await res.json();
+      const snap = data.snapshot || {};
+      const running = snap.running || [];
+      const waiting = snap.waitingForQuota || [];
+      const needs = snap.needsYou || [];
+      const upcoming = snap.upcoming || [];
+      const done = snap.done || [];
+      const reserves = snap.activeReserves || [];
+      const limits = snap.surfaceLimitations || [];
+
+      sc.innerHTML = "<h3>🗂 Work Ledger (" + escHtml(snap.profile || "default") + ")</h3>";
+      const refreshBtn = document.createElement("button");
+      refreshBtn.className = "btn";
+      refreshBtn.style.marginBottom = "10px";
+      refreshBtn.textContent = "↻ Refresh";
+      refreshBtn.onclick = () => loadWorkSheet(sc);
+      sc.appendChild(refreshBtn);
+
+      if (reserves.length) {
+        for (const r of reserves) {
+          const row = document.createElement("div");
+          row.className = "sheet-row";
+          const pct = (Number(r.targetBps || 0) / 100).toFixed(2).replace(/\\.?0+$/, "");
+          row.innerHTML = "<div><b>🔋 Active Reserve · " + escHtml(r.pool) + "</b><div style='font-size:11px;color:var(--muted)'>Keep " + escHtml(pct) + "% (" + escHtml(r.window) + ") until " + escHtml(r.until) + "</div></div>";
+          sc.appendChild(row);
+        }
+      }
+
+      const sections = [
+        ["Running", running],
+        ["Waiting for quota", waiting],
+        ["Needs you", needs],
+        ["Upcoming", upcoming],
+        ["Done", done.slice(0, 6)],
+      ];
+      let anyItems = false;
+      for (const pair of sections) {
+        const label = pair[0];
+        const items = pair[1];
+        if (!items.length) continue;
+        anyItems = true;
+        const hdr = document.createElement("div");
+        hdr.style.cssText = "font-size:11px;font-weight:600;color:var(--muted);margin:10px 0 4px;text-transform:uppercase;letter-spacing:0.04em";
+        hdr.textContent = label + " (" + items.length + ")";
+        sc.appendChild(hdr);
+        for (const it of items) {
+          const row = document.createElement("div");
+          row.className = "sheet-row";
+          const detail = it.reason || it.state || "";
+          row.innerHTML = "<div><b>" + escHtml(it.title || it.id) + "</b><div style='font-size:11px;color:var(--muted)'>" + escHtml(detail) + (it.nextCheckAt ? " · next " + escHtml(it.nextCheckAt) : "") + "</div></div>";
+          sc.appendChild(row);
+        }
+      }
+      if (!anyItems) {
+        appendSheetNote(sc, "All clear — no active, held, or upcoming background work right now.");
+      }
+      for (const note of limits) {
+        appendSheetNote(sc, note);
+      }
+    } catch {
+      sc.innerHTML = "<h3>🗂 Work Ledger</h3><p style='color:var(--err)'>Network error loading Work ledger.</p>";
     }
   }
 
