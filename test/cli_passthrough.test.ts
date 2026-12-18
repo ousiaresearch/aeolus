@@ -10,8 +10,12 @@ describe("Bucket 1 — Drop-in alias agy=aeolus CLI passthrough", () => {
       expect(parsed.passthroughArgs).toEqual([sub, "--help"]);
     }
     const mcpList = parseCliArgs(["mcp", "list"]);
-    expect(mcpList.command).toBe("passthrough");
-    expect(mcpList.passthroughArgs).toEqual(["mcp", "list"]);
+    expect(mcpList.command).toBe("mcp");
+    expect(mcpList.subArgs).toEqual(["list"]);
+
+    const convList = parseCliArgs(["conversations", "list"]);
+    expect(convList.command).toBe("passthrough");
+    expect(convList.passthroughArgs).toEqual(["conversations", "list"]);
 
     const usage = parseCliArgs(["usage"]);
     expect(usage.command).toBe("passthrough");
@@ -21,9 +25,9 @@ describe("Bucket 1 — Drop-in alias agy=aeolus CLI passthrough", () => {
   test("routes `help <agy-subcmd>` to passthrough and bare `help` to Aeolus help", () => {
     expect(parseCliArgs(["help"]).command).toBe("help");
 
-    const helpMcp = parseCliArgs(["help", "mcp"]);
-    expect(helpMcp.command).toBe("passthrough");
-    expect(helpMcp.passthroughArgs).toEqual(["help", "mcp"]);
+    const helpConv = parseCliArgs(["help", "conversations"]);
+    expect(helpConv.command).toBe("passthrough");
+    expect(helpConv.passthroughArgs).toEqual(["help", "conversations"]);
 
     const helpPlugin = parseCliArgs(["help", "plugin"]);
     expect(helpPlugin.command).toBe("passthrough");

@@ -1,6 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { getActiveProfile } from "../store/profile.js";
 import { buildEmbodyPrompt, formatEmbodyStatus, getEmbodyStatus } from "../store/embody.js";
 import { redactSecrets } from "../store/redact.js";
 import { applyBriefingCommand } from "../store/briefing.js";
@@ -34,6 +36,12 @@ import {
   snoozeReminder,
   type ReminderRecord,
 } from "../store/reminders.js";
+import { applyMcpCommand } from "../store/mcpHub.js";
+import {
+  formatToolHealthReport,
+  testAllToolConnectors,
+  testToolConnector,
+} from "../store/toolHealth.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import { applyVoiceCommand } from "../store/voice.js";
 import type { RemoteAcpBridge } from "./acpBridge.js";
@@ -862,7 +870,7 @@ export class DiscordGateway implements RemoteChannelGateway {
             "☀ **Aeolus Discord Commands**",
             "• `/status` · `/briefing` · `/pivot` · `/yolo` (DM only) · `/pause` · `/unpause`",
             "• `/mission` · `/recall` · `/remind` · `/journal` · `/people` · `/flow`",
-            "• `/connect` · `/project` · `/pack` · `/quota` · `/tools` · `/voice` · `/presence`",
+            "• `/connect` · `/project` · `/pack` · `/quota` · `/tools` · `/mcp` · `/voice` · `/presence`",
           ].join("\n"),
         );
         return true;
@@ -1040,10 +1048,40 @@ export class DiscordGateway implements RemoteChannelGateway {
         await this.sendMessage(channelId, out.message);
         return true;
       }
-      case "/tools":
+      case "/tools": {
         if (!(await requireDm("Tool Vault"))) return true;
-        await this.sendMessage(channelId, applyToolsCommand(arg, { dir }).message);
+        const out = applyToolsCommand(arg, { dir });
+        if (out.testTarget) {
+          const results =
+            out.testTarget === "all"
+              ? await testAllToolConnectors({ dir })
+              : [await testToolConnector(out.testTarget, { dir })];
+          await this.sendMessage(channelId, formatToolHealthReport(results));
+          return true;
+        }
+        await this.sendMessage(channelId, out.message);
         return true;
+      }
+      case "/mcp": {
+        const sub = (arg.trim().toLowerCase().split(/\s+/)[0] ?? "");
+        const isReadOnly =
+          sub === "" ||
+          sub === "list" ||
+          sub === "status" ||
+          sub === "catalog" ||
+          sub === "doctor" ||
+          sub === "help" ||
+          sub === "-h" ||
+          sub === "--help";
+        if (!isReadOnly && !(await requireDm("Managing MCP servers"))) return true;
+        const out = applyMcpCommand(arg, {
+          dir,
+          profile: getActiveProfile(),
+          scriptPath: join(import.meta.dir, "..", "index.tsx"),
+        });
+        await this.sendMessage(channelId, out.message);
+        return true;
+      }
       case "/voice":
         if (!(await requireDm("Voice settings"))) return true;
         await this.sendMessage(channelId, applyVoiceCommand(arg, { dir }).message);

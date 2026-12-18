@@ -124,6 +124,12 @@ import {
 } from "../store/packs.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import {
+  formatToolHealthReport,
+  testAllToolConnectors,
+  testToolConnector,
+} from "../store/toolHealth.js";
+import { applyMcpCommand } from "../store/mcpHub.js";
+import {
   installAeolusMcpToolsServer,
   removeAeolusMcpToolsServer,
 } from "../store/mcpToolsServer.js";
@@ -466,6 +472,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "fleet", description: "View, spawn, or pause your Aeolus multi-agent fleet" },
   { command: "watch", description: "Zero-token HTTP/cmd watch probes & urgent ops triage" },
   { command: "tools", description: "Manage optional BYO tooling keys (voice, search, ops)" },
+  { command: "mcp", description: "Manage vault-proxied MCP servers" },
   { command: "voice", description: "Voice Presence (voice-note replies & TTS settings)" },
   { command: "sprite", description: "Live animated companion activity card (on/off/test)" },
   { command: "embody", description: "Design, animate & compile your companion's 8-frame pixel form" },
@@ -3306,7 +3313,7 @@ export class TelegramGateway {
           "**Companion, Presence & Embodiment**",
           "- `/onboard` · `/presence` · `/briefing [--card]` · `/remind <when task>`",
           "- `/voice [mode]` · `/sprite [on|off|test]` · `/embody [brief|status]` · `/imagine <brief>`",
-          "- `/journal` · `/people` · `/recall [query]` · `/project` · `/connect` · `/tools`",
+          "- `/journal` · `/people` · `/recall [query]` · `/project` · `/connect` · `/tools` · `/mcp`",
           "",
           "**Autonomy, Fleet & Code**",
           "- `/goal [objective|status|clear]` · `/loop [interval prompt|status|stop]` · `/mission`",
@@ -4624,6 +4631,14 @@ export class TelegramGateway {
         return;
       }
       const outcome = applyToolsCommand(arg, { dir });
+      if (outcome.testTarget) {
+        const results =
+          outcome.testTarget === "all"
+            ? await testAllToolConnectors({ dir })
+            : [await testToolConnector(outcome.testTarget, { dir })];
+        await this.sendTextSafe(chatId, this.scrub(formatToolHealthReport(results)), threadOpt);
+        return;
+      }
       if (outcome.mcpAction === "install") {
         const res = await installAeolusMcpToolsServer({
           scriptPath: join(import.meta.dir, "..", "index.tsx"),
@@ -4642,6 +4657,35 @@ export class TelegramGateway {
         replyMsg += "\n_🔒 Deleted your secret message from chat history._";
       }
       await this.sendTextSafe(chatId, this.scrub(replyMsg), threadOpt);
+      return;
+    }
+
+    if (cmd === "/mcp") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly =
+        sub === "" ||
+        sub === "list" ||
+        sub === "status" ||
+        sub === "catalog" ||
+        sub === "doctor" ||
+        sub === "help" ||
+        sub === "-h" ||
+        sub === "--help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Managing MCP servers is restricted to private DM chats.",
+          threadOpt,
+        );
+        return;
+      }
+      const res = applyMcpCommand(arg, {
+        dir,
+        profile: getActiveProfile(),
+        scriptPath: join(import.meta.dir, "..", "index.tsx"),
+      });
+      await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
       return;
     }
 

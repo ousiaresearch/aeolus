@@ -27,12 +27,19 @@ import {
   type WakeLockController,
 } from "../store/composerUtils.js";
 import {
+  AEOLUS_DIR,
   discoverLocalCustomizations,
   loadTuiConfig,
   readGitBranchFast,
   saveTuiConfig,
 } from "../store/discovery.js";
 import type { ApprovalGuardianMode } from "../store/guardian.js";
+import { applyMcpCommand } from "../store/mcpHub.js";
+import {
+  formatToolHealthReport,
+  testAllToolConnectors,
+  testToolConnector,
+} from "../store/toolHealth.js";
 import { applyToolsCommand } from "../store/toolVault.js";
 import {
   buildEmbodyPrompt,
@@ -574,6 +581,26 @@ export async function dispatchSlashCommand(
   }
   if (lower === "/tools") {
     const outcome = applyToolsCommand(arg);
+    if (outcome.testTarget) {
+      const target = outcome.testTarget;
+      showToast(
+        target === "all" ? "🩺 Testing tool connectors…" : `🩺 Testing connector ${target}…`,
+        "info",
+      );
+      const probePromise =
+        target === "all"
+          ? testAllToolConnectors({ dir: AEOLUS_DIR })
+          : testToolConnector(target, { dir: AEOLUS_DIR }).then((r) => [r]);
+      await probePromise
+        .then((results) => {
+          dispatch({ type: "PUSH_SYSTEM_NOTICE", text: formatToolHealthReport(results) });
+        })
+        .catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `⚠ Connector health check failed: ${msg}` });
+        });
+      return { handled: true };
+    }
     if (outcome.mcpAction === "install") {
       showToast("🧰 Registering aeolus-tools MCP server…", "info");
       const res = await installAeolusMcpToolsServer({
@@ -1290,8 +1317,29 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/mcp") {
-    dispatch({ type: "SET_CUSTOMIZATIONS", customizations: discoverLocalCustomizations(cwd) });
-    dispatch({ type: "SET_TAB", tab: "customizations" });
+    const trimmedArg = arg.trim().toLowerCase();
+    if (trimmedArg === "ui" || trimmedArg === "tab") {
+      dispatch({ type: "SET_CUSTOMIZATIONS", customizations: discoverLocalCustomizations(cwd) });
+      dispatch({ type: "SET_TAB", tab: "customizations" });
+      return { handled: true };
+    }
+    try {
+      const res = applyMcpCommand(arg, {
+        dir: AEOLUS_DIR,
+        profile: getActiveProfile(),
+        scriptPath: join(import.meta.dir, "..", "index.tsx"),
+      });
+      if (res.mutated) {
+        dispatch({ type: "SET_CUSTOMIZATIONS", customizations: discoverLocalCustomizations(cwd) });
+        showToast("🔌 MCP Hub updated", "success");
+      } else if (!res.ok) {
+        showToast("⚠ MCP command failed", "warning");
+      }
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `⚠ MCP command failed: ${msg}` });
+    }
     return { handled: true };
   }
   if (lower === "/thought") {

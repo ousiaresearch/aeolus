@@ -117,6 +117,36 @@ export const BUILTIN_TOOL_CONNECTORS: readonly ToolConnectorSpec[] = [
     setupHint: "aeolus tools set brave <BRAVE_API_KEY>",
   },
   {
+    id: "jina",
+    label: "Jina Reader",
+    category: "research",
+    secretKey: "JINA_API_KEY",
+    aliases: ["jina", "jina-reader"],
+    recommendedFor: ["researcher", "writer", "engineer"],
+    description: "Clean Markdown reader for URLs & PDFs (zero-key fallback; optional key for higher limits)",
+    setupHint: "aeolus tools set jina <JINA_API_KEY>  # optional; zero-key works out of the box",
+  },
+  {
+    id: "perplexity",
+    label: "Perplexity Sonar Search",
+    category: "research",
+    secretKey: "PERPLEXITY_API_KEY",
+    aliases: ["perplexity", "sonar", "pplx"],
+    recommendedFor: ["researcher", "default"],
+    description: "Live cited web research answers via Perplexity Sonar",
+    setupHint: "aeolus tools set perplexity <PERPLEXITY_API_KEY>",
+  },
+  {
+    id: "youtube",
+    label: "YouTube Transcripts",
+    category: "research",
+    aliases: ["youtube", "yt", "yt-transcript"],
+    zeroKey: true,
+    recommendedFor: ["researcher", "writer", "companion"],
+    description: "Zero-key YouTube transcript extraction into notes & Deep Recall",
+    setupHint: "Zero-key ready via aeolus_youtube_transcript",
+  },
+  {
     id: "calendar-ics",
     label: "Calendar ICS Feed",
     category: "life",
@@ -185,6 +215,56 @@ export const BUILTIN_TOOL_CONNECTORS: readonly ToolConnectorSpec[] = [
     recommendedFor: ["ops", "engineer"],
     description: "Post updates & alerts to a Slack incoming webhook",
     setupHint: "aeolus tools set slack <SLACK_WEBHOOK_URL>",
+  },
+  {
+    id: "ntfy",
+    label: "ntfy Push Alerts",
+    category: "ops",
+    secretKey: "NTFY_URL",
+    aliases: ["ntfy"],
+    recommendedFor: ["ops", "default"],
+    description: "Instant mobile push alerts via ntfy topic URL (optional NTFY_TOKEN)",
+    setupHint: "aeolus tools set ntfy https://ntfy.sh/<your-topic>  # optional: NTFY_TOKEN",
+  },
+  {
+    id: "pushover",
+    label: "Pushover Mobile Alerts",
+    category: "ops",
+    secretKey: "PUSHOVER_TOKEN",
+    aliases: ["pushover"],
+    recommendedFor: ["ops", "default"],
+    description: "Instant Pushover mobile alerts (pair with PUSHOVER_USER)",
+    setupHint: "aeolus tools set pushover <APP_TOKEN> && aeolus tools set PUSHOVER_USER <USER_KEY>",
+  },
+  {
+    id: "readwise",
+    label: "Readwise & Reader",
+    category: "life",
+    secretKey: "READWISE_TOKEN",
+    aliases: ["readwise"],
+    recommendedFor: ["researcher", "writer", "companion"],
+    description: "Sync personal Readwise highlights & Reader articles",
+    setupHint: "aeolus tools set readwise <READWISE_TOKEN>",
+  },
+  {
+    id: "raindrop",
+    label: "Raindrop.io Bookmarks",
+    category: "life",
+    secretKey: "RAINDROP_TOKEN",
+    aliases: ["raindrop"],
+    recommendedFor: ["researcher", "default"],
+    description: "Search & save Raindrop.io bookmarks and collections",
+    setupHint: "aeolus tools set raindrop <RAINDROP_TOKEN>",
+  },
+  {
+    id: "todoist",
+    label: "Todoist Tasks",
+    category: "life",
+    secretKey: "TODOIST_API_TOKEN",
+    aliases: ["todoist"],
+    recommendedFor: ["companion", "default", "ops"],
+    description: "Fast personal task capture, listing & completion",
+    setupHint: "aeolus tools set todoist <TODOIST_API_TOKEN>",
   },
   {
     id: "notes-vault",
@@ -554,7 +634,7 @@ export function formatToolVaultSummary(opts?: {
   }
 
   lines.push(
-    "Usage: `/tools set <alias|KEY> <value>` · `/tools unset <alias|KEY>` · `/tools mcp-install` · `/tools keys`",
+    "Usage: `/tools set <alias|KEY> <value>` · `/tools unset <alias|KEY>` · `/tools test [connector]` · `/tools mcp-install` · `/tools keys`",
   );
   return lines.join("\n").trim();
 }
@@ -566,6 +646,7 @@ export interface ToolsCommandOutcome {
   containedSecret?: boolean;
   mutated?: boolean;
   mcpAction?: "install" | "remove";
+  testTarget?: string;
 }
 
 export function applyToolsCommand(
@@ -597,12 +678,21 @@ export function applyToolsCommand(
         "• `/tools` — show connector registry & configured keys (masked)",
         "• `/tools set <alias|KEY> <value>` — store an optional BYO tooling key (`0o600` vault)",
         "• `/tools unset <alias|KEY>` — remove a key from this profile's vault",
+        "• `/tools test [connector]` — run live non-destructive health checks on configured connectors",
         "• `/tools keys` — list active vault/env keys (masked)",
         "• `/tools mcp-install` — register built-in `aeolus-tools` MCP server with `agy` (search, scrape, calendar, email, linear, fleet)",
         "• `/tools mcp-remove` — unregister `aeolus-tools` MCP server from `agy`",
         "",
-        "Aliases: `elevenlabs`, `openai`, `exa`, `tavily`, `firecrawl`, `brave`, `calendar`, `resend`, `linear`, `github`.",
+        "Aliases: `elevenlabs`, `openai`, `exa`, `tavily`, `firecrawl`, `brave`, `jina`, `perplexity`, `calendar`, `resend`, `linear`, `github`, `discord`, `slack`, `ntfy`, `pushover`, `readwise`, `raindrop`, `todoist`, `composio`.",
       ].join("\n"),
+    };
+  }
+
+  if (sub === "test" || sub === "check" || sub === "ping") {
+    return {
+      ok: true,
+      testTarget: tokens[1]?.trim() || "all",
+      message: "Running live connection health checks…",
     };
   }
 

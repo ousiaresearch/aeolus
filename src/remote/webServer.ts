@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { getSpecialistExtraFiles, listAgentTypes, resolveAgentTypeForDir } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
+import { getActiveProfile } from "../store/profile.js";
 import { buildImaginePrompt } from "../store/memory.js";
 import {
   commitPendingHatch,
@@ -89,7 +90,26 @@ import {
   listInstalledPacks,
   scanSpecialistPack,
 } from "../store/packs.js";
-import { applyToolsCommand } from "../store/toolVault.js";
+import {
+  BUILTIN_TOOL_CONNECTORS,
+  applyToolsCommand,
+  listConfiguredToolSecrets,
+  setToolSecret,
+  unsetToolSecret,
+} from "../store/toolVault.js";
+import {
+  formatToolHealthReport,
+  testAllToolConnectors,
+  testToolConnector,
+} from "../store/toolHealth.js";
+import {
+  doctorMcpServers,
+  getMcpHubSnapshot,
+  installCuratedMcpServer,
+  removeMcpServer,
+  setMcpServerEnabled,
+  type McpHubActionOptions,
+} from "../store/mcpHub.js";
 import { applyVoiceCommand, synthesizeSpeech, type VoiceProviderPreference } from "../store/voice.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
@@ -363,6 +383,12 @@ function extractRequestToken(req: Request, url: URL): string {
 async function dispatchRemoteAction(
   bridge: RemoteAcpBridge,
   payload: Record<string, unknown>,
+  actionOpts?: {
+    toolHealthFetchImpl?: typeof fetch;
+    fallbackToRoot?: boolean;
+    includeEnv?: boolean;
+    env?: NodeJS.ProcessEnv;
+  },
 ): Promise<{ ok: boolean; message?: string }> {
   const type = String(payload.type ?? "");
   switch (type) {
@@ -555,6 +581,26 @@ async function dispatchRemoteAction(
         typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
       const args = typeof payload.args === "string" ? payload.args : "list";
       const outcome = applyToolsCommand(args, { dir });
+      if (outcome.testTarget) {
+        const target = outcome.testTarget.trim();
+        const healthOpts = {
+          dir,
+          ...(actionOpts?.fallbackToRoot !== undefined
+            ? { fallbackToRoot: actionOpts.fallbackToRoot }
+            : {}),
+          ...(actionOpts?.includeEnv !== undefined ? { includeEnv: actionOpts.includeEnv } : {}),
+          ...(actionOpts?.env ? { env: actionOpts.env } : {}),
+          ...(actionOpts?.toolHealthFetchImpl ? { fetchImpl: actionOpts.toolHealthFetchImpl } : {}),
+        };
+        const results =
+          !target || target.toLowerCase() === "all"
+            ? await testAllToolConnectors({ ...healthOpts, onlyConfigured: false })
+            : [await testToolConnector(target, healthOpts)];
+        return {
+          ok: results.every((r) => r.status !== "error"),
+          message: formatToolHealthReport(results),
+        };
+      }
       return { ok: outcome.ok, message: outcome.message };
     }
     case "voice_command": {
@@ -835,6 +881,11 @@ export function createMobileWebFetchHandler(opts: {
   onWebhookResult?: (result: WebhookRunResult) => void;
   webhookRunner?: (prompt: string, cwd: string) => Promise<{ ok: boolean; output: string }>;
   synthesizeSpeechFn?: typeof synthesizeSpeech;
+  mcpActionOpts?: Pick<
+    McpHubActionOptions,
+    "syncAgy" | "runCmd" | "whichCmd" | "profile" | "fallbackToRoot" | "includeEnv" | "env"
+  >;
+  toolHealthFetchImpl?: typeof fetch;
 }): (req: Request, srv?: { upgrade: (req: Request, opts: { data: WsData }) => boolean }) => Response | Promise<Response> | undefined {
   const html = opts.html ?? buildMobileAppHtml();
   const ticketStore = opts.ticketStore ?? new WebTicketStore();
@@ -1173,6 +1224,365 @@ export function createMobileWebFetchHandler(opts: {
               ...(listed.ok ? {} : { error: listed.error }),
             },
             { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/connections" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const profile = opts.mcpActionOpts?.profile ?? getActiveProfile();
+      const vaultQueryOpts = {
+        dir,
+        ...(opts.mcpActionOpts?.fallbackToRoot !== undefined
+          ? { fallbackToRoot: opts.mcpActionOpts.fallbackToRoot }
+          : {}),
+        ...(opts.mcpActionOpts?.includeEnv !== undefined
+          ? { includeEnv: opts.mcpActionOpts.includeEnv }
+          : {}),
+        ...(opts.mcpActionOpts?.env ? { env: opts.mcpActionOpts.env } : {}),
+      };
+      const configuredList = listConfiguredToolSecrets(vaultQueryOpts);
+      const byKey = new Map(configuredList.map((entry) => [entry.key, entry]));
+      const connectors = BUILTIN_TOOL_CONNECTORS.map((spec) => {
+        const zeroKey = Boolean(spec.zeroKey);
+        const entry = spec.secretKey ? byKey.get(spec.secretKey) : undefined;
+        return {
+          id: spec.id,
+          label: spec.label,
+          category: spec.category,
+          ...(spec.secretKey ? { secretKey: spec.secretKey } : {}),
+          zeroKey,
+          configured: Boolean(entry),
+          ...(entry ? { masked: entry.masked, source: entry.source } : {}),
+          description: spec.description,
+        };
+      });
+      const composioCfg = resolveComposioConfig({ dir });
+      const mcp = getMcpHubSnapshot({ ...opts.mcpActionOpts, dir, profile });
+      return wrap(
+        Response.json(
+          {
+            ok: true,
+            connectors,
+            composio: {
+              configured: Boolean(composioCfg.apiKey),
+              userId: composioCfg.userId,
+            },
+            mcp,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/connections/test" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const profile = opts.mcpActionOpts?.profile ?? getActiveProfile();
+      return (async () => {
+        let body: Record<string, unknown> = {};
+        try {
+          const raw = await req.text();
+          if (raw.trim()) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+              body = parsed as Record<string, unknown>;
+            }
+          }
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid JSON body" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const target =
+          typeof body.target === "string" && body.target.trim() ? body.target.trim() : "all";
+        const healthOpts = {
+          dir,
+          ...(opts.mcpActionOpts?.fallbackToRoot !== undefined
+            ? { fallbackToRoot: opts.mcpActionOpts.fallbackToRoot }
+            : {}),
+          ...(opts.mcpActionOpts?.includeEnv !== undefined
+            ? { includeEnv: opts.mcpActionOpts.includeEnv }
+            : {}),
+          ...(opts.mcpActionOpts?.env ? { env: opts.mcpActionOpts.env } : {}),
+          ...(opts.toolHealthFetchImpl ? { fetchImpl: opts.toolHealthFetchImpl } : {}),
+        };
+        const results =
+          target.toLowerCase() === "all"
+            ? await testAllToolConnectors({ ...healthOpts, onlyConfigured: false })
+            : [await testToolConnector(target, healthOpts)];
+        const mcpDoctor = doctorMcpServers(undefined, { ...opts.mcpActionOpts, dir, profile });
+        return wrap(
+          Response.json(
+            {
+              ok: true,
+              results,
+              mcpDoctor,
+              report: formatToolHealthReport(results),
+            },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/connections/secret" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      return (async () => {
+        let body: Record<string, unknown>;
+        try {
+          const parsed = await req.json();
+          if (!parsed || typeof parsed !== "object") {
+            return wrap(
+              Response.json(
+                { ok: false, message: "Invalid JSON body" },
+                { status: 400, headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          }
+          body = parsed as Record<string, unknown>;
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, message: "Invalid JSON body" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+        const key = typeof body.key === "string" ? body.key.trim() : "";
+        if (!key) {
+          return wrap(
+            Response.json(
+              { ok: false, key: "", masked: undefined, message: "Secret key is required." },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        if (action === "set") {
+          const rawValue = typeof body.value === "string" ? body.value : "";
+          if (!rawValue.trim()) {
+            return wrap(
+              Response.json(
+                { ok: false, key, masked: undefined, message: "Secret value is required." },
+                { status: 400, headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          }
+          try {
+            const res = setToolSecret(key, rawValue, { dir });
+            if (!res.ok) {
+              return wrap(
+                Response.json(
+                  { ok: false, key, masked: undefined, message: res.error },
+                  { status: 400, headers: { "Cache-Control": "no-store" } },
+                ),
+              );
+            }
+            return wrap(
+              Response.json(
+                {
+                  ok: true,
+                  key: res.key,
+                  masked: res.masked,
+                  message: `Saved ${res.key} (${res.masked}) in profile vault.`,
+                },
+                { headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          } catch {
+            return wrap(
+              Response.json(
+                { ok: false, key, masked: undefined, message: "Failed to save tool secret." },
+                { status: 500, headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          }
+        }
+        if (action === "unset") {
+          try {
+            const res = unsetToolSecret(key, { dir });
+            if (!res.ok) {
+              return wrap(
+                Response.json(
+                  { ok: false, key, masked: undefined, message: res.error },
+                  { status: 400, headers: { "Cache-Control": "no-store" } },
+                ),
+              );
+            }
+            return wrap(
+              Response.json(
+                {
+                  ok: true,
+                  key: res.key,
+                  masked: undefined,
+                  message: res.removed
+                    ? `Removed ${res.key} from profile vault.`
+                    : `${res.key} was not stored in profile vault.`,
+                },
+                { headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          } catch {
+            return wrap(
+              Response.json(
+                { ok: false, key, masked: undefined, message: "Failed to remove tool secret." },
+                { status: 500, headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          }
+        }
+        return wrap(
+          Response.json(
+            { ok: false, key, masked: undefined, message: "Action must be 'set' or 'unset'." },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/connections/mcp" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const profile = opts.mcpActionOpts?.profile ?? getActiveProfile();
+      const mcpOpts: McpHubActionOptions = { ...opts.mcpActionOpts, dir, profile };
+      return (async () => {
+        let body: Record<string, unknown>;
+        try {
+          const parsed = await req.json();
+          if (!parsed || typeof parsed !== "object") {
+            return wrap(
+              Response.json(
+                { ok: false, message: "Invalid JSON body", mcp: getMcpHubSnapshot(mcpOpts) },
+                { status: 400, headers: { "Cache-Control": "no-store" } },
+              ),
+            );
+          }
+          body = parsed as Record<string, unknown>;
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, message: "Invalid JSON body", mcp: getMcpHubSnapshot(mcpOpts) },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const action = typeof body.action === "string" ? body.action.trim().toLowerCase() : "";
+        const id = typeof body.id === "string" ? body.id.trim() : "";
+        if (!id) {
+          return wrap(
+            Response.json(
+              { ok: false, message: "MCP server id is required.", mcp: getMcpHubSnapshot(mcpOpts) },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        let outcome: { ok: boolean; message: string };
+        if (action === "install") {
+          outcome = installCuratedMcpServer(id, { ...mcpOpts, force: Boolean(body.force) });
+        } else if (action === "enable") {
+          outcome = setMcpServerEnabled(id, true, mcpOpts);
+        } else if (action === "disable") {
+          outcome = setMcpServerEnabled(id, false, mcpOpts);
+        } else if (action === "rm") {
+          outcome = removeMcpServer(id, mcpOpts);
+        } else {
+          return wrap(
+            Response.json(
+              {
+                ok: false,
+                message: "Action must be 'install', 'enable', 'disable', or 'rm'.",
+                mcp: getMcpHubSnapshot(mcpOpts),
+              },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        return wrap(
+          Response.json(
+            {
+              ok: outcome.ok,
+              message: outcome.message,
+              mcp: getMcpHubSnapshot(mcpOpts),
+            },
+            {
+              status: outcome.ok ? 200 : 400,
+              headers: { "Cache-Control": "no-store" },
+            },
           ),
         );
       })();
@@ -1752,6 +2162,12 @@ export function createMobileWebFetchHandler(opts: {
           const res = await dispatchRemoteAction(
             opts.bridge,
             (body && typeof body === "object" ? body : {}) as Record<string, unknown>,
+            {
+              toolHealthFetchImpl: opts.toolHealthFetchImpl,
+              fallbackToRoot: opts.mcpActionOpts?.fallbackToRoot,
+              includeEnv: opts.mcpActionOpts?.includeEnv,
+              env: opts.mcpActionOpts?.env,
+            },
           );
           return wrap(
             Response.json(

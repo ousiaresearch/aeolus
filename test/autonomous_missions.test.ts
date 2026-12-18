@@ -210,7 +210,7 @@ describe("Autonomous Missions runner", () => {
 
     // MCP tool count is now 28
     const tools = listAeolusMcpTools();
-    expect(tools.length).toBe(29);
+    expect(tools.length).toBe(32);
     expect(tools.some((t) => t.name === "aeolus_mission")).toBe(true);
 
     const mcpList = await callAeolusMcpTool("aeolus_mission", { action: "list" }, { dir });

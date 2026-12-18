@@ -47,7 +47,6 @@ export const AGY_PASSTHROUGH_SUBCOMMANDS = [
   "install",
   "login",
   "logout",
-  "mcp",
   "mic-serve",
   "models",
   "plugins",
@@ -160,6 +159,8 @@ export interface ParsedCliArgs {
     | "skill"
     | "backup"
     | "sandbox"
+    | "mcp"
+    | "mcp-proxy"
     | "mcp-tools"
     | "remote"
     | "gateway"
@@ -492,7 +493,7 @@ export function parseCliArgs(
   const effectiveArgv = argv.slice(leadIdx);
   const first = effectiveArgv[0];
 
-  // Stock `agy` subcommand passthrough — checked BEFORE `-h`/`--help` so `aeolus mcp --help` forwards to `agy`
+  // Stock `agy` subcommand passthrough — checked BEFORE `-h`/`--help` so `aeolus usage --help` forwards to `agy`
   if (first && isAgyPassthroughSubcommand(first)) {
     command = "passthrough";
     passthroughArgs = effectiveArgv.slice();
@@ -598,6 +599,8 @@ export function parseCliArgs(
     first === "skill" ||
     first === "backup" ||
     first === "sandbox" ||
+    first === "mcp" ||
+    first === "mcp-proxy" ||
     first === "mcp-tools" ||
     first === "search" ||
     first === "insights" ||
@@ -661,6 +664,8 @@ export function parseCliArgs(
     "skill",
     "backup",
     "sandbox",
+    "mcp",
+    "mcp-proxy",
     "mcp-tools",
     "search",
     "insights",

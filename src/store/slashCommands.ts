@@ -100,9 +100,10 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/mcp",
-    usage: "[status|list|enable|disable]",
-    desc: "Inspect or toggle configured MCP servers",
+    usage: "[catalog|list|install <id>|add <name> ...|enable|disable|rm <id>|doctor]",
+    desc: "Manage vault-proxied MCP servers: catalog, list, install, add, enable, disable, rm, doctor",
     source: "cockpit",
+    busyPolicy: "dispatch",
     insertSpace: true,
   },
   {
@@ -417,8 +418,8 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
   },
   {
     cmd: "/tools",
-    usage: "[list|set <alias|KEY> <value>|unset <alias|KEY>|keys]",
-    desc: "Manage optional BYO tooling API keys (voice, search, calendar, ops) in 0o600 vault",
+    usage: "[list|set <alias|KEY> <value>|unset <alias|KEY>|test [connector]|keys]",
+    desc: "Manage optional BYO tooling API keys & run live connector health tests (0o600 vault)",
     source: "cockpit",
     busyPolicy: "dispatch",
     insertSpace: true,

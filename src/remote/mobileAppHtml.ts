@@ -432,6 +432,88 @@ export function buildMobileAppHtml(): string {
     color: var(--muted); background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
   }
   .studio-credit a { color: inherit; text-decoration: none; }
+  .conn-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding-bottom: 8px; margin-bottom: 10px; border-bottom: 1px solid var(--border);
+  }
+  .conn-head h3 { margin: 0; padding: 0; border: 0; }
+  .conn-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .conn-summary {
+    font-family: var(--font-mono); font-size: 11px; color: var(--muted);
+    margin-bottom: 10px; letter-spacing: 0.02em;
+  }
+  .conn-section {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--muted);
+    margin: 14px 0 7px; padding-bottom: 4px; border-bottom: 1px solid var(--border);
+  }
+  .conn-group {
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--accent); margin: 10px 0 5px;
+  }
+  .conn-card {
+    padding: 9px 11px; border: 1px solid var(--border); border-radius: 5px;
+    background: var(--elevated); margin-bottom: 7px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .conn-top {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  }
+  .conn-title {
+    font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--bright);
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  }
+  .conn-mark { font-family: var(--font-mono); font-size: 11px; }
+  .conn-mark.ok { color: var(--ok); }
+  .conn-mark.warn { color: var(--warn); }
+  .conn-mark.err { color: var(--err); }
+  .conn-mark.muted { color: var(--muted); }
+  .conn-mark.zero { color: var(--primary); }
+  .conn-desc {
+    font-family: var(--font-reading); font-size: 12px; color: var(--muted); line-height: 1.38;
+  }
+  .conn-meta {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+  }
+  .conn-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 6px; border-radius: 3px; border: 1px solid var(--border-strong);
+    font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.03em;
+    color: var(--muted); background: var(--code-bg); white-space: nowrap;
+  }
+  .conn-pill.ok { color: var(--ok); border-color: var(--ok); background: var(--ok-soft); }
+  .conn-pill.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
+  .conn-pill.err { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+  .conn-pill.zero { color: var(--primary); border-color: var(--primary); background: var(--primary-soft); }
+  .conn-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .conn-btn {
+    border: 1px solid var(--border-strong); background: var(--panel); color: var(--bright);
+    padding: 4px 9px; border-radius: 4px; font-family: var(--font-mono); font-size: 11px;
+    font-weight: 600; cursor: pointer;
+  }
+  .conn-btn:active { border-color: var(--primary); color: var(--primary); }
+  .conn-btn:disabled { opacity: 0.55; cursor: default; }
+  .conn-btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-ink); }
+  .conn-btn.danger { color: var(--err); border-color: var(--err); background: var(--err-soft); }
+  .conn-probe {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-family: var(--font-mono); font-size: 11px; color: var(--text);
+    padding-top: 2px;
+  }
+  .conn-probe-detail { color: var(--muted); font-size: 10.5px; word-break: break-word; }
+  .conn-key-form {
+    display: none; flex-direction: column; gap: 6px;
+    padding-top: 6px; border-top: 1px dashed var(--border);
+  }
+  .conn-key-form.open { display: flex; }
+  .conn-key-input {
+    width: 100%; padding: 7px 9px; border-radius: 4px;
+    border: 1px solid var(--border-strong); background: var(--bg); color: var(--bright);
+    font-family: var(--font-mono); font-size: 12px;
+  }
+  .conn-key-input:focus { outline: none; border-color: var(--primary); }
 </style>
 </head>
 <body>
@@ -515,6 +597,7 @@ export function buildMobileAppHtml(): string {
     <button class="deck-tile" data-sheet="missions" type="button"><span class="deck-tile-name">missions</span><span class="deck-tile-desc">Autonomous goal runs</span></button>
     <button class="deck-tile" data-sheet="journal" type="button"><span class="deck-tile-name">journal</span><span class="deck-tile-desc">Daily notes &amp; log</span></button>
     <button class="deck-tile" data-sheet="flows" type="button"><span class="deck-tile-name">flows</span><span class="deck-tile-desc">Saved workflows</span></button>
+    <button class="deck-tile" data-sheet="connections" type="button"><span class="deck-tile-name">◇ connections</span><span class="deck-tile-desc">Vault keys, health checks &amp; MCP hub</span></button>
     <button class="deck-tile" data-sheet="connect" type="button"><span class="deck-tile-name">apps</span><span class="deck-tile-desc">Composio &amp; connectors</span></button>
     <button class="deck-tile" data-sheet="projects" type="button"><span class="deck-tile-name">projects</span><span class="deck-tile-desc">Tracked workspaces</span></button>
   </div>
@@ -1543,6 +1626,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "reminders") {
       sc.innerHTML = "<h3>⏰ Reminders</h3><p style='color:var(--muted);font-size:12px'>Loading reminders…</p>";
       loadRemindersSheet(sc);
+    } else if (kind === "connections") {
+      sc.innerHTML = "<h3>◇ Connections</h3><p style='color:var(--muted);font-family:var(--font-mono);font-size:12px'>Loading vault connectors &amp; MCP hub…</p>";
+      loadConnectionsSheet(sc);
     } else if (kind === "connect") {
       sc.innerHTML = "<h3>🔌 Connect Apps (Composio)</h3><p style='color:var(--muted);font-size:12px'>Loading connected OAuth apps…</p>";
       loadConnectSheet(sc);
@@ -1964,6 +2050,585 @@ export function buildMobileAppHtml(): string {
       sc.appendChild(quick);
     } catch {
       sc.innerHTML = "<h3>🔌 Apps</h3><p style='color:var(--err)'>Failed to load apps.</p>";
+    }
+  }
+
+  const connHealthCache = new Map();
+  let connMcpDoctorCache = null;
+
+  function connAuthHeaders(isJson) {
+    const hdrs = {};
+    const tok = urlToken || localStorage.getItem("aeolus_remote_token") || "";
+    if (tok) hdrs["Authorization"] = "Bearer " + tok;
+    if (isJson) hdrs["Content-Type"] = "application/json";
+    return hdrs;
+  }
+
+  function renderConnProbeSlot(slot, result) {
+    slot.innerHTML = "";
+    if (!result) return;
+    const pill = document.createElement("span");
+    let cls = "conn-pill";
+    let label = result.status || "unknown";
+    if (result.status === "ok") {
+      cls = "conn-pill ok";
+      label = "● ok";
+    } else if (result.status === "error") {
+      cls = "conn-pill err";
+      label = "○ error";
+    } else if (result.status === "zero_key") {
+      cls = "conn-pill zero";
+      label = "◇ zero-key";
+    } else {
+      label = "○ unconfigured";
+    }
+    pill.className = cls;
+    pill.textContent = label + (typeof result.latencyMs === "number" ? " · " + result.latencyMs + "ms" : "");
+    slot.appendChild(pill);
+    if (result.detail) {
+      const det = document.createElement("span");
+      det.className = "conn-probe-detail";
+      det.textContent = result.detail;
+      slot.appendChild(det);
+    }
+  }
+
+  function renderMcpDoctorSlot(slot, entry) {
+    slot.innerHTML = "";
+    if (!entry) return;
+    const pill = document.createElement("span");
+    if (entry.healthy) {
+      pill.className = "conn-pill ok";
+      pill.textContent = "● doctor ok";
+    } else {
+      pill.className = "conn-pill err";
+      pill.textContent = "○ doctor warn";
+    }
+    slot.appendChild(pill);
+    if (Array.isArray(entry.issues) && entry.issues.length) {
+      const det = document.createElement("span");
+      det.className = "conn-probe-detail";
+      det.textContent = entry.issues.join("; ");
+      slot.appendChild(det);
+    }
+  }
+
+  async function loadConnectionsSheet(sc) {
+    try {
+      const res = await fetch("/api/connections", {
+        headers: connAuthHeaders(false),
+        credentials: "same-origin",
+      });
+      if (res.status === 401) {
+        $("authGate").classList.add("open");
+        sc.innerHTML = "<h3>◇ Connections</h3><p style='color:var(--err);font-family:var(--font-mono);font-size:12px'>Unauthorized — sign in first.</p>";
+        return;
+      }
+      if (!res.ok) {
+        sc.innerHTML = "<h3>◇ Connections</h3><p style='color:var(--err);font-family:var(--font-mono);font-size:12px'>Failed to load connections.</p>";
+        return;
+      }
+      const data = await res.json();
+      const connectors = Array.isArray(data.connectors) ? data.connectors : [];
+      const mcp = data.mcp || { catalog: [], installed: [], summary: { catalogCount: 0, installedCount: 0, enabledCount: 0, readyCount: 0 } };
+      const installed = Array.isArray(mcp.installed) ? mcp.installed : [];
+      const catalog = Array.isArray(mcp.catalog) ? mcp.catalog : [];
+      const availableCatalog = catalog.filter((c) => !c.installed);
+      const composio = data.composio || { configured: false, userId: "default" };
+      const probeSlots = new Map();
+      const mcpDoctorSlots = new Map();
+
+      sc.innerHTML = "";
+
+      const head = document.createElement("div");
+      head.className = "conn-head";
+      const title = document.createElement("h3");
+      title.textContent = "◇ Connections";
+      head.appendChild(title);
+
+      const headActions = document.createElement("div");
+      headActions.className = "conn-head-actions";
+      const testAllBtn = document.createElement("button");
+      testAllBtn.className = "conn-btn primary";
+      testAllBtn.type = "button";
+      testAllBtn.textContent = "Test all";
+      testAllBtn.onclick = async () => {
+        testAllBtn.disabled = true;
+        testAllBtn.textContent = "Testing…";
+        try {
+          const r = await fetch("/api/connections/test", {
+            method: "POST",
+            headers: connAuthHeaders(true),
+            credentials: "same-origin",
+            body: JSON.stringify({ target: "all" }),
+          });
+          if (r.status === 401) {
+            $("authGate").classList.add("open");
+            return;
+          }
+          const out = await r.json();
+          if (out && Array.isArray(out.results)) {
+            let okCount = 0;
+            let errCount = 0;
+            for (const item of out.results) {
+              connHealthCache.set(item.id, item);
+              const slot = probeSlots.get(item.id);
+              if (slot) renderConnProbeSlot(slot, item);
+              if (item.status === "ok" || item.status === "zero_key") okCount++;
+              else if (item.status === "error") errCount++;
+            }
+            if (out.mcpDoctor && Array.isArray(out.mcpDoctor.entries)) {
+              connMcpDoctorCache = new Map();
+              for (const docEntry of out.mcpDoctor.entries) {
+                connMcpDoctorCache.set(docEntry.id, docEntry);
+                const mSlot = mcpDoctorSlots.get(docEntry.id);
+                if (mSlot) renderMcpDoctorSlot(mSlot, docEntry);
+              }
+            }
+            showToast("Health check: " + okCount + " ready, " + errCount + " error");
+          } else {
+            showToast("Health check failed");
+          }
+        } catch {
+          showToast("Network error running health checks");
+        } finally {
+          testAllBtn.disabled = false;
+          testAllBtn.textContent = "Test all";
+        }
+      };
+      headActions.appendChild(testAllBtn);
+
+      const refreshBtn = document.createElement("button");
+      refreshBtn.className = "conn-btn";
+      refreshBtn.type = "button";
+      refreshBtn.textContent = "Refresh";
+      refreshBtn.onclick = () => loadConnectionsSheet(sc);
+      headActions.appendChild(refreshBtn);
+      head.appendChild(headActions);
+      sc.appendChild(head);
+
+      const configuredKeyCount = connectors.filter((c) => !c.zeroKey && c.configured).length;
+      const keyedTotal = connectors.filter((c) => !c.zeroKey).length;
+      const sumEl = document.createElement("div");
+      sumEl.className = "conn-summary";
+      sumEl.textContent =
+        "Vault: " + configuredKeyCount + "/" + keyedTotal + " keys · MCP Hub: " +
+        (mcp.summary ? mcp.summary.readyCount + "/" + mcp.summary.installedCount : "0/0") +
+        " ready · Catalog: " + catalog.length;
+      sc.appendChild(sumEl);
+
+      async function runMcpAction(action, id, btnEl) {
+        if (btnEl) btnEl.disabled = true;
+        try {
+          const r = await fetch("/api/connections/mcp", {
+            method: "POST",
+            headers: connAuthHeaders(true),
+            credentials: "same-origin",
+            body: JSON.stringify({ action, id }),
+          });
+          if (r.status === 401) {
+            $("authGate").classList.add("open");
+            return;
+          }
+          const out = await r.json();
+          showToast((out && out.message) || ("MCP " + action + " " + id));
+          await loadConnectionsSheet(sc);
+        } catch {
+          showToast("Network error updating MCP server");
+          if (btnEl) btnEl.disabled = false;
+        }
+      }
+
+      // Section 1 — Managed MCP Hub (Vault-Proxied)
+      const mcpSec = document.createElement("div");
+      mcpSec.className = "conn-section";
+      mcpSec.innerHTML = "<span>Managed MCP Hub (Vault-Proxied)</span><span>" + escHtml(String(installed.length)) + " installed</span>";
+      sc.appendChild(mcpSec);
+
+      if (!installed.length) {
+        const emptyMcp = document.createElement("div");
+        emptyMcp.className = "conn-desc";
+        emptyMcp.style.marginBottom = "8px";
+        emptyMcp.textContent = "No MCP servers installed in this profile yet. Install any curated server below — secrets stay in the 0o600 vault and never touch mcp_config.json.";
+        sc.appendChild(emptyMcp);
+      } else {
+        for (const srv of installed) {
+          const card = document.createElement("div");
+          card.className = "conn-card";
+
+          const top = document.createElement("div");
+          top.className = "conn-top";
+
+          const statusKind = !srv.enabled ? "disabled" : srv.secretsReady ? "ready" : "missing";
+          const markChar = statusKind === "ready" ? "●" : "○";
+          const markCls = statusKind === "ready" ? "ok" : statusKind === "missing" ? "warn" : "muted";
+          const pillCls = statusKind === "ready" ? "conn-pill ok" : statusKind === "missing" ? "conn-pill warn" : "conn-pill";
+          const pillText = statusKind === "ready" ? "ready" : statusKind === "missing" ? "missing key" : "disabled";
+
+          const titleEl = document.createElement("div");
+          titleEl.className = "conn-title";
+          titleEl.innerHTML =
+            "<span class='conn-mark " + markCls + "'>" + markChar + "</span>" +
+            "<span>" + escHtml(srv.label || srv.id) + "</span>" +
+            "<span class='conn-pill'>" + escHtml(srv.category || "custom") + " · " + escHtml(srv.transport || "stdio") + "</span>";
+          top.appendChild(titleEl);
+
+          const stPill = document.createElement("span");
+          stPill.className = pillCls;
+          stPill.textContent = pillText;
+          top.appendChild(stPill);
+          card.appendChild(top);
+
+          if (srv.description) {
+            const desc = document.createElement("div");
+            desc.className = "conn-desc";
+            desc.textContent = srv.description;
+            card.appendChild(desc);
+          }
+
+          if (Array.isArray(srv.missingRequiredKeys) && srv.missingRequiredKeys.length) {
+            const miss = document.createElement("div");
+            miss.className = "conn-meta";
+            miss.style.color = "var(--warn)";
+            miss.textContent = "Missing keys: " + srv.missingRequiredKeys.join(", ");
+            card.appendChild(miss);
+          }
+
+          const docSlot = document.createElement("div");
+          docSlot.className = "conn-probe";
+          mcpDoctorSlots.set(srv.id, docSlot);
+          if (connMcpDoctorCache && connMcpDoctorCache.has(srv.id)) {
+            renderMcpDoctorSlot(docSlot, connMcpDoctorCache.get(srv.id));
+          }
+          card.appendChild(docSlot);
+
+          const actions = document.createElement("div");
+          actions.className = "conn-actions";
+          const toggleBtn = document.createElement("button");
+          toggleBtn.className = "conn-btn";
+          toggleBtn.type = "button";
+          toggleBtn.textContent = srv.enabled ? "Disable" : "Enable";
+          toggleBtn.onclick = () => runMcpAction(srv.enabled ? "disable" : "enable", srv.id, toggleBtn);
+          actions.appendChild(toggleBtn);
+
+          const rmBtn = document.createElement("button");
+          rmBtn.className = "conn-btn danger";
+          rmBtn.type = "button";
+          rmBtn.textContent = "Remove";
+          rmBtn.onclick = () => runMcpAction("rm", srv.id, rmBtn);
+          actions.appendChild(rmBtn);
+
+          card.appendChild(actions);
+          sc.appendChild(card);
+        }
+      }
+
+      if (availableCatalog.length) {
+        const catHdr = document.createElement("div");
+        catHdr.className = "conn-group";
+        catHdr.textContent = "◇ Curated Catalog (" + availableCatalog.length + " available)";
+        sc.appendChild(catHdr);
+
+        for (const item of availableCatalog) {
+          const card = document.createElement("div");
+          card.className = "conn-card";
+
+          const top = document.createElement("div");
+          top.className = "conn-top";
+
+          const titleEl = document.createElement("div");
+          titleEl.className = "conn-title";
+          titleEl.innerHTML =
+            "<span class='conn-mark zero'>◇</span>" +
+            "<span>" + escHtml(item.label || item.id) + "</span>" +
+            "<span class='conn-pill'>" + escHtml(item.category) + "</span>" +
+            "<span class='conn-pill'>" + escHtml(item.transport) + "</span>";
+          top.appendChild(titleEl);
+
+          const instBtn = document.createElement("button");
+          instBtn.className = "conn-btn primary";
+          instBtn.type = "button";
+          instBtn.textContent = "Install";
+          instBtn.onclick = () => runMcpAction("install", item.id, instBtn);
+          top.appendChild(instBtn);
+          card.appendChild(top);
+
+          if (item.description) {
+            const desc = document.createElement("div");
+            desc.className = "conn-desc";
+            desc.textContent = item.description;
+            card.appendChild(desc);
+          }
+
+          if (Array.isArray(item.requiredKeys) && item.requiredKeys.length) {
+            const reqMeta = document.createElement("div");
+            reqMeta.className = "conn-meta";
+            reqMeta.textContent = "Keys: " + item.requiredKeys.join(", ") + (item.secretsReady ? " (in vault)" : "");
+            card.appendChild(reqMeta);
+          }
+
+          sc.appendChild(card);
+        }
+      }
+
+      // Section 2 — Tool Vault Connectors
+      const vaultSec = document.createElement("div");
+      vaultSec.className = "conn-section";
+      vaultSec.innerHTML = "<span>Tool Vault Connectors</span><span>" + escHtml(String(configuredKeyCount)) + "/" + escHtml(String(keyedTotal)) + " set</span>";
+      sc.appendChild(vaultSec);
+
+      const categoryOrder = ["voice", "research", "ops", "life"];
+      const grouped = new Map();
+      for (const c of connectors) {
+        const cat = c.category || "other";
+        if (!grouped.has(cat)) grouped.set(cat, []);
+        grouped.get(cat).push(c);
+      }
+      const orderedCats = [...categoryOrder.filter((k) => grouped.has(k)), ...Array.from(grouped.keys()).filter((k) => !categoryOrder.includes(k))];
+
+      for (const cat of orderedCats) {
+        const grpHdr = document.createElement("div");
+        grpHdr.className = "conn-group";
+        grpHdr.textContent = cat;
+        sc.appendChild(grpHdr);
+
+        for (const c of grouped.get(cat)) {
+          const card = document.createElement("div");
+          card.className = "conn-card";
+
+          const top = document.createElement("div");
+          top.className = "conn-top";
+
+          let markChar = "○";
+          let markCls = "muted";
+          let badgeCls = "conn-pill";
+          let badgeText = "unset";
+          if (c.zeroKey) {
+            markChar = "◇";
+            markCls = "zero";
+            badgeCls = "conn-pill zero";
+            badgeText = "zero-key";
+          } else if (c.configured) {
+            markChar = "●";
+            markCls = "ok";
+            badgeCls = "conn-pill ok";
+            badgeText = (c.masked || "set") + (c.source ? " · " + c.source : "");
+          }
+
+          const titleEl = document.createElement("div");
+          titleEl.className = "conn-title";
+          titleEl.innerHTML =
+            "<span class='conn-mark " + markCls + "'>" + markChar + "</span>" +
+            "<span>" + escHtml(c.label || c.id) + "</span>";
+          top.appendChild(titleEl);
+
+          const stBadge = document.createElement("span");
+          stBadge.className = badgeCls;
+          stBadge.textContent = badgeText;
+          top.appendChild(stBadge);
+          card.appendChild(top);
+
+          if (c.description) {
+            const desc = document.createElement("div");
+            desc.className = "conn-desc";
+            desc.textContent = c.description;
+            card.appendChild(desc);
+          }
+
+          if (c.secretKey) {
+            const keyMeta = document.createElement("div");
+            keyMeta.className = "conn-meta";
+            keyMeta.textContent = c.secretKey;
+            card.appendChild(keyMeta);
+          }
+
+          const probeSlot = document.createElement("div");
+          probeSlot.className = "conn-probe";
+          probeSlot.setAttribute("data-probe-id", c.id);
+          probeSlots.set(c.id, probeSlot);
+          if (connHealthCache.has(c.id)) {
+            renderConnProbeSlot(probeSlot, connHealthCache.get(c.id));
+          }
+          card.appendChild(probeSlot);
+
+          const actions = document.createElement("div");
+          actions.className = "conn-actions";
+
+          const testBtn = document.createElement("button");
+          testBtn.className = "conn-btn";
+          testBtn.type = "button";
+          testBtn.textContent = "Test";
+          testBtn.onclick = async () => {
+            testBtn.disabled = true;
+            testBtn.textContent = "Testing…";
+            try {
+              const r = await fetch("/api/connections/test", {
+                method: "POST",
+                headers: connAuthHeaders(true),
+                credentials: "same-origin",
+                body: JSON.stringify({ target: c.id }),
+              });
+              if (r.status === 401) {
+                $("authGate").classList.add("open");
+                return;
+              }
+              const out = await r.json();
+              const first = out && Array.isArray(out.results) ? out.results[0] : null;
+              if (first) {
+                connHealthCache.set(c.id, first);
+                renderConnProbeSlot(probeSlot, first);
+              }
+            } catch {
+              showToast("Health check failed for " + c.id);
+            } finally {
+              testBtn.disabled = false;
+              testBtn.textContent = "Test";
+            }
+          };
+          actions.appendChild(testBtn);
+
+          let keyForm = null;
+          if (!c.zeroKey && c.secretKey) {
+            const setToggle = document.createElement("button");
+            setToggle.className = "conn-btn";
+            setToggle.type = "button";
+            setToggle.textContent = c.configured ? "Update key" : "Set key";
+            setToggle.onclick = () => {
+              if (!keyForm) return;
+              const opened = keyForm.classList.toggle("open");
+              if (opened) {
+                const inp = keyForm.querySelector("input");
+                if (inp) inp.focus();
+              }
+            };
+            actions.appendChild(setToggle);
+
+            keyForm = document.createElement("div");
+            keyForm.className = "conn-key-form";
+
+            const inp = document.createElement("input");
+            inp.type = "password";
+            inp.autocomplete = "off";
+            inp.spellcheck = false;
+            inp.className = "conn-key-input";
+            inp.placeholder = "Paste " + c.secretKey + "…";
+            keyForm.appendChild(inp);
+
+            const formActions = document.createElement("div");
+            formActions.className = "conn-actions";
+
+            const saveBtn = document.createElement("button");
+            saveBtn.className = "conn-btn primary";
+            saveBtn.type = "button";
+            saveBtn.textContent = "Save";
+            saveBtn.onclick = async () => {
+              const val = inp.value;
+              if (!val || !val.trim()) {
+                showToast("Enter a key value first");
+                return;
+              }
+              saveBtn.disabled = true;
+              try {
+                const r = await fetch("/api/connections/secret", {
+                  method: "POST",
+                  headers: connAuthHeaders(true),
+                  credentials: "same-origin",
+                  body: JSON.stringify({ action: "set", key: c.secretKey, value: val }),
+                });
+                inp.value = "";
+                if (r.status === 401) {
+                  $("authGate").classList.add("open");
+                  return;
+                }
+                const out = await r.json();
+                showToast((out && out.message) || "Saved key");
+                if (out && out.ok) {
+                  connHealthCache.delete(c.id);
+                  await loadConnectionsSheet(sc);
+                }
+              } catch {
+                inp.value = "";
+                showToast("Network error saving key");
+              } finally {
+                saveBtn.disabled = false;
+              }
+            };
+            formActions.appendChild(saveBtn);
+
+            if (c.configured) {
+              const unsetBtn = document.createElement("button");
+              unsetBtn.className = "conn-btn danger";
+              unsetBtn.type = "button";
+              unsetBtn.textContent = "Unset";
+              unsetBtn.onclick = async () => {
+                unsetBtn.disabled = true;
+                inp.value = "";
+                try {
+                  const r = await fetch("/api/connections/secret", {
+                    method: "POST",
+                    headers: connAuthHeaders(true),
+                    credentials: "same-origin",
+                    body: JSON.stringify({ action: "unset", key: c.secretKey }),
+                  });
+                  if (r.status === 401) {
+                    $("authGate").classList.add("open");
+                    return;
+                  }
+                  const out = await r.json();
+                  showToast((out && out.message) || "Removed key");
+                  connHealthCache.delete(c.id);
+                  await loadConnectionsSheet(sc);
+                } catch {
+                  showToast("Network error removing key");
+                  unsetBtn.disabled = false;
+                }
+              };
+              formActions.appendChild(unsetBtn);
+            }
+
+            keyForm.appendChild(formActions);
+          }
+
+          card.appendChild(actions);
+          if (keyForm) card.appendChild(keyForm);
+          sc.appendChild(card);
+        }
+      }
+
+      // Section 3 — Composio OAuth Hub
+      const compSec = document.createElement("div");
+      compSec.className = "conn-section";
+      compSec.innerHTML = "<span>Composio OAuth Hub</span><span>" + (composio.configured ? "active" : "unset") + "</span>";
+      sc.appendChild(compSec);
+
+      const compCard = document.createElement("div");
+      compCard.className = "conn-card";
+      const compTop = document.createElement("div");
+      compTop.className = "conn-top";
+
+      const compTitle = document.createElement("div");
+      compTitle.className = "conn-title";
+      compTitle.innerHTML =
+        "<span class='conn-mark " + (composio.configured ? "ok" : "muted") + "'>" + (composio.configured ? "●" : "○") + "</span>" +
+        "<span>Composio OAuth</span>" +
+        "<span class='conn-pill " + (composio.configured ? "ok" : "") + "'>" + (composio.configured ? "configured" : "not configured") + "</span>";
+      compTop.appendChild(compTitle);
+
+      const openCompBtn = document.createElement("button");
+      openCompBtn.className = "conn-btn";
+      openCompBtn.type = "button";
+      openCompBtn.textContent = "OAuth apps";
+      openCompBtn.onclick = () => openSheet("connect");
+      compTop.appendChild(openCompBtn);
+      compCard.appendChild(compTop);
+
+      const compMeta = document.createElement("div");
+      compMeta.className = "conn-meta";
+      compMeta.textContent = "User ID: " + (composio.userId || "default") + " · 250+ OAuth SaaS integrations";
+      compCard.appendChild(compMeta);
+      sc.appendChild(compCard);
+    } catch {
+      sc.innerHTML = "<h3>◇ Connections</h3><p style='color:var(--err);font-family:var(--font-mono);font-size:12px'>Network error loading connections.</p>";
     }
   }
 

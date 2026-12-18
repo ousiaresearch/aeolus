@@ -5,16 +5,26 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
-## [0.2.3] — Gemini Helium & `agy 1.6.0` Alignment, Fresh Quota Settlement & Hardening
+## [0.2.3] — Managed MCP Hub + Vault Proxy, 32-Tool Built-In Connectors, Gemini Helium & `agy 1.6.0` Alignment
 
 ### Added
+- **Managed MCP Hub & Secret Vault Proxy (`src/store/mcpHub.ts`, `src/store/mcpProxy.ts`, `/mcp`, `aeolus mcp-proxy`):**
+  - Ships 14 curated high-signal MCP recipes (`context7`, `firecrawl`, `playwright`, `github`, `postgres`, `sqlite`, `cloudflare`, `sentry`, `figma`, `tailscale`, `notion`, `obsidian`, `linear`, `slack`) plus custom BYO stdio/HTTP servers (`aeolus mcp add <name> --cmd|--url --secret|--header`).
+  - Launches managed servers via `aeolus mcp-proxy <id>` (both stdio passthrough and zero-dependency Streamable HTTP/SSE JSON-RPC bridge), injecting secrets directly from `<profileDir>/tool-secrets.json` (`0o600`) at spawn time so **zero plaintext API keys are ever written into `mcp_config.json`**. Enforces `https://` on remote endpoints (loopback `http://` only) and safe server IDs across CLI, TUI, Telegram, Discord, and Mobile PWA.
+- **Native Built-In Connector Upgrades & Live Health Probes (`src/store/toolVault.ts`, `src/store/toolHealth.ts`, `src/store/mcpToolsServer.ts` — now 32 MCP tools):**
+  - **Firecrawl Full Suite + Jina Reader Fallback:** `aeolus_scrape_url` now supports `mode: "scrape" | "map" | "extract" | "search"` with `FIRECRAWL_API_KEY`, and automatically falls back to zero-key **Jina Reader** (`r.jina.ai`, optional `JINA_API_KEY`) before local HTML stripping.
+  - **Perplexity Sonar, `ntfy` & Pushover:** Added `perplexity` (`PERPLEXITY_API_KEY`) to `aeolus_web_search` and `ntfy` / `pushover` alert channels to `aeolus_notify_channel`.
+  - **3 New Built-In MCP Tools:** `aeolus_youtube_transcript` (zero-key timestamped YouTube transcripts, `readOnlyHint: true`), `aeolus_reading_list` (Readwise & Raindrop.io list/search/save), and `aeolus_todoist` (list/add/complete personal tasks).
+  - **Live Connection Health Checks (`/tools test [connector]`):** Non-destructive 1-request health probes across all built-in connectors and Composio with latency reporting and strict secret redaction.
+- **Mobile PWA Connections Sheet (`src/remote/webServer.ts`, `src/remote/mobileAppHtml.ts`):**
+  - Added auth-gated `GET /api/connections`, `POST /api/connections/test`, `POST /api/connections/secret`, and `POST /api/connections/mcp` (zero raw secret exposure) plus a Field Dark/Paper **Connections** sheet with 1-tap `Test all`, inline masked key entry, and 1-tap MCP install/toggle.
 - **Gemini Helium & `agy 1.6.0` Dynamic Model Support (`src/store/quota.ts`, `src/themes/builtins.ts`, `src/components/`):**
   - Dynamic pool classification parsed from `agy usage --json` `groups[].description` alongside word-boundary codename matching for `gemini-helium-*`, `gemini-4-hydrogen-*`, `gemini-4-neon-*`, and `claude-5-5-*` (keeping unknown strings fail-closed).
   - Added elemental `helium-2` theme (`02 He · Gemini Helium`), updated `ConfigView` auxiliary presets and `ModelPickerModal` placeholder copy, and switched fallback model resolution across missions, proactive ticks, flows, and routine drafts to live `availableModels`.
 - **MCP `readOnlyHint` / `destructiveHint` Annotations (`src/store/mcpToolsServer.ts`):**
-  - Added honest MCP tool `annotations` to all 29 `aeolus-tools` (`10` pure read-only `readOnlyHint: true`, `19` mutating/outbound/delegating `readOnlyHint: false`, including `aeolus_composio_apps` due to its mutating `connect` action) so **`agy 1.6.0` Auto mode** auto-approves read-only calls without unnecessary prompts.
-- **Discord `/skill` & `/quota` Parity (`src/remote/discord.ts`):**
-  - Wired `/skill` into Discord (with private-DM guard on mutating subcommands) and passed live `quota` snapshots into Discord `/quota`.
+  - Added honest MCP tool `annotations` to all 32 `aeolus-tools` (`11` pure read-only `readOnlyHint: true`, `21` mutating/outbound/delegating `readOnlyHint: false`, including `aeolus_composio_apps` due to its mutating `connect` action) so **`agy 1.6.0` Auto mode** auto-approves read-only calls without unnecessary prompts.
+- **Discord `/skill`, `/mcp` & `/quota` Parity (`src/remote/discord.ts`):**
+  - Wired `/skill` and `/mcp` into Discord (with private-DM guards on mutating subcommands) and passed live `quota` snapshots into Discord `/quota`.
 
 ### Fixed & Hardened
 - **Stale-Quota Hold & Post-Run Cost Settlement (`src/remote/runner.ts`, `src/remote/acpBridge.ts`, `src/store/`):**

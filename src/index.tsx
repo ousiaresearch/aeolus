@@ -33,6 +33,13 @@ import {
   removeAeolusMcpToolsServer,
   runAeolusMcpToolsServer,
 } from "./store/mcpToolsServer.js";
+import { applyMcpCommand } from "./store/mcpHub.js";
+import { runAeolusMcpProxy } from "./store/mcpProxy.js";
+import {
+  formatToolHealthReport,
+  testAllToolConnectors,
+  testToolConnector,
+} from "./store/toolHealth.js";
 import { applyToolsCommand } from "./store/toolVault.js";
 import {
   buildEmbodyPrompt,
@@ -120,7 +127,7 @@ import {
 } from "./store/onboarding.js";
 import { applyPackCommand } from "./store/packs.js";
 import { applyPresenceCommand } from "./store/proactive.js";
-import { applyProfileEnv, parseProfileName, resolveProfilePaths } from "./store/profile.js";
+import { applyProfileEnv, getActiveProfile, parseProfileName, resolveProfilePaths } from "./store/profile.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "./store/watchProbes.js";
 import { SessionIndexDb } from "./store/sessionIndex.js";
 import { createWorktree } from "./store/worktree.js";
@@ -143,7 +150,8 @@ Usage:
   aeolus remind [list|add|done|snooze]  Natural-language reminders & recurring nudges
   aeolus connect [list|link|toolkits]   1-click OAuth app connections via Composio
   aeolus project [list|add|use|rm]      Bookmark & switch between repos/workspaces
-  aeolus tools [list|set|unset|mcp-install] Manage optional BYO tooling keys (0o600 vault)
+  aeolus tools [list|set|unset|test|mcp-install] Manage optional BYO tooling keys & health checks (0o600 vault)
+  aeolus mcp [catalog|list|install|add|doctor] Manage vault-proxied MCP servers
   aeolus voice [status|mode|voice|test] Configure Voice Presence TTS & modes
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
@@ -175,7 +183,7 @@ Usage:
   aeolus plugin [install|validate|path]  Install or validate bundled aeolus-guard AGY plugin
   aeolus completion [bash|zsh|fish]     Print shell completion script
   aeolus upgrade                        Check for latest Aeolus release & print upgrade instructions
-  aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, mcp, login, models, -p, ...)
+  aeolus <agy-cmd> [...]                Drop-in passthrough to stock agy (usage, login, models, -p, ...)
 
 Options:
   --profile <name>            Isolate state/config/daemon under ~/.gemini/aeolus/profiles/<name>/
@@ -1128,6 +1136,27 @@ async function main() {
     return;
   }
 
+  if (opts.command === "mcp-proxy") {
+    const serverId = opts.subArgs[0]?.trim() ?? "";
+    const code = await runAeolusMcpProxy(serverId, { dir: AEOLUS_DIR });
+    if (code !== 0) process.exit(code);
+    return;
+  }
+
+  if (opts.command === "mcp") {
+    const rawMcpArgs = opts.subArgs
+      .map((a) => (/[\s"'\\]/.test(a) || a.length === 0 ? `"${a.replace(/([\\"$])/g, "\\$1")}"` : a))
+      .join(" ");
+    const res = applyMcpCommand(rawMcpArgs, {
+      dir: AEOLUS_DIR,
+      profile: opts.profile ?? getActiveProfile(),
+      scriptPath: `${import.meta.dir}/index.tsx`,
+    });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
   if (opts.command === "mcp-tools") {
     await runAeolusMcpToolsServer({ cwd: opts.cwd });
     return;
@@ -1135,6 +1164,17 @@ async function main() {
 
   if (opts.command === "tools") {
     const outcome = applyToolsCommand(opts.subArgs.join(" "));
+    if (outcome.testTarget) {
+      const results =
+        outcome.testTarget === "all"
+          ? await testAllToolConnectors({ dir: AEOLUS_DIR })
+          : [await testToolConnector(outcome.testTarget, { dir: AEOLUS_DIR })];
+      console.log(formatToolHealthReport(results));
+      if (outcome.testTarget !== "all" && results[0]?.status === "error") {
+        process.exit(1);
+      }
+      return;
+    }
     if (outcome.mcpAction === "install") {
       const res = await installAeolusMcpToolsServer({
         scriptPath: `${import.meta.dir}/index.tsx`,

@@ -34,6 +34,7 @@ import {
   ingestRecallUrl,
   searchRecallVault,
   syncRecallSources,
+  validatePublicRecallUrl,
 } from "./deepRecall.js";
 import { applyMissionCommand, listMissions } from "./missions.js";
 import { applyJournalCommand } from "./journal.js";
@@ -141,7 +142,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "aeolus_web_search",
     description:
-      "Search the web and research sources using your configured Aeolus Tool Vault key (auto-routes Exa -> Tavily -> Brave).",
+      "Search the web and research sources using your configured Aeolus Tool Vault key (auto-routes Exa -> Tavily -> Brave -> Perplexity Sonar).",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -153,7 +154,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         provider: {
           type: "string",
-          enum: ["auto", "exa", "tavily", "brave"],
+          enum: ["auto", "exa", "tavily", "brave", "perplexity"],
           description: "Optional provider override (default: auto).",
         },
       },
@@ -163,18 +164,34 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "aeolus_scrape_url",
     description:
-      "Fetch a public http(s) URL as clean readable Markdown/text (uses Firecrawl when FIRECRAWL_API_KEY is configured, with a zero-key fallback).",
+      "Fetch a public http(s) URL as clean readable Markdown/text (Firecrawl -> Jina Reader -> zero-key HTML fallback), or run Firecrawl site map, structured extract, or web search.",
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        url: { type: "string", description: "Public http:// or https:// URL to fetch." },
+        url: { type: "string", description: "Public http:// or https:// URL to fetch (required for scrape/map/extract)." },
+        mode: {
+          type: "string",
+          enum: ["scrape", "map", "extract", "search"],
+          description: "Operation mode: 'scrape' (default), 'map', 'extract', or 'search'.",
+        },
+        prompt: {
+          type: "string",
+          description: "Structured extraction prompt (used when mode='extract').",
+        },
+        query: {
+          type: "string",
+          description: "Search query (used when mode='search', or optional filter for mode='map').",
+        },
+        limit: {
+          type: "number",
+          description: "Maximum URLs or results for mode='map' or mode='search' (default 10).",
+        },
         maxChars: {
           type: "number",
           description: "Maximum characters to return (default 8000, max 20000).",
         },
       },
-      required: ["url"],
     },
   },
   {
@@ -405,14 +422,15 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
   {
     name: "aeolus_notify_channel",
     description:
-      "Post a message or update to Discord or Slack using DISCORD_WEBHOOK_URL or SLACK_WEBHOOK_URL from the 0o600 Tool Vault.",
+      "Post a message or alert to Discord, Slack, ntfy, or Pushover using credentials from the 0o600 Tool Vault.",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
         channel: {
           type: "string",
-          description: "'discord' | 'slack' | 'auto' (default: 'auto').",
+          enum: ["auto", "discord", "slack", "ntfy", "pushover"],
+          description: "'discord' | 'slack' | 'ntfy' | 'pushover' | 'auto' (default: 'auto').",
         },
         message: {
           type: "string",
@@ -420,7 +438,7 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         title: {
           type: "string",
-          description: "Optional bold heading prefixed to the post.",
+          description: "Optional heading/title for the notification.",
         },
       },
       required: ["message"],
@@ -838,6 +856,93 @@ export const AEOLUS_MCP_TOOLS: readonly McpToolDefinition[] = [
     },
   },
   {
+    name: "aeolus_youtube_transcript",
+    description:
+      "Zero-key YouTube transcript extraction from a watch/youtu.be/shorts URL or 11-character video ID.",
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: {
+          type: "string",
+          description: "YouTube video URL (watch, youtu.be, shorts, embed) or 11-character video ID.",
+        },
+        lang: {
+          type: "string",
+          description: "Preferred transcript language code (default: 'en').",
+        },
+        maxChars: {
+          type: "number",
+          description: "Maximum characters of transcript text to return (default 18000, max 50000).",
+        },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "aeolus_reading_list",
+    description:
+      "List, search, or save articles & bookmarks in Readwise Reader (READWISE_TOKEN) or Raindrop.io (RAINDROP_TOKEN).",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        provider: {
+          type: "string",
+          enum: ["auto", "readwise", "raindrop"],
+          description: "Reading list provider (default: 'auto').",
+        },
+        action: {
+          type: "string",
+          enum: ["list", "search", "save"],
+          description: "Action to perform: 'list' (default), 'search', or 'save'.",
+        },
+        query: { type: "string", description: "Search query (used with action='search')." },
+        url: { type: "string", description: "Public http(s) URL to save (required for action='save')." },
+        title: { type: "string", description: "Optional title when saving a URL." },
+        tags: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional tags when saving a URL.",
+        },
+        limit: { type: "number", description: "Maximum number of items to return (1-50, default 10)." },
+      },
+    },
+  },
+  {
+    name: "aeolus_todoist",
+    description:
+      "List, add, or complete personal tasks in Todoist using TODOIST_API_TOKEN from the 0o600 Tool Vault.",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "add", "complete"],
+          description: "Action to perform: 'list' (default), 'add', or 'complete'.",
+        },
+        content: { type: "string", description: "Task content/title (required for action='add')." },
+        due_string: {
+          type: "string",
+          description: "Natural-language due date (e.g. 'tomorrow 9am', 'every friday').",
+        },
+        priority: {
+          type: "number",
+          description: "Todoist priority 1 (normal) to 4 (urgent).",
+        },
+        task_id: {
+          type: "string",
+          description: "Task ID to mark complete (required for action='complete').",
+        },
+        filter: {
+          type: "string",
+          description: "Optional Todoist filter query for action='list' (e.g. 'today | overdue').",
+        },
+      },
+    },
+  },
+  {
     name: "aeolus_vault_status",
     description:
       "Check which optional BYO tooling connectors are configured in this profile's Tool Vault (masked, never exposes secrets).",
@@ -942,17 +1047,24 @@ async function runWebSearchTool(
   const exaKey = getToolSecret("EXA_API_KEY", vaultOpts)?.value;
   const tavilyKey = getToolSecret("TAVILY_API_KEY", vaultOpts)?.value;
   const braveKey = getToolSecret("BRAVE_API_KEY", vaultOpts)?.value;
+  const perplexityKey = getToolSecret("PERPLEXITY_API_KEY", vaultOpts)?.value;
 
-  const order: Array<"exa" | "tavily" | "brave"> =
-    pref === "exa" || pref === "tavily" || pref === "brave"
+  const order: Array<"exa" | "tavily" | "brave" | "perplexity"> =
+    pref === "exa" || pref === "tavily" || pref === "brave" || pref === "perplexity"
       ? [pref]
-      : (["exa", "tavily", "brave"] as const).filter((p) =>
-          p === "exa" ? Boolean(exaKey) : p === "tavily" ? Boolean(tavilyKey) : Boolean(braveKey),
+      : (["exa", "tavily", "brave", "perplexity"] as const).filter((p) =>
+          p === "exa"
+            ? Boolean(exaKey)
+            : p === "tavily"
+              ? Boolean(tavilyKey)
+              : p === "brave"
+                ? Boolean(braveKey)
+                : Boolean(perplexityKey),
         );
 
   if (order.length === 0) {
     return makeTextResult(
-      "No search provider key is configured yet. Add one with `/tools set exa <key>`, `/tools set tavily <key>`, or `/tools set brave <key>`.",
+      "No search provider key is configured yet. Add one with `/tools set exa <key>`, `/tools set tavily <key>`, `/tools set brave <key>`, or `/tools set perplexity <key>`.",
       true,
     );
   }
@@ -1053,6 +1165,41 @@ async function runWebSearchTool(
         ];
         return makeTextResult(lines.join("\n"));
       }
+
+      if (provider === "perplexity") {
+        if (!perplexityKey) throw new Error("PERPLEXITY_API_KEY not configured");
+        const res = await fetchWithTimeout(fetchFn, "https://api.perplexity.ai/chat/completions", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${perplexityKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: "sonar",
+            messages: [{ role: "user", content: query }],
+          }),
+        });
+        if (!res.ok) throw new Error(`Perplexity HTTP ${res.status}`);
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          citations?: string[];
+        };
+        const answer = (data.choices?.[0]?.message?.content ?? "").trim();
+        const citations = Array.isArray(data.citations)
+          ? data.citations.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+          : [];
+        return makeTextResult(
+          JSON.stringify(
+            {
+              provider: "perplexity",
+              answer: answer || "(No answer returned by Perplexity Sonar)",
+              citations,
+            },
+            null,
+            2,
+          ),
+        );
+      }
     } catch (err) {
       errors.push(`${provider}: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1079,13 +1226,56 @@ function stripHtmlToReadableText(html: string): string {
     .trim();
 }
 
+const JINA_READER_MAX_BYTES = 120 * 1024;
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body || typeof res.body.getReader !== "function") {
+    const full = await res.text();
+    return full.length > maxBytes ? full.slice(0, maxBytes) : full;
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let out = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (remaining <= 0) break;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      out += decoder.decode(slice, { stream: true });
+      total += slice.byteLength;
+      if (total >= maxBytes) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+    out += decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+  return out;
+}
+
+function validateSafeScrapeUrl(rawUrl: string): { ok: true; url: URL } | { ok: false; reason: string } {
+  const recallCheck = validatePublicRecallUrl(rawUrl);
+  if (!recallCheck.ok) return recallCheck;
+  return isPublicHttpUrl(rawUrl);
+}
+
 async function runScrapeUrlTool(
   args: Record<string, unknown>,
   opts: McpToolRuntimeOptions,
 ): Promise<McpToolCallResult> {
-  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
-  const urlCheck = isPublicHttpUrl(rawUrl);
-  if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+  const modeRaw = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "scrape";
+  if (modeRaw !== "scrape" && modeRaw !== "map" && modeRaw !== "extract" && modeRaw !== "search") {
+    return makeTextResult(
+      `Error: unsupported mode "${modeRaw}". Expected 'scrape', 'map', 'extract', or 'search'.`,
+      true,
+    );
+  }
 
   const maxChars = Math.min(
     20_000,
@@ -1101,6 +1291,123 @@ async function runScrapeUrlTool(
   };
 
   const firecrawlKey = getToolSecret("FIRECRAWL_API_KEY", vaultOpts)?.value;
+
+  if (modeRaw === "map" || modeRaw === "extract" || modeRaw === "search") {
+    if (!firecrawlKey) {
+      return makeTextResult(
+        `Firecrawl mode "${modeRaw}" requires FIRECRAWL_API_KEY. Configure it with \`/tools set firecrawl <FIRECRAWL_API_KEY>\`.`,
+        true,
+      );
+    }
+
+    if (modeRaw === "map") {
+      const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+      const urlCheck = validateSafeScrapeUrl(rawUrl);
+      if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+      const limit = Math.min(50, Math.max(1, typeof args.limit === "number" ? Math.round(args.limit) : 20));
+      const searchFilter = typeof args.query === "string" ? args.query.trim() : "";
+      try {
+        const res = await fetchWithTimeout(fetchFn, "https://api.firecrawl.dev/v1/map", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${firecrawlKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            url: urlCheck.url.toString(),
+            limit,
+            ...(searchFilter ? { search: searchFilter } : {}),
+          }),
+        });
+        if (!res.ok) return makeTextResult(`Firecrawl map failed: HTTP ${res.status}`, true);
+        const data = (await res.json()) as { links?: string[]; data?: string[] };
+        const links = (Array.isArray(data.links) ? data.links : Array.isArray(data.data) ? data.data : []).slice(0, limit);
+        const out = JSON.stringify({ provider: "firecrawl", mode: "map", url: urlCheck.url.toString(), count: links.length, links }, null, 2);
+        return makeTextResult(out.length > maxChars ? `${out.slice(0, maxChars)}\n\n…[truncated at ${maxChars} chars]` : out);
+      } catch (err) {
+        return makeTextResult(`Firecrawl map failed: ${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    }
+
+    if (modeRaw === "extract") {
+      const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+      const urlCheck = validateSafeScrapeUrl(rawUrl);
+      if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      if (!prompt) {
+        return makeTextResult("Error: `prompt` is required when `mode` is 'extract'.", true);
+      }
+      try {
+        const res = await fetchWithTimeout(fetchFn, "https://api.firecrawl.dev/v1/extract", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${firecrawlKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            urls: [urlCheck.url.toString()],
+            prompt,
+          }),
+        });
+        if (!res.ok) return makeTextResult(`Firecrawl extract failed: HTTP ${res.status}`, true);
+        const data = (await res.json()) as { data?: unknown; success?: boolean; status?: string };
+        const out = JSON.stringify(
+          { provider: "firecrawl", mode: "extract", url: urlCheck.url.toString(), data: data.data ?? data },
+          null,
+          2,
+        );
+        return makeTextResult(out.length > maxChars ? `${out.slice(0, maxChars)}\n\n…[truncated at ${maxChars} chars]` : out);
+      } catch (err) {
+        return makeTextResult(`Firecrawl extract failed: ${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    }
+
+    // modeRaw === "search"
+    const query = typeof args.query === "string" ? args.query.trim() : "";
+    if (!query) {
+      return makeTextResult("Error: `query` is required when `mode` is 'search'.", true);
+    }
+    const limit = Math.min(20, Math.max(1, typeof args.limit === "number" ? Math.round(args.limit) : 5));
+    try {
+      const res = await fetchWithTimeout(fetchFn, "https://api.firecrawl.dev/v1/search", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${firecrawlKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ query, limit }),
+      });
+      if (!res.ok) return makeTextResult(`Firecrawl search failed: HTTP ${res.status}`, true);
+      const body = (await res.json()) as {
+        data?: Array<{ title?: string; url?: string; description?: string; markdown?: string }>;
+      };
+      const items = (Array.isArray(body.data) ? body.data : []).slice(0, limit);
+      const out = JSON.stringify(
+        {
+          provider: "firecrawl",
+          mode: "search",
+          query,
+          count: items.length,
+          results: items.map((item) => ({
+            title: item.title ?? "",
+            url: item.url ?? "",
+            description: (item.description ?? item.markdown ?? "").replace(/\s+/g, " ").trim().slice(0, 400),
+          })),
+        },
+        null,
+        2,
+      );
+      return makeTextResult(out.length > maxChars ? `${out.slice(0, maxChars)}\n\n…[truncated at ${maxChars} chars]` : out);
+    } catch (err) {
+      return makeTextResult(`Firecrawl search failed: ${err instanceof Error ? err.message : String(err)}`, true);
+    }
+  }
+
+  // modeRaw === "scrape"
+  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+  const urlCheck = validateSafeScrapeUrl(rawUrl);
+  if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+
   if (firecrawlKey) {
     try {
       const res = await fetchWithTimeout(fetchFn, "https://api.firecrawl.dev/v1/scrape", {
@@ -1128,7 +1435,40 @@ async function runScrapeUrlTool(
         }
       }
     } catch {
-      // Fall through to zero-key direct fetch
+      // Fall through to Jina Reader / zero-key direct fetch
+    }
+  } else {
+    // Try Jina Reader (zero-key fallback or optional JINA_API_KEY) before raw HTML fetch+strip
+    try {
+      const jinaKey = getToolSecret("JINA_API_KEY", vaultOpts)?.value;
+      const jinaHeaders: Record<string, string> = {
+        Accept: "text/markdown",
+        ...(jinaKey ? { Authorization: `Bearer ${jinaKey}` } : {}),
+      };
+      const jinaRes = await fetchWithTimeout(
+        fetchFn,
+        `https://r.jina.ai/${urlCheck.url.toString()}`,
+        {
+          method: "GET",
+          headers: jinaHeaders,
+        },
+        15_000,
+      );
+      if (jinaRes.ok) {
+        const jinaContentType = (jinaRes.headers.get("content-type") ?? "").toLowerCase();
+        const jinaText = (await readBoundedText(jinaRes, JINA_READER_MAX_BYTES)).trim();
+        const looksLikeHtml =
+          jinaContentType.includes("text/html") || /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(jinaText);
+        if (jinaText && !looksLikeHtml) {
+          return makeTextResult(
+            jinaText.length > maxChars
+              ? `${jinaText.slice(0, maxChars)}\n\n…[truncated at ${maxChars} chars]`
+              : jinaText,
+          );
+        }
+      }
+    } catch {
+      // Fall through to zero-key direct HTML fetch+strip
     }
   }
 
@@ -1850,7 +2190,7 @@ async function runNotifyChannelTool(
   const message = typeof args.message === "string" ? args.message.trim() : "";
   if (!message) return makeTextResult("Error: `message` is required for aeolus_notify_channel.", true);
   const title = typeof args.title === "string" ? args.title.trim() : "";
-  const channelPref = typeof args.channel === "string" ? args.channel.toLowerCase() : "auto";
+  const channelPref = typeof args.channel === "string" ? args.channel.toLowerCase().trim() : "auto";
 
   const vaultOpts = {
     dir: opts.dir ?? AEOLUS_DIR,
@@ -1861,27 +2201,97 @@ async function runNotifyChannelTool(
   };
   const discordUrl = getToolSecret("DISCORD_WEBHOOK_URL", vaultOpts)?.value;
   const slackUrl = getToolSecret("SLACK_WEBHOOK_URL", vaultOpts)?.value;
+  const ntfyUrl = getToolSecret("NTFY_URL", vaultOpts)?.value;
+  const ntfyToken = getToolSecret("NTFY_TOKEN", vaultOpts)?.value;
+  const pushoverToken = getToolSecret("PUSHOVER_TOKEN", vaultOpts)?.value;
+  const pushoverUser = getToolSecret("PUSHOVER_USER", vaultOpts)?.value;
 
-  const targetChannel =
-    channelPref === "discord"
-      ? discordUrl
-        ? "discord"
-        : null
-      : channelPref === "slack"
-        ? slackUrl
-          ? "slack"
-          : null
-        : discordUrl
-          ? "discord"
-          : slackUrl
-            ? "slack"
-            : null;
+  type NotifyTarget = "discord" | "slack" | "ntfy" | "pushover";
+  let targetChannel: NotifyTarget | null = null;
+
+  if (channelPref === "discord") {
+    targetChannel = discordUrl ? "discord" : null;
+  } else if (channelPref === "slack") {
+    targetChannel = slackUrl ? "slack" : null;
+  } else if (channelPref === "ntfy") {
+    targetChannel = ntfyUrl ? "ntfy" : null;
+  } else if (channelPref === "pushover") {
+    if (pushoverToken && !pushoverUser) {
+      return makeTextResult(
+        "Pushover requires both PUSHOVER_TOKEN and PUSHOVER_USER. Set it via `/tools set PUSHOVER_USER <user_key>`.",
+        true,
+      );
+    }
+    targetChannel = pushoverToken && pushoverUser ? "pushover" : null;
+  } else if (channelPref === "auto" || channelPref === "") {
+    if (discordUrl) targetChannel = "discord";
+    else if (slackUrl) targetChannel = "slack";
+    else if (ntfyUrl) targetChannel = "ntfy";
+    else if (pushoverToken && pushoverUser) targetChannel = "pushover";
+  } else {
+    return makeTextResult(
+      `Unsupported channel "${channelPref}". Expected 'discord', 'slack', 'ntfy', 'pushover', or 'auto'.`,
+      true,
+    );
+  }
 
   if (!targetChannel) {
     return makeTextResult(
-      "No Discord or Slack webhook configured. Store one via `/tools set discord <URL>` or `/tools set slack <URL>`.",
+      "No notification channel configured. Store one via `/tools set discord <URL>`, `/tools set slack <URL>`, `/tools set ntfy <TOPIC_URL>`, or `/tools set pushover <APP_TOKEN>` + `PUSHOVER_USER`.",
       true,
     );
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  if (targetChannel === "ntfy") {
+    const urlCheck = validateSafeScrapeUrl(ntfyUrl!);
+    if (!urlCheck.ok) {
+      return makeTextResult(`Blocked invalid ntfy URL: ${urlCheck.reason}`, true);
+    }
+    const headers: Record<string, string> = {
+      "Content-Type": "text/plain; charset=utf-8",
+    };
+    if (title) headers.Title = redactSecrets(title).replace(/[\r\n]+/g, " ").slice(0, 120);
+    if (ntfyToken) headers.Authorization = `Bearer ${ntfyToken}`;
+    const body = redactSecrets(message).slice(0, 4000);
+    try {
+      const res = await fetchWithTimeout(fetchFn, urlCheck.url.toString(), {
+        method: "POST",
+        headers,
+        body,
+      });
+      if (!res.ok) return makeTextResult(`ntfy HTTP ${res.status}`, true);
+      return makeTextResult("✓ Posted update to **ntfy**.");
+    } catch (err) {
+      return makeTextResult(
+        `ntfy delivery error: ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
+  }
+
+  if (targetChannel === "pushover") {
+    const payload: Record<string, string> = {
+      token: pushoverToken!,
+      user: pushoverUser!,
+      message: redactSecrets(message).slice(0, 1024),
+    };
+    if (title) payload.title = redactSecrets(title).slice(0, 250);
+    try {
+      const res = await fetchWithTimeout(fetchFn, "https://api.pushover.net/1/messages.json", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return makeTextResult(`Pushover HTTP ${res.status}`, true);
+      return makeTextResult("✓ Posted update to **pushover**.");
+    } catch (err) {
+      return makeTextResult(
+        `Pushover delivery error: ${err instanceof Error ? err.message : String(err)}`,
+        true,
+      );
+    }
   }
 
   const rawUrl = targetChannel === "discord" ? discordUrl! : slackUrl!;
@@ -1902,7 +2312,6 @@ async function runNotifyChannelTool(
 
   const scrubbed = redactSecrets(title ? `**${title}**\n${message}` : message).slice(0, 1900);
   const payload = targetChannel === "discord" ? { content: scrubbed } : { text: scrubbed };
-  const fetchFn = opts.fetchFn ?? fetch;
 
   try {
     const res = await fetchWithTimeout(fetchFn, urlCheck.url.toString(), {
@@ -2043,6 +2452,659 @@ async function runRssTool(
   } catch (err) {
     return makeTextResult(
       `RSS error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export interface YouTubeTranscriptSegment {
+  startSec: number;
+  durationSec?: number;
+  text: string;
+}
+
+export function extractYouTubeVideoId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (YOUTUBE_ID_RE.test(trimmed)) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, "").replace(/^m\./, "");
+  if (host === "youtu.be") {
+    const candidate = parsed.pathname.split("/").filter(Boolean)[0] ?? "";
+    return YOUTUBE_ID_RE.test(candidate) ? candidate : null;
+  }
+  if (host === "youtube.com" || host === "youtube-nocookie.com" || host === "music.youtube.com") {
+    const vParam = parsed.searchParams.get("v");
+    if (vParam && YOUTUBE_ID_RE.test(vParam)) return vParam;
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length >= 2 && (parts[0] === "shorts" || parts[0] === "embed" || parts[0] === "live" || parts[0] === "v")) {
+      const candidate = parts[1] ?? "";
+      return YOUTUBE_ID_RE.test(candidate) ? candidate : null;
+    }
+  }
+  return null;
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw.replace(
+    /&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos|nbsp));/g,
+    (match, dec?: string, hex?: string, named?: string) => {
+      if (dec) {
+        const cp = Number.parseInt(dec, 10);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      if (hex) {
+        const cp = Number.parseInt(hex, 16);
+        return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      }
+      switch (named) {
+        case "amp":
+          return "&";
+        case "lt":
+          return "<";
+        case "gt":
+          return ">";
+        case "quot":
+          return '"';
+        case "apos":
+          return "'";
+        case "nbsp":
+          return " ";
+        default:
+          return match;
+      }
+    },
+  );
+}
+
+export function parseYouTubeTranscriptXml(xml: string): YouTubeTranscriptSegment[] {
+  const segments: YouTubeTranscriptSegment[] = [];
+  // Format 1: <text start="1.23" dur="4.56">...</text>
+  const textTagRe = /<text\b([^>]*)>([\s\S]*?)<\/text>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = textTagRe.exec(xml)) !== null) {
+    const attrs = m[1] ?? "";
+    const startMatch = attrs.match(/\bstart="([^"]+)"/i);
+    const durMatch = attrs.match(/\bdur="([^"]+)"/i);
+    const startSec = startMatch ? Number.parseFloat(startMatch[1]!) : 0;
+    const durationSec = durMatch ? Number.parseFloat(durMatch[1]!) : undefined;
+    const cleaned = decodeHtmlEntities(decodeHtmlEntities(m[2] ?? "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    segments.push({
+      startSec: Number.isFinite(startSec) ? startSec : 0,
+      ...(typeof durationSec === "number" && Number.isFinite(durationSec) ? { durationSec } : {}),
+      text: cleaned,
+    });
+  }
+  if (segments.length > 0) return segments;
+
+  // Format 2 (timedtext srv3): <p t="1230" d="4560"><s>...</s></p>
+  const pTagRe = /<p\b([^>]*)>([\s\S]*?)<\/p>/gi;
+  while ((m = pTagRe.exec(xml)) !== null) {
+    const attrs = m[1] ?? "";
+    const tMatch = attrs.match(/\bt="([^"]+)"/i);
+    const dMatch = attrs.match(/\bd="([^"]+)"/i);
+    const startMs = tMatch ? Number.parseFloat(tMatch[1]!) : 0;
+    const durMs = dMatch ? Number.parseFloat(dMatch[1]!) : undefined;
+    const cleaned = decodeHtmlEntities(decodeHtmlEntities(m[2] ?? "").replace(/<[^>]+>/g, " "))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!cleaned) continue;
+    segments.push({
+      startSec: Number.isFinite(startMs) ? startMs / 1000 : 0,
+      ...(typeof durMs === "number" && Number.isFinite(durMs) ? { durationSec: durMs / 1000 } : {}),
+      text: cleaned,
+    });
+  }
+  return segments;
+}
+
+export function parseYouTubeTranscriptJson3(rawJson: string): YouTubeTranscriptSegment[] {
+  let parsed: {
+    events?: Array<{
+      tStartMs?: number;
+      dDurationMs?: number;
+      segs?: Array<{ utf8?: string }>;
+    }>;
+  };
+  try {
+    parsed = JSON.parse(rawJson) as typeof parsed;
+  } catch {
+    return [];
+  }
+  const events = Array.isArray(parsed.events) ? parsed.events : [];
+  const segments: YouTubeTranscriptSegment[] = [];
+  for (const ev of events) {
+    if (!Array.isArray(ev.segs) || ev.segs.length === 0) continue;
+    const joined = ev.segs
+      .map((s) => (typeof s.utf8 === "string" ? s.utf8 : ""))
+      .join("")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!joined) continue;
+    const startSec = typeof ev.tStartMs === "number" && Number.isFinite(ev.tStartMs) ? ev.tStartMs / 1000 : 0;
+    const durationSec =
+      typeof ev.dDurationMs === "number" && Number.isFinite(ev.dDurationMs)
+        ? ev.dDurationMs / 1000
+        : undefined;
+    segments.push({
+      startSec,
+      ...(typeof durationSec === "number" ? { durationSec } : {}),
+      text: joined,
+    });
+  }
+  return segments;
+}
+
+export function extractYtInitialPlayerResponse(html: string): Record<string, unknown> | null {
+  const markerMatch = html.match(/(?:var\s+|window\[["']ytInitialPlayerResponse["']\]\s*=\s*|ytInitialPlayerResponse\s*=\s*)\{/);
+  if (!markerMatch || markerMatch.index === undefined) return null;
+  const start = markerMatch.index + markerMatch[0].length - 1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < html.length; i++) {
+    const ch = html[i]!;
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) {
+        const candidate = html.slice(start, i + 1);
+        try {
+          const parsed = JSON.parse(candidate) as unknown;
+          return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+interface YouTubeCaptionTrack {
+  baseUrl?: string;
+  languageCode?: string;
+  kind?: string;
+  name?: { simpleText?: string };
+}
+
+async function runYouTubeTranscriptTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+  const videoId = extractYouTubeVideoId(rawUrl);
+  if (!videoId) {
+    return makeTextResult(
+      "Error: invalid YouTube URL or video ID. Provide a YouTube watch/youtu.be/shorts URL or 11-character video ID.",
+      true,
+    );
+  }
+  const lang = (typeof args.lang === "string" && args.lang.trim() ? args.lang.trim() : "en").toLowerCase();
+  const maxChars = Math.min(
+    50_000,
+    Math.max(500, typeof args.maxChars === "number" ? Math.round(args.maxChars) : 18_000),
+  );
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  try {
+    const watchUrl = `https://www.youtube.com/watch?v=${videoId}&hl=${encodeURIComponent(lang)}`;
+    const pageRes = await fetchWithTimeout(fetchFn, watchUrl, {
+      method: "GET",
+      headers: {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept-Language": `${lang},en;q=0.9`,
+      },
+    });
+    if (!pageRes.ok) {
+      return makeTextResult(`YouTube watch page fetch failed: HTTP ${pageRes.status}`, true);
+    }
+    const html = await pageRes.text();
+    const player = extractYtInitialPlayerResponse(html);
+    if (!player) {
+      return makeTextResult("Could not locate ytInitialPlayerResponse in YouTube watch page.", true);
+    }
+
+    const videoDetails = player.videoDetails as { title?: string } | undefined;
+    const title = typeof videoDetails?.title === "string" ? videoDetails.title.trim() : "";
+    const captions = player.captions as
+      | { playerCaptionsTracklistRenderer?: { captionTracks?: YouTubeCaptionTrack[] } }
+      | undefined;
+    const tracks = captions?.playerCaptionsTracklistRenderer?.captionTracks;
+    if (!Array.isArray(tracks) || tracks.length === 0) {
+      return makeTextResult(`No caption tracks available for YouTube video "${videoId}".`, true);
+    }
+
+    const validTracks = tracks.filter((t) => typeof t.baseUrl === "string" && t.baseUrl.trim().length > 0);
+    if (validTracks.length === 0) {
+      return makeTextResult(`No downloadable caption track URLs found for "${videoId}".`, true);
+    }
+
+    const pickTrack = (): YouTubeCaptionTrack => {
+      const exactManual = validTracks.find(
+        (t) => t.languageCode?.toLowerCase() === lang && t.kind !== "asr",
+      );
+      if (exactManual) return exactManual;
+      const exactAny = validTracks.find((t) => t.languageCode?.toLowerCase() === lang);
+      if (exactAny) return exactAny;
+      const prefix = validTracks.find((t) => t.languageCode?.toLowerCase().startsWith(`${lang}-`));
+      if (prefix) return prefix;
+      return validTracks[0]!;
+    };
+
+    const chosen = pickTrack();
+    const trackBaseUrl = chosen.baseUrl!.trim();
+    const trackCheck = validateSafeScrapeUrl(trackBaseUrl);
+    if (!trackCheck.ok) {
+      return makeTextResult(`Blocked unsafe caption track URL: ${trackCheck.reason}`, true);
+    }
+
+    const json3Url = new URL(trackCheck.url.toString());
+    if (!json3Url.searchParams.has("fmt")) json3Url.searchParams.set("fmt", "json3");
+
+    let segments: YouTubeTranscriptSegment[] = [];
+    const capRes = await fetchWithTimeout(fetchFn, json3Url.toString(), { method: "GET" });
+    if (capRes.ok) {
+      const body = await capRes.text();
+      if (body.trim().startsWith("{")) {
+        segments = parseYouTubeTranscriptJson3(body);
+      } else if (body.includes("<")) {
+        segments = parseYouTubeTranscriptXml(body);
+      }
+    }
+
+    if (segments.length === 0 && json3Url.toString() !== trackCheck.url.toString()) {
+      const xmlRes = await fetchWithTimeout(fetchFn, trackCheck.url.toString(), { method: "GET" });
+      if (xmlRes.ok) {
+        const xmlBody = await xmlRes.text();
+        segments = xmlBody.trim().startsWith("{")
+          ? parseYouTubeTranscriptJson3(xmlBody)
+          : parseYouTubeTranscriptXml(xmlBody);
+      }
+    }
+
+    if (segments.length === 0) {
+      return makeTextResult(`Caption track returned no readable transcript segments for "${videoId}".`, true);
+    }
+
+    const fullTranscript = segments.map((s) => s.text).join(" ").replace(/\s+/g, " ").trim();
+    const truncated = fullTranscript.length > maxChars;
+    const transcript = truncated
+      ? `${fullTranscript.slice(0, maxChars)}…`
+      : fullTranscript;
+
+    return makeTextResult(
+      JSON.stringify(
+        {
+          videoId,
+          title,
+          language: chosen.languageCode || lang,
+          segmentCount: segments.length,
+          truncated,
+          transcript,
+        },
+        null,
+        2,
+      ),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `YouTube transcript error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+async function runReadingListTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const providerPref = typeof args.provider === "string" ? args.provider.trim().toLowerCase() : "auto";
+  const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "list";
+  if (action !== "list" && action !== "search" && action !== "save") {
+    return makeTextResult(`Error: unsupported action "${action}". Expected 'list', 'search', or 'save'.`, true);
+  }
+  const query = typeof args.query === "string" ? args.query.trim() : "";
+  const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+  const title = typeof args.title === "string" ? args.title.trim() : "";
+  const tags = Array.isArray(args.tags)
+    ? args.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0).map((t) => t.trim())
+    : [];
+  const limit = Math.min(50, Math.max(1, typeof args.limit === "number" ? Math.round(args.limit) : 10));
+
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const readwiseToken = getToolSecret("READWISE_TOKEN", vaultOpts)?.value;
+  const raindropToken = getToolSecret("RAINDROP_TOKEN", vaultOpts)?.value;
+
+  let provider: "readwise" | "raindrop" | null = null;
+  if (providerPref === "readwise") {
+    provider = readwiseToken ? "readwise" : null;
+  } else if (providerPref === "raindrop") {
+    provider = raindropToken ? "raindrop" : null;
+  } else if (providerPref === "auto" || providerPref === "") {
+    provider = readwiseToken ? "readwise" : raindropToken ? "raindrop" : null;
+  } else {
+    return makeTextResult(
+      `Unsupported reading list provider "${providerPref}". Expected 'auto', 'readwise', or 'raindrop'.`,
+      true,
+    );
+  }
+
+  if (!provider) {
+    return makeTextResult(
+      "No reading list provider configured. Set one via `/tools set readwise <READWISE_TOKEN>` or `/tools set raindrop <RAINDROP_TOKEN>`.",
+      true,
+    );
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+
+  try {
+    if (provider === "readwise") {
+      const headers = {
+        Authorization: `Token ${readwiseToken!}`,
+        "Content-Type": "application/json",
+      };
+
+      if (action === "save") {
+        const urlCheck = validateSafeScrapeUrl(rawUrl);
+        if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+        const res = await fetchWithTimeout(fetchFn, "https://readwise.io/api/v3/save/", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            url: urlCheck.url.toString(),
+            ...(title ? { title } : {}),
+            ...(tags.length > 0 ? { tags } : {}),
+          }),
+        });
+        if (!res.ok) return makeTextResult(`Readwise save failed: HTTP ${res.status}`, true);
+        const data = (await res.json()) as { id?: string; url?: string };
+        return makeTextResult(
+          JSON.stringify(
+            { provider: "readwise", action: "save", saved: true, id: data.id ?? "", url: data.url ?? urlCheck.url.toString() },
+            null,
+            2,
+          ),
+        );
+      }
+
+      if (action === "search" && !query) {
+        return makeTextResult("Error: `query` is required when `action` is 'search'.", true);
+      }
+
+      const pageSize = action === "search" ? 50 : limit;
+      const res = await fetchWithTimeout(fetchFn, `https://readwise.io/api/v3/list/?page_size=${pageSize}`, {
+        method: "GET",
+        headers,
+      });
+      if (!res.ok) return makeTextResult(`Readwise list failed: HTTP ${res.status}`, true);
+      const data = (await res.json()) as {
+        results?: Array<{
+          id?: string;
+          title?: string;
+          url?: string;
+          source_url?: string;
+          author?: string;
+          category?: string;
+          summary?: string;
+          tags?: Record<string, unknown> | string[];
+        }>;
+      };
+      let items = Array.isArray(data.results) ? data.results : [];
+      if (action === "search") {
+        const needle = query.toLowerCase();
+        items = items.filter((item) => {
+          const tagList = Array.isArray(item.tags)
+            ? item.tags.join(" ")
+            : item.tags && typeof item.tags === "object"
+              ? Object.keys(item.tags).join(" ")
+              : "";
+          const hay = `${item.title ?? ""} ${item.summary ?? ""} ${item.author ?? ""} ${item.url ?? ""} ${item.source_url ?? ""} ${tagList}`.toLowerCase();
+          return hay.includes(needle);
+        });
+      }
+      const sliced = items.slice(0, limit).map((item) => ({
+        id: item.id ?? "",
+        title: item.title ?? "",
+        url: item.source_url || item.url || "",
+        author: item.author ?? "",
+        category: item.category ?? "",
+        summary: (item.summary ?? "").slice(0, 280),
+      }));
+      return makeTextResult(
+        JSON.stringify({ provider: "readwise", action, count: sliced.length, items: sliced }, null, 2),
+      );
+    }
+
+    // provider === "raindrop"
+    const headers = {
+      Authorization: `Bearer ${raindropToken!}`,
+      "Content-Type": "application/json",
+    };
+
+    if (action === "save") {
+      const urlCheck = validateSafeScrapeUrl(rawUrl);
+      if (!urlCheck.ok) return makeTextResult(`Error: ${urlCheck.reason}`, true);
+      const res = await fetchWithTimeout(fetchFn, "https://api.raindrop.io/rest/v1/raindrop", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          link: urlCheck.url.toString(),
+          ...(title ? { title } : {}),
+          ...(tags.length > 0 ? { tags } : {}),
+        }),
+      });
+      if (!res.ok) return makeTextResult(`Raindrop save failed: HTTP ${res.status}`, true);
+      const data = (await res.json()) as { item?: { _id?: number | string; link?: string; title?: string } };
+      return makeTextResult(
+        JSON.stringify(
+          {
+            provider: "raindrop",
+            action: "save",
+            saved: true,
+            id: String(data.item?._id ?? ""),
+            url: data.item?.link ?? urlCheck.url.toString(),
+            title: data.item?.title ?? title,
+          },
+          null,
+          2,
+        ),
+      );
+    }
+
+    if (action === "search" && !query) {
+      return makeTextResult("Error: `query` is required when `action` is 'search'.", true);
+    }
+
+    const params = new URLSearchParams({ perpage: String(limit) });
+    if (action === "search") params.set("search", query);
+    const res = await fetchWithTimeout(
+      fetchFn,
+      `https://api.raindrop.io/rest/v1/raindrops/0?${params.toString()}`,
+      { method: "GET", headers },
+    );
+    if (!res.ok) return makeTextResult(`Raindrop ${action} failed: HTTP ${res.status}`, true);
+    const data = (await res.json()) as {
+      items?: Array<{
+        _id?: number | string;
+        title?: string;
+        link?: string;
+        excerpt?: string;
+        tags?: string[];
+        created?: string;
+      }>;
+    };
+    const items = (Array.isArray(data.items) ? data.items : []).slice(0, limit).map((item) => ({
+      id: String(item._id ?? ""),
+      title: item.title ?? "",
+      url: item.link ?? "",
+      excerpt: (item.excerpt ?? "").slice(0, 280),
+      tags: Array.isArray(item.tags) ? item.tags : [],
+      created: item.created ?? "",
+    }));
+    return makeTextResult(
+      JSON.stringify({ provider: "raindrop", action, count: items.length, items }, null, 2),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `Reading list error: ${err instanceof Error ? err.message : String(err)}`,
+      true,
+    );
+  }
+}
+
+async function runTodoistTool(
+  args: Record<string, unknown>,
+  opts: McpToolRuntimeOptions,
+): Promise<McpToolCallResult> {
+  const action = typeof args.action === "string" ? args.action.trim().toLowerCase() : "list";
+  if (action !== "list" && action !== "add" && action !== "complete") {
+    return makeTextResult(`Error: unsupported action "${action}". Expected 'list', 'add', or 'complete'.`, true);
+  }
+
+  const vaultOpts = {
+    dir: opts.dir ?? AEOLUS_DIR,
+    rootDir: opts.rootDir ?? BASE_AEOLUS_DIR,
+    fallbackToRoot: opts.fallbackToRoot,
+    includeEnv: opts.includeEnv,
+    env: opts.env,
+  };
+  const token = getToolSecret("TODOIST_API_TOKEN", vaultOpts)?.value;
+  if (!token) {
+    return makeTextResult(
+      "TODOIST_API_TOKEN is not configured. Store one via `/tools set todoist <TODOIST_API_TOKEN>`.",
+      true,
+    );
+  }
+
+  const fetchFn = opts.fetchFn ?? fetch;
+  const headers = {
+    Authorization: `Bearer ${token}`,
+    "Content-Type": "application/json",
+  };
+
+  try {
+    if (action === "list") {
+      const filter = typeof args.filter === "string" ? args.filter.trim() : "";
+      const url = filter
+        ? `https://api.todoist.com/rest/v2/tasks?filter=${encodeURIComponent(filter)}`
+        : "https://api.todoist.com/rest/v2/tasks";
+      const res = await fetchWithTimeout(fetchFn, url, { method: "GET", headers });
+      if (!res.ok) return makeTextResult(`Todoist list failed: HTTP ${res.status}`, true);
+      const data = (await res.json()) as Array<{
+        id?: string;
+        content?: string;
+        priority?: number;
+        due?: { string?: string; date?: string } | null;
+        url?: string;
+      }>;
+      const tasks = (Array.isArray(data) ? data : []).map((t) => ({
+        id: String(t.id ?? ""),
+        content: t.content ?? "",
+        priority: t.priority ?? 1,
+        due: t.due?.string || t.due?.date || "",
+        url: t.url ?? "",
+      }));
+      return makeTextResult(
+        JSON.stringify({ provider: "todoist", action: "list", count: tasks.length, tasks }, null, 2),
+      );
+    }
+
+    if (action === "add") {
+      const content = typeof args.content === "string" ? args.content.trim() : "";
+      if (!content) {
+        return makeTextResult("Error: `content` is required when `action` is 'add'.", true);
+      }
+      const dueString = typeof args.due_string === "string" ? args.due_string.trim() : "";
+      const priority =
+        typeof args.priority === "number" && Number.isFinite(args.priority)
+          ? Math.min(4, Math.max(1, Math.round(args.priority)))
+          : undefined;
+      const res = await fetchWithTimeout(fetchFn, "https://api.todoist.com/rest/v2/tasks", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          content,
+          ...(dueString ? { due_string: dueString } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+        }),
+      });
+      if (!res.ok) return makeTextResult(`Todoist add failed: HTTP ${res.status}`, true);
+      const created = (await res.json()) as {
+        id?: string;
+        content?: string;
+        priority?: number;
+        due?: { string?: string; date?: string } | null;
+        url?: string;
+      };
+      return makeTextResult(
+        JSON.stringify(
+          {
+            provider: "todoist",
+            action: "add",
+            task: {
+              id: String(created.id ?? ""),
+              content: created.content ?? content,
+              priority: created.priority ?? priority ?? 1,
+              due: created.due?.string || created.due?.date || dueString,
+              url: created.url ?? "",
+            },
+          },
+          null,
+          2,
+        ),
+      );
+    }
+
+    // action === "complete"
+    const taskId = typeof args.task_id === "string" ? args.task_id.trim() : "";
+    if (!taskId || !/^[A-Za-z0-9_-]{1,64}$/.test(taskId)) {
+      return makeTextResult("Error: valid `task_id` is required when `action` is 'complete'.", true);
+    }
+    const res = await fetchWithTimeout(
+      fetchFn,
+      `https://api.todoist.com/rest/v2/tasks/${encodeURIComponent(taskId)}/close`,
+      { method: "POST", headers },
+    );
+    if (!res.ok && res.status !== 204) {
+      return makeTextResult(`Todoist complete failed: HTTP ${res.status}`, true);
+    }
+    return makeTextResult(
+      JSON.stringify({ provider: "todoist", action: "complete", task_id: taskId, completed: true }, null, 2),
+    );
+  } catch (err) {
+    return makeTextResult(
+      `Todoist error: ${err instanceof Error ? err.message : String(err)}`,
       true,
     );
   }
@@ -2508,6 +3570,12 @@ export async function callAeolusMcpTool(
         );
       }
     }
+    case "aeolus_youtube_transcript":
+      return runYouTubeTranscriptTool(rawArgs, opts);
+    case "aeolus_reading_list":
+      return runReadingListTool(rawArgs, opts);
+    case "aeolus_todoist":
+      return runTodoistTool(rawArgs, opts);
     case "aeolus_vault_status":
       return makeTextResult(
         formatToolVaultSummary({

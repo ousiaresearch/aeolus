@@ -81,6 +81,7 @@ describe("Track C — MCP readOnlyHint annotations (agy 1.6.0)", () => {
     "aeolus_weather",
     "aeolus_rss",
     "aeolus_projects",
+    "aeolus_youtube_transcript",
     "aeolus_vault_status",
   ]);
 
@@ -104,13 +105,15 @@ describe("Track C — MCP readOnlyHint annotations (agy 1.6.0)", () => {
     "aeolus_render",
     "aeolus_flow",
     "aeolus_embody_compile",
+    "aeolus_reading_list",
+    "aeolus_todoist",
   ]);
 
-  test("all 29 MCP tools expose valid annotations matching actual side effects", async () => {
-    expect(AEOLUS_MCP_TOOLS.length).toBe(29);
+  test("all 32 MCP tools expose valid annotations matching actual side effects", async () => {
+    expect(AEOLUS_MCP_TOOLS.length).toBe(32);
     const resp = await handleMcpJsonRpcRequest({ jsonrpc: "2.0", id: 1, method: "tools/list" });
     const tools = (resp?.result as { tools: typeof AEOLUS_MCP_TOOLS }).tools;
-    expect(tools.length).toBe(29);
+    expect(tools.length).toBe(32);
 
     const seen = new Set<string>();
     for (const tool of tools) {
@@ -130,7 +133,7 @@ describe("Track C — MCP readOnlyHint annotations (agy 1.6.0)", () => {
       }
     }
 
-    expect(seen.size).toBe(29);
+    expect(seen.size).toBe(32);
     for (const name of EXPECTED_READ_ONLY) expect(seen.has(name)).toBe(true);
     for (const name of EXPECTED_MUTATING_OR_OUTBOUND) expect(seen.has(name)).toBe(true);
   });
