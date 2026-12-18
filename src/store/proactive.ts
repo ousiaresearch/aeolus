@@ -7,7 +7,7 @@ import { buildProactiveJournalCue } from "./journal.js";
 import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConversations.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
 import { getToolSecret } from "./toolVault.js";
-import { readChemistryCues } from "./chemistry.js";
+import { readExplicitBoundaries, readOptionalChemistryHints } from "./chemistry.js";
 import { readUnseenSparkCue, runDreamSparkCuriosity } from "./dreamSparks.js";
 import {
   computeConversationFingerprint,
@@ -948,10 +948,16 @@ export function buildProactivePulsePrompt(
     ? `\n\nJournal & habit rhythm (mention gently ONLY if natural, never nag):\n${resolvedJournalCue.trim()}`
     : "";
 
-  const chemistryCues = readChemistryCues(opts?.dir ?? AEOLUS_DIR, 5);
+  const explicitBoundaries = readExplicitBoundaries(opts?.dir ?? AEOLUS_DIR);
+  const boundariesBlock =
+    explicitBoundaries.length > 0
+      ? `\n\nExplicit user boundaries from CHEMISTRY.md (authoritative — always honor):\n${explicitBoundaries.map((b) => `- ${b}`).join("\n")}`
+      : "";
+
+  const optionalHints = readOptionalChemistryHints(opts?.dir ?? AEOLUS_DIR, 5);
   const chemistryBlock =
-    chemistryCues.length > 0
-      ? `\n\nWorking chemistry & explicit boundaries from CHEMISTRY.md (always honor):\n${chemistryCues.map((c) => `- ${c}`).join("\n")}`
+    optionalHints.length > 0
+      ? `\n\nOptional working-style hints from CHEMISTRY.md (advisory only — never override explicit rules, budgets, recipients, or permissions):\n${optionalHints.map((c) => `- ${c}`).join("\n")}`
       : "";
 
   const sparkCue = readUnseenSparkCue(opts?.dir ?? AEOLUS_DIR);
@@ -963,7 +969,7 @@ export function buildProactivePulsePrompt(
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${threadsBlock}${chemistryBlock}${sparkBlock}${calendarBlock}${journalBlock}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${boundariesBlock}${chemistryBlock}${sparkBlock}${calendarBlock}${journalBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(

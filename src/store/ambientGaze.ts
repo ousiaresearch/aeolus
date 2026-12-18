@@ -51,6 +51,8 @@ export interface AmbientGazeFile {
   lastFingerprint?: string;
   lastInjectedFingerprint?: string;
   lastInjectedAt?: string;
+  /** Currently open per-signal episode keys; closed automatically when signals recover so recurrences reappear once. */
+  activeEpisodeKeys?: string[];
   pendingDelta?: string | null;
   lastSnapshot?: AmbientGazeSnapshot;
 }
@@ -91,6 +93,9 @@ export function loadAmbientGaze(dir = AEOLUS_DIR): AmbientGazeFile {
       lastInjectedFingerprint:
         typeof raw.lastInjectedFingerprint === "string" ? raw.lastInjectedFingerprint : undefined,
       lastInjectedAt: typeof raw.lastInjectedAt === "string" ? raw.lastInjectedAt : undefined,
+      activeEpisodeKeys: Array.isArray(raw.activeEpisodeKeys)
+        ? raw.activeEpisodeKeys.filter((k): k is string => typeof k === "string")
+        : undefined,
       pendingDelta: typeof raw.pendingDelta === "string" ? raw.pendingDelta : null,
       lastSnapshot: raw.lastSnapshot,
     };
@@ -308,11 +313,17 @@ export function tickAmbientGaze(opts?: {
   const prevFp = file.lastFingerprint;
   const changed = prevFp !== fingerprint;
 
+  const currentEpisodeKeys = notableLines.map((line) => line.trim());
+  const prevEpisodes = new Set(file.activeEpisodeKeys ?? []);
+  const hasNewEpisode = currentEpisodeKeys.some((k) => !prevEpisodes.has(k));
+
   let nextPending = file.pendingDelta ?? null;
+  let nextLastInjectedFingerprint = file.lastInjectedFingerprint;
   if (notableLines.length === 0) {
-    // Baseline clean — clear any stale pending delta so calm turns cost 0 tokens
+    // Baseline clean — close healthy incidents and reset episode keys so future recurrences reappear once
     nextPending = null;
-  } else if (fingerprint !== file.lastInjectedFingerprint) {
+    nextLastInjectedFingerprint = undefined;
+  } else if (hasNewEpisode || fingerprint !== file.lastInjectedFingerprint) {
     nextPending = formatCompactDeltaLines(notableLines);
   }
 
@@ -320,6 +331,8 @@ export function tickAmbientGaze(opts?: {
     ...file,
     lastScanAt: now.toISOString(),
     lastFingerprint: fingerprint,
+    lastInjectedFingerprint: nextLastInjectedFingerprint,
+    activeEpisodeKeys: currentEpisodeKeys,
     pendingDelta: nextPending,
     lastSnapshot: snapshot,
   };

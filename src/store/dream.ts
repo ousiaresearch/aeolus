@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { AEOLUS_BACKUPS_DIR, writeTextAtomic } from "../setup/configBackup.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
@@ -44,6 +44,15 @@ export interface MemoryAuditEntry {
   blockedSecurity: MemoryAuditBlockedItem[];
   backupPath: string | null;
   chemistryBackupPath?: string | null;
+  /** Change-set tracking so undo handles Chemistry-only writes, absent files, and edit conflicts safely. */
+  memoryTouched?: boolean;
+  memoryAbsentBefore?: boolean;
+  memoryHashBefore?: string | null;
+  memoryHashAfter?: string | null;
+  chemistryTouched?: boolean;
+  chemistryAbsentBefore?: boolean;
+  chemistryHashBefore?: string | null;
+  chemistryHashAfter?: string | null;
   revertedAuditId?: string;
   bytesBefore: number;
   bytesAfter: number;
@@ -67,9 +76,19 @@ export interface DreamConsolidationResult {
 
 export interface UndoDreamResult {
   ok: boolean;
+  conflict?: boolean;
   message: string;
   revertedAuditId?: string;
   restoredFrom?: string;
+}
+
+function hashFileIfExists(filePath: string): string | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    return createHash("sha256").update(readFileSync(filePath, "utf-8")).digest("hex").slice(0, 16);
+  } catch {
+    return null;
+  }
 }
 
 const DREAM_JSON_SCHEMA = JSON.stringify({
@@ -408,6 +427,7 @@ export function undoLastDreamWrite(opts?: {
   dir?: string;
   backupsDir?: string;
   now?: Date;
+  force?: boolean;
 }): UndoDreamResult {
   const dir = opts?.dir ?? AEOLUS_DIR;
   const backupsDir = opts?.backupsDir ?? AEOLUS_BACKUPS_DIR;
@@ -420,15 +440,23 @@ export function undoLastDreamWrite(opts?: {
       .map((e) => e.revertedAuditId!),
   );
 
-  const target = entries.find(
-    (e) =>
-      (e.source === "dream" || e.source === "manual_dream") &&
-      !alreadyReverted.has(e.id) &&
-      e.backupPath &&
-      existsSync(e.backupPath),
-  );
+  // Select the LATEST un-reverted dream change set (whether memory-only, chemistry-only, or both)
+  const target = entries.find((e) => {
+    if (e.source !== "dream" && e.source !== "manual_dream") return false;
+    if (alreadyReverted.has(e.id)) return false;
+    const touchedMemory =
+      e.memoryTouched === true ||
+      Boolean(e.backupPath) ||
+      e.memoryAbsentBefore === true;
+    const touchedChemistry =
+      e.chemistryTouched === true ||
+      Boolean(e.chemistryBackupPath) ||
+      e.chemistryAbsentBefore === true ||
+      (e.addedChemistry?.length ?? 0) > 0;
+    return touchedMemory || touchedChemistry;
+  });
 
-  if (!target || (!target.backupPath && !target.chemistryBackupPath)) {
+  if (!target) {
     return {
       ok: false,
       message: "No reversible dream consolidation backup found in the audit log.",
@@ -436,29 +464,108 @@ export function undoLastDreamWrite(opts?: {
   }
 
   const memoryPath = join(dir, "MEMORY.md");
+  const chemPath = getChemistryPath(dir);
+
+  const touchedMemory =
+    target.memoryTouched === true ||
+    Boolean(target.backupPath) ||
+    target.memoryAbsentBefore === true;
+  const touchedChemistry =
+    target.chemistryTouched === true ||
+    Boolean(target.chemistryBackupPath) ||
+    target.chemistryAbsentBefore === true ||
+    (target.addedChemistry?.length ?? 0) > 0;
+
+  const canRestoreMemory =
+    !touchedMemory ||
+    target.memoryAbsentBefore === true ||
+    Boolean(target.backupPath && existsSync(target.backupPath));
+  const canRestoreChemistry =
+    !touchedChemistry ||
+    target.chemistryAbsentBefore === true ||
+    Boolean(target.chemistryBackupPath && existsSync(target.chemistryBackupPath));
+
+  if (!canRestoreMemory || !canRestoreChemistry) {
+    return {
+      ok: false,
+      message: `Dream consolidation \`${target.id}\` cannot be safely reverted because its pre-change backup is missing.`,
+    };
+  }
+
+  // Conflict detection: refuse to silently overwrite manual edits made after the dream write
+  if (!opts?.force) {
+    if (touchedMemory && target.memoryHashAfter !== undefined) {
+      const currentMemHash = hashFileIfExists(memoryPath);
+      if (currentMemHash !== target.memoryHashAfter) {
+        return {
+          ok: false,
+          conflict: true,
+          message: `Undo conflict: MEMORY.md was modified after dream write \`${target.id}\`. Resolve or pass force to overwrite.`,
+        };
+      }
+    }
+    if (touchedChemistry && target.chemistryHashAfter !== undefined) {
+      const currentChemHash = hashFileIfExists(chemPath);
+      if (currentChemHash !== target.chemistryHashAfter) {
+        return {
+          ok: false,
+          conflict: true,
+          message: `Undo conflict: CHEMISTRY.md was modified after dream write \`${target.id}\`. Resolve or pass force to overwrite.`,
+        };
+      }
+    }
+  }
+
   const bytesBefore = existsSync(memoryPath)
     ? Buffer.byteLength(readFileSync(memoryPath, "utf-8"), "utf-8")
     : 0;
   let undoBackup: string | null = null;
   let bytesAfter = bytesBefore;
-  if (target.backupPath && existsSync(target.backupPath)) {
-    const restoredContent = readFileSync(target.backupPath, "utf-8");
-    const res = writeTextAtomic(memoryPath, restoredContent, {
-      backupReason: existsSync(memoryPath) ? "pre-dream-undo" : undefined,
-      backupsDir,
-      now,
-    });
-    undoBackup = res.backupPath;
-    bytesAfter = Buffer.byteLength(restoredContent, "utf-8");
+
+  if (touchedMemory) {
+    if (target.memoryAbsentBefore && !target.backupPath) {
+      if (existsSync(memoryPath)) {
+        const currentContent = readFileSync(memoryPath, "utf-8");
+        const preBackup = writeTextAtomic(memoryPath, currentContent, {
+          backupReason: "pre-dream-undo",
+          backupsDir,
+          now,
+        });
+        undoBackup = preBackup.backupPath;
+        unlinkSync(memoryPath);
+      }
+      bytesAfter = 0;
+    } else if (target.backupPath && existsSync(target.backupPath)) {
+      const restoredContent = readFileSync(target.backupPath, "utf-8");
+      const res = writeTextAtomic(memoryPath, restoredContent, {
+        backupReason: existsSync(memoryPath) ? "pre-dream-undo" : undefined,
+        backupsDir,
+        now,
+      });
+      undoBackup = res.backupPath;
+      bytesAfter = Buffer.byteLength(restoredContent, "utf-8");
+    }
   }
-  if (target.chemistryBackupPath && existsSync(target.chemistryBackupPath)) {
-    const chemPath = getChemistryPath(dir);
-    const restoredChem = readFileSync(target.chemistryBackupPath, "utf-8");
-    writeTextAtomic(chemPath, restoredChem, {
-      backupReason: existsSync(chemPath) ? "pre-dream-chemistry-undo" : undefined,
-      backupsDir,
-      now,
-    });
+
+  if (touchedChemistry) {
+    if (target.chemistryAbsentBefore && !target.chemistryBackupPath) {
+      if (existsSync(chemPath)) {
+        const currentChem = readFileSync(chemPath, "utf-8");
+        writeTextAtomic(chemPath, currentChem, {
+          backupReason: "pre-dream-chemistry-undo",
+          backupsDir,
+          now,
+        });
+        unlinkSync(chemPath);
+      }
+    } else if (target.chemistryBackupPath && existsSync(target.chemistryBackupPath)) {
+      const restoredChem = readFileSync(target.chemistryBackupPath, "utf-8");
+      writeTextAtomic(chemPath, restoredChem, {
+        backupReason: existsSync(chemPath) ? "pre-dream-chemistry-undo" : undefined,
+        backupsDir,
+        now,
+      });
+    }
   }
 
   appendMemoryAuditEntry(
@@ -484,7 +591,10 @@ export function undoLastDreamWrite(opts?: {
   return {
     ok: true,
     revertedAuditId: target.id,
-    restoredFrom: target.backupPath ?? target.chemistryBackupPath ?? undefined,
+    restoredFrom:
+      target.backupPath ??
+      target.chemistryBackupPath ??
+      (target.chemistryAbsentBefore || target.memoryAbsentBefore ? "absent" : undefined),
     message: `↩ Reverted dream consolidation \`${target.id}\` (${bytesBefore}B → ${bytesAfter}B).`,
   };
 }
@@ -671,31 +781,28 @@ export async function runDreamConsolidation(
 
   let backupPath: string | null = null;
   let bytesAfter = bytesBefore;
+  const memoryExistedBefore = existsSync(memoryPath);
+  const memoryHashBefore = hashFileIfExists(memoryPath);
 
   if (merged.changed) {
     mkdirSync(dir, { recursive: true });
-    // Ensure a pre-dream backup exists even if MEMORY.md was brand new (snapshot empty file first if needed)
-    if (!existsSync(memoryPath)) {
-      writeTextAtomic(memoryPath, "# MEMORY.md — Durable Facts (Keep Under 2 KB)\n");
-    }
     const writeRes = writeTextAtomic(memoryPath, merged.nextContent, {
-      backupReason: "pre-dream",
+      backupReason: memoryExistedBefore ? "pre-dream" : undefined,
       backupsDir,
       now,
     });
     backupPath = writeRes.backupPath;
     bytesAfter = Buffer.byteLength(merged.nextContent, "utf-8");
   }
+  const memoryHashAfter = merged.changed ? hashFileIfExists(memoryPath) : memoryHashBefore;
 
-  // Persist conservative relational/craft lessons into CHEMISTRY.md (with pre-dream backup for /memory undo)
+  // Persist conservative relational/craft lessons into CHEMISTRY.md (with pre-dream backup or absent-file marker)
+  const chemPath = getChemistryPath(dir);
+  const chemistryExistedBefore = existsSync(chemPath);
+  const chemistryHashBefore = hashFileIfExists(chemPath);
   const addedChemistry: string[] = [];
   let chemistryBackupPath: string | null = null;
   if (cleanChemistry.length > 0) {
-    const chemPath = getChemistryPath(dir);
-    if (!existsSync(chemPath)) {
-      mkdirSync(dir, { recursive: true });
-      writeTextAtomic(chemPath, "# CHEMISTRY.md — Working Chemistry & Boundaries (Keep Under 2 KB)\n");
-    }
     for (const lesson of cleanChemistry) {
       const cRes = appendChemistryEntry(lesson, {
         section: "dream",
@@ -709,11 +816,19 @@ export async function runDreamConsolidation(
         if (!chemistryBackupPath && cRes.backupPath) {
           chemistryBackupPath = cRes.backupPath;
         }
+      } else if (cRes.blocked) {
+        blockedSecurity.push({
+          kind: "chemistry",
+          text: lesson.slice(0, 120),
+          reasons: [cRes.blocked],
+        });
       }
     }
   }
+  const chemistryTouched = addedChemistry.length > 0;
+  const chemistryHashAfter = chemistryTouched ? hashFileIfExists(chemPath) : chemistryHashBefore;
 
-  const anyChanged = merged.changed || addedChemistry.length > 0;
+  const anyChanged = merged.changed || chemistryTouched;
 
   let auditEntry: MemoryAuditEntry | undefined;
   if (anyChanged || blockedSecurity.length > 0) {
@@ -734,6 +849,12 @@ export async function runDreamConsolidation(
       blockedSecurity,
       backupPath,
       ...(chemistryBackupPath ? { chemistryBackupPath } : {}),
+      memoryTouched: merged.changed,
+      ...(merged.changed && !memoryExistedBefore ? { memoryAbsentBefore: true } : {}),
+      ...(merged.changed ? { memoryHashBefore, memoryHashAfter } : {}),
+      chemistryTouched,
+      ...(chemistryTouched && !chemistryExistedBefore ? { chemistryAbsentBefore: true } : {}),
+      ...(chemistryTouched ? { chemistryHashBefore, chemistryHashAfter } : {}),
       bytesBefore,
       bytesAfter,
       messageCountScanned: recentMsgs.length,

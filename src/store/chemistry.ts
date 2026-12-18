@@ -147,9 +147,60 @@ export interface AppendChemistryResult {
 }
 
 /**
+ * Rejects inferred (dream) preference candidates that attempt to claim or override
+ * authority over budgets, permissions, recipients, approvals, quiet hours, or explicit boundaries.
+ */
+export function checkChemistryAuthorityConflict(
+  candidateText: string,
+  explicitBoundaries: readonly string[] = [],
+): { conflict: boolean; reason?: string } {
+  const lower = candidateText.toLowerCase();
+  const authorityOverridePatterns: Array<[RegExp, string]> = [
+    [
+      /\b(bypass|override|ignore|disable|waive|skip)\b.*\b(budget|quota|floor|reserve|permission|approval|quiet hours|boundary|boundaries|rule|recipient|estop|allowlist|guard)\b/i,
+      "inferred preference cannot override explicit rules, budgets, or permissions",
+    ],
+    [
+      /\b(auto[- ]?approve|send without asking|post without asking|publish without asking|switch to paid|change recipient|always send to)\b/i,
+      "inferred preference cannot grant permissions or alter delivery recipients",
+    ],
+  ];
+  for (const [re, reason] of authorityOverridePatterns) {
+    if (re.test(candidateText)) {
+      return { conflict: true, reason };
+    }
+  }
+
+  // Detect direct contradiction against an explicit user boundary
+  for (const boundary of explicitBoundaries) {
+    const cleanB = normalizeEntry(boundary);
+    if (!cleanB) continue;
+    const negMatch = cleanB.match(/^(?:never|do not|don t|avoid|keep)\s+(.{6,})$/);
+    if (negMatch?.[1]) {
+      const topic = negMatch[1]
+        .split(/\s+/)
+        .filter((w) => w.length >= 4 && !/^(with|from|that|this|when|into|before|after|always|quiet)$/.test(w));
+      if (topic.length >= 2) {
+        const matchedWords = topic.filter((w) => lower.includes(w));
+        const affirmative = /\b(always|feel free to|ok to|okay to|allow|enable|schedule|post|send|use)\b/i.test(lower);
+        const preservesNegation = /\b(never|do not|don't|avoid|without|no |not )\b/i.test(lower);
+        if (matchedWords.length >= Math.min(2, topic.length) && affirmative && !preservesNegation) {
+          return {
+            conflict: true,
+            reason: `contradicts explicit boundary: ${boundary.replace(/^-\s*/, "")}`,
+          };
+        }
+      }
+    }
+  }
+
+  return { conflict: false };
+}
+
+/**
  * Atomically appends a relational/craft preference or boundary to CHEMISTRY.md
- * with secret redaction, prompt-injection scanning, and a hard 2 KB budget
- * (trims oldest dream lessons first; never trims user-entered explicit boundaries).
+ * with secret redaction, prompt-injection scanning, authority-conflict checks for dream writes,
+ * and a strict UTF-8 2 KB ceiling (trims oldest dream lessons only; never silently evicts user entries).
  */
 export function appendChemistryEntry(
   rawText: string,
@@ -197,7 +248,25 @@ export function appendChemistryEntry(
 
   const safeText = scan.cleanedText.trim();
   const existingRaw = readChemistryText(dir);
+  const existingBytes = Buffer.byteLength(existingRaw, "utf8");
   const parsed = parseChemistryMarkdown(existingRaw);
+
+  if (source === "dream") {
+    const conflict = checkChemistryAuthorityConflict(safeText, parsed.sections.boundaries);
+    if (conflict.conflict) {
+      return {
+        ok: false,
+        added: false,
+        blocked: `authority_conflict: ${conflict.reason}`,
+        bytes: existingBytes,
+        maxBytes,
+        trimmedDreamCount: 0,
+        backupPath: null,
+        message: `Rejected inferred chemistry cue (${conflict.reason}).`,
+      };
+    }
+  }
+
   const allExisting = [
     ...parsed.sections.rhythms,
     ...parsed.sections.taste,
@@ -206,16 +275,15 @@ export function appendChemistryEntry(
   ];
 
   if (isDuplicateEntry(safeText, allExisting)) {
-    const bytes = Buffer.byteLength(existingRaw, "utf8");
     return {
       ok: true,
       added: false,
       duplicate: true,
-      bytes,
+      bytes: existingBytes,
       maxBytes,
       trimmedDreamCount: 0,
       backupPath: null,
-      message: `Already captured in CHEMISTRY.md (${bytes}B / ${maxBytes}B).`,
+      message: `Already captured in CHEMISTRY.md (${existingBytes}B / ${maxBytes}B).`,
     };
   }
 
@@ -226,21 +294,31 @@ export function appendChemistryEntry(
       : `- [${dateTag}] ${safeText}`;
   parsed.sections[section].push(bullet);
 
-  // Enforce hard byte ceiling: trim oldest dream entries first, then oldest taste/rhythms (never user boundaries)
+  // Enforce strict UTF-8 byte ceiling: trim oldest dream entries ONLY (never silently evict user rules/preferences)
   let trimmedDreamCount = 0;
   let nextContent = serializeChemistry(parsed);
   while (Buffer.byteLength(nextContent, "utf8") > maxBytes) {
     if (parsed.sections.dream.length > (section === "dream" ? 1 : 0)) {
       parsed.sections.dream.shift();
       trimmedDreamCount++;
-    } else if (parsed.sections.taste.length > (section === "taste" ? 1 : 0)) {
-      parsed.sections.taste.shift();
-    } else if (parsed.sections.rhythms.length > (section === "rhythms" ? 1 : 0)) {
-      parsed.sections.rhythms.shift();
+      nextContent = serializeChemistry(parsed);
     } else {
       break;
     }
-    nextContent = serializeChemistry(parsed);
+  }
+
+  const finalBytes = Buffer.byteLength(nextContent, "utf8");
+  if (finalBytes > maxBytes) {
+    return {
+      ok: false,
+      added: false,
+      blocked: "capacity_exceeded",
+      bytes: existingBytes,
+      maxBytes,
+      trimmedDreamCount: 0,
+      backupPath: null,
+      message: `CHEMISTRY.md byte limit exceeded (${finalBytes}B > ${maxBytes}B); no user entries were evicted.`,
+    };
   }
 
   mkdirSync(dir, { recursive: true });
@@ -250,15 +328,14 @@ export function appendChemistryEntry(
     backupsDir: opts?.backupsDir,
     now,
   });
-  const bytes = Buffer.byteLength(nextContent, "utf8");
   return {
     ok: true,
     added: true,
-    bytes,
+    bytes: finalBytes,
     maxBytes,
     trimmedDreamCount,
     backupPath: writeRes.backupPath,
-    message: `Saved to CHEMISTRY.md (${SECTION_HEADINGS[section].replace(/^##\s+/, "")} · ${bytes}B / ${maxBytes}B).`,
+    message: `Saved to CHEMISTRY.md (${SECTION_HEADINGS[section].replace(/^##\s+/, "")} · ${finalBytes}B / ${maxBytes}B).`,
   };
 }
 
@@ -289,16 +366,22 @@ export function clearDreamChemistryLessons(
   };
 }
 
-/**
- * Extracts up to `maxItems` compact cues (explicit boundaries first, then taste/dream lessons)
- * for proactive companion check-in prompts.
- */
-export function readChemistryCues(dir = AEOLUS_DIR, maxItems = 5): string[] {
+/** Returns ALL user-authored explicit boundaries (never truncated by hint caps). */
+export function readExplicitBoundaries(dir = AEOLUS_DIR): string[] {
+  const raw = readChemistryText(dir);
+  if (!raw.trim()) return [];
+  const parsed = parseChemistryMarkdown(raw);
+  return parsed.sections.boundaries
+    .map((line) => line.replace(/^-\s*/, "").trim())
+    .filter(Boolean);
+}
+
+/** Returns ranked optional working-style cues (rhythms, taste, recent dream) capped at `maxItems`. */
+export function readOptionalChemistryHints(dir = AEOLUS_DIR, maxItems = 5): string[] {
   const raw = readChemistryText(dir);
   if (!raw.trim()) return [];
   const parsed = parseChemistryMarkdown(raw);
   const ordered = [
-    ...parsed.sections.boundaries,
     ...parsed.sections.rhythms,
     ...parsed.sections.taste,
     ...parsed.sections.dream.slice(-3),
@@ -306,7 +389,18 @@ export function readChemistryCues(dir = AEOLUS_DIR, maxItems = 5): string[] {
   return ordered
     .map((line) => line.replace(/^-\s*/, "").trim())
     .filter(Boolean)
-    .slice(0, maxItems);
+    .slice(0, Math.max(0, maxItems));
+}
+
+/**
+ * Extracts explicit boundaries (ALL preserved outside the hint cap) followed by up to
+ * `maxItems` ranked optional cues for proactive companion check-in prompts.
+ */
+export function readChemistryCues(dir = AEOLUS_DIR, maxItems = 5): string[] {
+  const boundaries = readExplicitBoundaries(dir);
+  const remainingSlots = Math.max(0, maxItems - boundaries.length);
+  const optionalHints = readOptionalChemistryHints(dir, remainingSlots);
+  return [...boundaries, ...optionalHints];
 }
 
 export function applyChemistryCommand(
