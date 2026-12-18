@@ -56,6 +56,7 @@ import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
+import { applyWorkCommand } from "../store/workView.js";
 import { applySkillCommand } from "../store/skillInstaller.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
@@ -404,6 +405,16 @@ export async function dispatchSlashCommand(
     const res = applyQuotaAutopilotCommand(arg, { quota: state.quota });
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("Quota autopilot updated", "success");
+    return { handled: true };
+  }
+  if (lower === "/work") {
+    const res = applyWorkCommand(arg, {
+      actorOwner: "local",
+      owner: "local",
+      surface: "terminal",
+    });
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+    if (res.mutated) showToast("Work updated", "success");
     return { handled: true };
   }
   if (lower === "/hub") {

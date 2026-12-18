@@ -56,8 +56,10 @@ import {
 } from "../store/deepRecall.js";
 import {
   applyMissionCommand,
+  executeMissionStep,
   listMissions,
 } from "../store/missions.js";
+import { buildOwnerWorkView, formatOwnerWorkView } from "../store/workView.js";
 import {
   applyJournalCommand,
   buildJournalBriefingSummary,
@@ -698,6 +700,28 @@ async function dispatchRemoteAction(
         typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
       const args = typeof payload.args === "string" ? payload.args : "list";
       const res = applyMissionCommand(args, { dir, cwd: snap.cwd });
+      if (res.ok && res.needsStep) {
+        if (bridge.isBusy()) {
+          return {
+            ok: true,
+            message: `${res.message}\n\n⏳ Bridge is busy — mission step queued for the next idle tick.`,
+          };
+        }
+        const stepped = await executeMissionStep(res.needsStep, {
+          dir,
+          admission: { currentWorkspace: snap.cwd },
+          invokeStep: async (prompt) => {
+            const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
+            return { ok: r.ok, text: r.text, error: r.error };
+          },
+        });
+        return {
+          ok: stepped.ok,
+          message: stepped.ok
+            ? `${res.message}\n\nStep ${stepped.checkpoint.step}: ${stepped.checkpoint.summary}`
+            : `${res.message}\n\n⚠ Step held/error: ${stepped.error}`,
+        };
+      }
       return { ok: res.ok, message: res.message };
     }
     case "journal_cmd": {
@@ -1187,6 +1211,36 @@ export function createMobileWebFetchHandler(opts: {
       return wrap(
         Response.json(
           { ok: true, query: q, stats, hits, items },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/work" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(Response.json({ error: "Unauthorized" }, { status: 401 }));
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? opts.bridge.getOnboardingDir()
+          : AEOLUS_DIR;
+      const view = buildOwnerWorkView({
+        actorOwner: "local",
+        owner: "local",
+        surface: "mobile",
+        dir,
+      });
+      if (!view.ok) {
+        return wrap(Response.json({ ok: false, error: view.error }, { status: 403 }));
+      }
+      return wrap(
+        Response.json(
+          {
+            ok: true,
+            work: view.snapshot,
+            text: formatOwnerWorkView(view.snapshot),
+          },
           { headers: { "Cache-Control": "no-store" } },
         ),
       );

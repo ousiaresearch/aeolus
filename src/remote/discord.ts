@@ -4,6 +4,7 @@ import { AEOLUS_DIR } from "../store/discovery.js";
 import { buildEmbodyPrompt, formatEmbodyStatus, getEmbodyStatus } from "../store/embody.js";
 import { redactSecrets } from "../store/redact.js";
 import { applyBriefingCommand } from "../store/briefing.js";
+import { applyWorkCommand } from "../store/workView.js";
 import { applyConnectCommand } from "../store/composio.js";
 import { applyRecallCommand } from "../store/deepRecall.js";
 import { applyFlowCommand } from "../store/flows.js";
@@ -12,6 +13,7 @@ import {
   applyMissionCommand,
   cancelMission,
   discardMissionWorktree,
+  executeMissionStep,
   formatMissionTelegramCard,
   getMissionWorktreeDiff,
   mergeMissionWorktree,
@@ -915,6 +917,16 @@ export class DiscordGateway implements RemoteChannelGateway {
         await this.sendMessage(channelId, out.message);
         return true;
       }
+      case "/work": {
+        const out = applyWorkCommand(arg, {
+          actorOwner: "local",
+          owner: "local",
+          surface: "discord",
+          dir,
+        });
+        await this.sendMessage(channelId, out.message);
+        return true;
+      }
       case "/mission":
       case "/missions": {
         const eff = cmd === "/missions" && !arg ? "list" : arg;
@@ -922,7 +934,30 @@ export class DiscordGateway implements RemoteChannelGateway {
         if (sub && !["list", "ls", "status", "show", "diff"].includes(sub) && !(await requireDm("Controlling missions"))) {
           return true;
         }
-        await this.sendMessage(channelId, applyMissionCommand(eff, { dir, cwd: snap.cwd }).message);
+        const mOut = applyMissionCommand(eff, { dir, cwd: snap.cwd });
+        await this.sendMessage(channelId, mOut.message);
+        if (mOut.ok && mOut.needsStep) {
+          if (this.opts.bridge.isBusy()) {
+            await this.sendMessage(
+              channelId,
+              "⏳ Bridge is busy — mission step queued for the next idle daemon tick.",
+            );
+          } else {
+            const stepped = await executeMissionStep(mOut.needsStep, {
+              dir,
+              admission: { currentWorkspace: snap.cwd },
+              invokeStep: async (prompt) => {
+                const r = await this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
+                return { ok: r.ok, text: r.text, error: r.error };
+              },
+            });
+            if (stepped.ok) {
+              await this.sendMessage(channelId, formatMissionTelegramCard(stepped.mission, stepped.checkpoint));
+            } else {
+              await this.sendMessage(channelId, `⚠ Mission step error: ${stepped.error}`);
+            }
+          }
+        }
         return true;
       }
       case "/journal": {

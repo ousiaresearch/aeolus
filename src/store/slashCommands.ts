@@ -337,6 +337,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/work",
+    usage: "[status|inspect <id>|pause <id>|cancel <id>|release <pool>|dismiss <id> [gen]]",
+    desc: "Owner-scoped Work view from the run ledger (running, waiting for quota, needs you, upcoming, done)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/skill",
     usage: "[list|recipes|install <recipe|url|github:owner/repo> [--scope workspace]|rm <name>]",
     desc: "Security-audited skill installer (SG-01..12 fail-closed) & built-in starter recipes",

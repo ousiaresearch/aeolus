@@ -112,6 +112,7 @@ import {
 } from "../store/missions.js";
 import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
+import { applyWorkCommand } from "../store/workView.js";
 import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
@@ -3471,6 +3472,28 @@ export class TelegramGateway {
         ...threadOpt,
         reply_markup: { inline_keyboard: statusButtons },
       });
+      return;
+    }
+
+    if (cmd === "/work") {
+      const dir = this.getProfileDir();
+      const sub = (arg.trim().split(/\s+/)[0] ?? "status").toLowerCase();
+      const isReadOnly = !sub || sub === "status" || sub === "list" || sub === "help" || sub === "inspect";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🔒 Modifying Work items is restricted to a private DM.",
+          threadOpt,
+        );
+        return;
+      }
+      const outcome = applyWorkCommand(arg, {
+        actorOwner: "local",
+        owner: "local",
+        surface: "telegram",
+        dir,
+      });
+      await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
       return;
     }
 
