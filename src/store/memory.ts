@@ -118,7 +118,7 @@ export function scanPromptSecurity(text: string): PromptSecurityScanResult {
   };
 }
 
-function isContainedInDir(filePath: string, rootDir: string): { ok: boolean; reason?: string } {
+export function isContainedInDir(filePath: string, rootDir: string): { ok: boolean; reason?: string } {
   try {
     const realRoot = realpathSync(rootDir);
     const stat = lstatSync(filePath);
@@ -293,6 +293,35 @@ export function buildIdentitySystemPromptAppend(
     totalBytes += bytes;
     filesLoaded.push({ name: spec.name, bytes, tokens, truncated });
     sections.push(`<${spec.name}>\n${text}\n</${spec.name}>`);
+  }
+
+  // Optional relational & working-chemistry file (`CHEMISTRY.md`, 2 KB cap — zero tokens if absent)
+  const chemistryPath = join(dir, "CHEMISTRY.md");
+  if (existsSync(chemistryPath) && !filesLoaded.some((f) => f.name === "CHEMISTRY.md")) {
+    const containment = isContainedInDir(chemistryPath, dir);
+    if (!containment.ok) {
+      warnings.push(`Blocked CHEMISTRY.md: ${containment.reason ?? "outside identity directory"}`);
+    } else {
+      try {
+        const raw = readFileSync(chemistryPath, "utf8").trim();
+        if (raw) {
+          const scan = scanPromptSecurity(raw);
+          if (!scan.safe) {
+            warnings.push(`CHEMISTRY.md triggered security warning (${scan.findings.join(", ")})`);
+          }
+          const cleanRaw = scan.cleanedText.trim();
+          if (cleanRaw) {
+            const { text, truncated } = trimToUtf8Bytes(cleanRaw, 2048);
+            const bytes = Buffer.byteLength(text, "utf8");
+            totalBytes += bytes;
+            filesLoaded.push({ name: "CHEMISTRY.md", bytes, tokens: estimateTokens(text), truncated });
+            sections.push(`<CHEMISTRY.md>\n${text}\n</CHEMISTRY.md>`);
+          }
+        }
+      } catch {
+        // skip unreadable CHEMISTRY.md
+      }
+    }
   }
 
   // Transient First-Breath onboarding file (`BOOTSTRAP.md`) — only loaded while onboarding is active

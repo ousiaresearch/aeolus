@@ -91,6 +91,7 @@ import {
   runFleetCouncil,
 } from "../store/fleetCouncil.js";
 import { applyPresenceCommand } from "../store/proactive.js";
+import { applyChemistryCommand } from "../store/chemistry.js";
 import { applyWatchCommand, evaluateDueWatchProbes } from "../store/watchProbes.js";
 import {
   appendMemoryFact,
@@ -438,6 +439,11 @@ export async function dispatchSlashCommand(
   if (lower === "/remember") {
     const res = appendMemoryFact(arg);
     showToast(res.message, res.ok ? (res.overBudget ? "warning" : "success") : "info");
+    return { handled: true };
+  }
+  if (lower === "/chemistry") {
+    const res = applyChemistryCommand(arg);
+    dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     return { handled: true };
   }
   if (lower === "/memory" || lower === "/dream") {

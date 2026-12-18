@@ -18,6 +18,7 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { applyChemistryCommand } from "../store/chemistry.js";
 import { formatDoctorFixReport, runDoctorAutoFix } from "../store/doctor.js";
 import {
   applyBriefingCommand,
@@ -450,6 +451,12 @@ async function dispatchRemoteAction(
       skipOnboarding(dir, { surface: "pwa" });
       await bridge.newSession();
       return { ok: true, message: "Onboarding skipped and BOOTSTRAP.md archived" };
+    }
+    case "chemistry_command": {
+      const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;
+      const args = typeof payload.args === "string" ? payload.args : "show";
+      const outcome = applyChemistryCommand(args, { dir });
+      return { ok: outcome.ok, message: outcome.message };
     }
     case "presence_command": {
       const dir = typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : undefined;

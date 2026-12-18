@@ -7,6 +7,7 @@ import { buildProactiveJournalCue } from "./journal.js";
 import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConversations.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
 import { getToolSecret } from "./toolVault.js";
+import { readChemistryCues } from "./chemistry.js";
 import {
   computeConversationFingerprint,
   readActiveOpenThreads,
@@ -946,11 +947,17 @@ export function buildProactivePulsePrompt(
     ? `\n\nJournal & habit rhythm (mention gently ONLY if natural, never nag):\n${resolvedJournalCue.trim()}`
     : "";
 
+  const chemistryCues = readChemistryCues(opts?.dir ?? AEOLUS_DIR, 5);
+  const chemistryBlock =
+    chemistryCues.length > 0
+      ? `\n\nWorking chemistry & explicit boundaries from CHEMISTRY.md (always honor):\n${chemistryCues.map((c) => `- ${c}`).join("\n")}`
+      : "";
+
   const guidance = config.customGuidance
     ? `\nAdditional human guidance: ${config.customGuidance}`
     : "";
 
-  return `${header}\n\n${roleInstructions}${threadsBlock}${calendarBlock}${journalBlock}${guidance}`;
+  return `${header}\n\n${roleInstructions}${threadsBlock}${chemistryBlock}${calendarBlock}${journalBlock}${guidance}`;
 }
 
 export function recordProactiveTickOutcome(

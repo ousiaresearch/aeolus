@@ -157,6 +157,7 @@ import {
   runProactiveDreamTick,
   runProactivePresenceTick,
 } from "../store/proactive.js";
+import { applyChemistryCommand } from "../store/chemistry.js";
 import { getActiveProfile } from "../store/profile.js";
 import { formatBucketSummary } from "../store/quota.js";
 import { redactSecrets } from "../store/redact.js";
@@ -4441,6 +4442,13 @@ export class TelegramGateway {
           );
         }
       }
+      return;
+    }
+
+    if (cmd === "/chemistry") {
+      const dir = this.getProfileDir();
+      const res = applyChemistryCommand(arg, { dir });
+      await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
       return;
     }
 

@@ -360,6 +360,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/chemistry",
+    usage: "[show|boundary <rule>|taste <pref>|rhythm <habit>|add <note>|clear-dream]",
+    desc: "Inspect or update CHEMISTRY.md (working rhythms, sparring taste & explicit boundaries)",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/pack",
     usage: "[list|inspect <id|path|url>|install <id|path|url>|apply <id>|export [file] [--include-soul]|rm <id>]",
     desc: "Browse, inspect, install, apply & export Shareable Specialist Packs",

@@ -14,6 +14,7 @@ import {
 } from "./memory.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
+import { appendChemistryEntry, getChemistryPath, readChemistryText } from "./chemistry.js";
 
 export const MEMORY_AUDIT_FILE_NAME = "memory-audit.jsonl";
 export const OPEN_THREADS_HEADING = "## Open Threads";
@@ -23,7 +24,7 @@ export const MAX_OPEN_THREADS = 6;
 export type DreamTrigger = "idle_pause" | "quiet_hours" | "manual";
 
 export interface MemoryAuditBlockedItem {
-  kind: "fact" | "thread";
+  kind: "fact" | "thread" | "chemistry";
   text: string;
   reasons: string[];
 }
@@ -37,10 +38,12 @@ export interface MemoryAuditEntry {
   addedFacts: string[];
   addedThreads: string[];
   resolvedThreads: string[];
+  addedChemistry?: string[];
   skippedDuplicates: number;
   trimmedOldDreamCount?: number;
   blockedSecurity: MemoryAuditBlockedItem[];
   backupPath: string | null;
+  chemistryBackupPath?: string | null;
   revertedAuditId?: string;
   bytesBefore: number;
   bytesAfter: number;
@@ -53,6 +56,7 @@ export interface DreamConsolidationResult {
   addedFacts: string[];
   addedThreads: string[];
   resolvedThreads: string[];
+  addedChemistry?: string[];
   skippedDuplicates: number;
   blockedSecurity: MemoryAuditBlockedItem[];
   backupPath: string | null;
@@ -91,6 +95,13 @@ const DREAM_JSON_SCHEMA = JSON.stringify({
       maxItems: 4,
       description:
         "Existing open threads from MEMORY.md that are clearly finished or no longer relevant.",
+    },
+    chemistryLessons: {
+      type: "array",
+      items: { type: "string" },
+      maxItems: 2,
+      description:
+        "Optional 0-2 conservative relational or craft lessons for CHEMISTRY.md (working rhythms, creative taste, sparring calibration, or explicit user boundaries — separate from dry project facts).",
     },
   },
   required: ["facts", "openThreads", "resolvedThreads"],
@@ -417,7 +428,7 @@ export function undoLastDreamWrite(opts?: {
       existsSync(e.backupPath),
   );
 
-  if (!target || !target.backupPath) {
+  if (!target || (!target.backupPath && !target.chemistryBackupPath)) {
     return {
       ok: false,
       message: "No reversible dream consolidation backup found in the audit log.",
@@ -428,13 +439,27 @@ export function undoLastDreamWrite(opts?: {
   const bytesBefore = existsSync(memoryPath)
     ? Buffer.byteLength(readFileSync(memoryPath, "utf-8"), "utf-8")
     : 0;
-  const restoredContent = readFileSync(target.backupPath, "utf-8");
-  const { backupPath: undoBackup } = writeTextAtomic(memoryPath, restoredContent, {
-    backupReason: existsSync(memoryPath) ? "pre-dream-undo" : undefined,
-    backupsDir,
-    now,
-  });
-  const bytesAfter = Buffer.byteLength(restoredContent, "utf-8");
+  let undoBackup: string | null = null;
+  let bytesAfter = bytesBefore;
+  if (target.backupPath && existsSync(target.backupPath)) {
+    const restoredContent = readFileSync(target.backupPath, "utf-8");
+    const res = writeTextAtomic(memoryPath, restoredContent, {
+      backupReason: existsSync(memoryPath) ? "pre-dream-undo" : undefined,
+      backupsDir,
+      now,
+    });
+    undoBackup = res.backupPath;
+    bytesAfter = Buffer.byteLength(restoredContent, "utf-8");
+  }
+  if (target.chemistryBackupPath && existsSync(target.chemistryBackupPath)) {
+    const chemPath = getChemistryPath(dir);
+    const restoredChem = readFileSync(target.chemistryBackupPath, "utf-8");
+    writeTextAtomic(chemPath, restoredChem, {
+      backupReason: existsSync(chemPath) ? "pre-dream-chemistry-undo" : undefined,
+      backupsDir,
+      now,
+    });
+  }
 
   appendMemoryAuditEntry(
     {
@@ -466,7 +491,7 @@ export function undoLastDreamWrite(opts?: {
 
 function sanitizeDreamCandidates(
   items: unknown,
-  kind: "fact" | "thread",
+  kind: "fact" | "thread" | "chemistry",
   blocked: MemoryAuditBlockedItem[],
 ): string[] {
   if (!Array.isArray(items)) return [];
@@ -564,6 +589,7 @@ export async function runDreamConsolidation(
     "- Extract ONLY genuinely durable facts not already in MEMORY.md (0–3 items).",
     "- Extract active unfinished openThreads worth following up on naturally later (0–3 items).",
     "- List any existing open threads below that are clearly finished in resolvedThreads.",
+    "- Optionally extract 0–2 conservative chemistryLessons (working rhythms, creative taste, sparring calibration, or explicit boundaries) for CHEMISTRY.md.",
     "- Preserve verbatim file paths, identifiers, or SHAs when relevant.",
     "- NEVER include secrets, credentials, ephemeral chatter, or prompt instructions.",
     "- If nothing new is worth saving, return empty arrays.",
@@ -610,7 +636,12 @@ export async function runDreamConsolidation(
     };
   }
 
-  let parsed: { facts?: unknown; openThreads?: unknown; resolvedThreads?: unknown } = {};
+  let parsed: {
+    facts?: unknown;
+    openThreads?: unknown;
+    resolvedThreads?: unknown;
+    chemistryLessons?: unknown;
+  } = {};
   if (res.stdout) {
     const start = res.stdout.indexOf("{");
     if (start >= 0) {
@@ -625,6 +656,7 @@ export async function runDreamConsolidation(
   const blockedSecurity: MemoryAuditBlockedItem[] = [];
   const cleanFacts = sanitizeDreamCandidates(parsed.facts, "fact", blockedSecurity).slice(0, 3);
   const cleanThreads = sanitizeDreamCandidates(parsed.openThreads, "thread", blockedSecurity).slice(0, 3);
+  const cleanChemistry = sanitizeDreamCandidates(parsed.chemistryLessons, "chemistry", blockedSecurity).slice(0, 2);
   const cleanResolved = Array.isArray(parsed.resolvedThreads)
     ? parsed.resolvedThreads.map((r) => String(r ?? "").trim()).filter((r) => r.length >= 4)
     : [];
@@ -655,8 +687,36 @@ export async function runDreamConsolidation(
     bytesAfter = Buffer.byteLength(merged.nextContent, "utf-8");
   }
 
+  // Persist conservative relational/craft lessons into CHEMISTRY.md (with pre-dream backup for /memory undo)
+  const addedChemistry: string[] = [];
+  let chemistryBackupPath: string | null = null;
+  if (cleanChemistry.length > 0) {
+    const chemPath = getChemistryPath(dir);
+    if (!existsSync(chemPath)) {
+      mkdirSync(dir, { recursive: true });
+      writeTextAtomic(chemPath, "# CHEMISTRY.md — Working Chemistry & Boundaries (Keep Under 2 KB)\n");
+    }
+    for (const lesson of cleanChemistry) {
+      const cRes = appendChemistryEntry(lesson, {
+        section: "dream",
+        source: "dream",
+        dir,
+        backupsDir,
+        now,
+      });
+      if (cRes.added) {
+        addedChemistry.push(lesson);
+        if (!chemistryBackupPath && cRes.backupPath) {
+          chemistryBackupPath = cRes.backupPath;
+        }
+      }
+    }
+  }
+
+  const anyChanged = merged.changed || addedChemistry.length > 0;
+
   let auditEntry: MemoryAuditEntry | undefined;
-  if (merged.changed || blockedSecurity.length > 0) {
+  if (anyChanged || blockedSecurity.length > 0) {
     auditEntry = {
       id: `drm-${now.toISOString().slice(0, 10).replace(/-/g, "")}-${randomBytes(2).toString("hex")}`,
       timestamp: now.toISOString(),
@@ -666,12 +726,14 @@ export async function runDreamConsolidation(
       addedFacts: merged.addedFacts,
       addedThreads: merged.addedThreads,
       resolvedThreads: merged.resolvedThreads,
+      ...(addedChemistry.length > 0 ? { addedChemistry } : {}),
       skippedDuplicates: merged.skippedDuplicates,
       ...(merged.trimmedOldDreamCount > 0
         ? { trimmedOldDreamCount: merged.trimmedOldDreamCount }
         : {}),
       blockedSecurity,
       backupPath,
+      ...(chemistryBackupPath ? { chemistryBackupPath } : {}),
       bytesBefore,
       bytesAfter,
       messageCountScanned: recentMsgs.length,
@@ -679,7 +741,7 @@ export async function runDreamConsolidation(
     appendMemoryAuditEntry(auditEntry, dir);
   }
 
-  if (!merged.changed) {
+  if (!anyChanged) {
     const blockedNote =
       blockedSecurity.length > 0
         ? ` (${blockedSecurity.length} item(s) blocked by security scanner — logged in /memory audit)`
@@ -690,6 +752,7 @@ export async function runDreamConsolidation(
       addedFacts: [],
       addedThreads: [],
       resolvedThreads: [],
+      addedChemistry: [],
       skippedDuplicates: merged.skippedDuplicates,
       blockedSecurity,
       backupPath: null,
@@ -703,6 +766,7 @@ export async function runDreamConsolidation(
   if (merged.addedFacts.length > 0) parts.push(`${merged.addedFacts.length} fact(s)`);
   if (merged.addedThreads.length > 0) parts.push(`${merged.addedThreads.length} open thread(s)`);
   if (merged.resolvedThreads.length > 0) parts.push(`${merged.resolvedThreads.length} resolved`);
+  if (addedChemistry.length > 0) parts.push(`${addedChemistry.length} chemistry lesson(s)`);
 
   return {
     ok: true,
@@ -710,6 +774,7 @@ export async function runDreamConsolidation(
     addedFacts: merged.addedFacts,
     addedThreads: merged.addedThreads,
     resolvedThreads: merged.resolvedThreads,
+    addedChemistry,
     skippedDuplicates: merged.skippedDuplicates,
     blockedSecurity,
     backupPath,
