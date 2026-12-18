@@ -1813,7 +1813,14 @@ export class RemoteAcpBridge {
       targetId,
       this.state.contextUsage.used,
     );
-    await this.client.setModel(this.state.sessionId, targetId);
+    try {
+      await this.client.setModel(this.state.sessionId, targetId);
+    } catch (err) {
+      return {
+        ok: false,
+        message: `Failed to switch model to ${match?.name ?? targetId}: ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
     this.state.currentModelId = targetId;
     if (bustedWarmCache) {
       this.cacheClock = resetCacheClock(this.cacheClock, targetId);
@@ -1866,7 +1873,7 @@ export class RemoteAcpBridge {
     };
   }
 
-  async pivotModel(hint?: string): Promise<{ ok: boolean; message: string }> {
+  async pivotModel(hint?: string): Promise<{ ok: boolean; message: string; modelId?: string }> {
     await this.refreshQuota();
     const suggestion = suggestPivotModel(
       this.state.quota,
@@ -1876,7 +1883,14 @@ export class RemoteAcpBridge {
     );
     if (!suggestion) return { ok: false, message: "No alternate model available to pivot" };
     const res = await this.setModel(suggestion.targetModel.modelId);
-    return { ok: res.ok, message: `${res.message} (${suggestion.reason})` };
+    if (!res.ok) {
+      return { ok: false, message: res.message };
+    }
+    return {
+      ok: true,
+      modelId: suggestion.targetModel.modelId,
+      message: `${res.message} (${suggestion.reason})`,
+    };
   }
 
   listArtifacts(opts?: ArtifactStoreOptions): ArtifactSummary[] {

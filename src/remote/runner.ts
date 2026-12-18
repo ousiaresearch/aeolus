@@ -30,7 +30,7 @@ import { createMission, formatMissionTelegramCard, tickDueMissions } from "../st
 import { dispatchFlowEvent, type FlowEventPayload } from "../store/flows.js";
 import { syncRecallSources } from "../store/deepRecall.js";
 import { runFleetCouncil } from "../store/fleetCouncil.js";
-import { evaluateQuotaAutopilot, loadQuotaAutopilotConfig } from "../store/quotaAutopilot.js";
+import { resolveAutopilotBackgroundGate } from "../store/quotaAutopilot.js";
 import { tickAmbientGaze } from "../store/ambientGaze.js";
 import { DiscordGateway } from "./discord.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
@@ -788,25 +788,28 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
       let allowBackground = true;
       try {
         const preSnap = bridge.getSnapshot();
-        const quotaDecision = evaluateQuotaAutopilot({
+        const gate = await resolveAutopilotBackgroundGate({
           quota: preSnap.quota,
           currentModelId: preSnap.currentModelId,
           models: preSnap.models,
           dir,
+          bridgeBusy: bridge.isBusy(),
+          pivotModel: (hint) => bridge.pivotModel(hint),
+          getSnapshot: () => bridge.getSnapshot(),
         });
-        if (!quotaDecision.allowBackground) {
-          const apCfg = loadQuotaAutopilotConfig(dir);
-          if (apCfg.autoPivotOnFloor && quotaDecision.pivotSuggestion && !bridge.isBusy()) {
-            const pv = await bridge.pivotModel();
-            console.log(`[quota-autopilot] auto-pivoted: ${pv.message}`);
-            await notifyAllGateways(`🔋 **Quota Autopilot** auto-pivoted pool: ${pv.message}`);
-          } else {
-            console.log(`[quota-autopilot] ${quotaDecision.reason}`);
-            allowBackground = false;
-          }
+        if (gate.pivoted && gate.pivotMessage) {
+          console.log(`[quota-autopilot] auto-pivoted: ${gate.pivotMessage}`);
+          await notifyAllGateways(`🔋 **Quota Autopilot** auto-pivoted pool: ${gate.pivotMessage}`);
+        } else if (gate.pivotError) {
+          console.log(`[quota-autopilot] auto-pivot failed: ${gate.pivotError}`);
+        }
+        if (!gate.allowBackground) {
+          console.log(`[quota-autopilot] ${gate.decision.reason ?? "Held background work."}`);
+          allowBackground = false;
         }
       } catch (err) {
         console.error(`[quota-autopilot] tick error: ${err instanceof Error ? err.message : String(err)}`);
+        allowBackground = false;
       }
       if (!allowBackground) return;
 

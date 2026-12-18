@@ -2919,8 +2919,14 @@ export class TelegramGateway {
       return this.buildModelPageMenu(route, "all", 0, ownerUserId);
     }
 
-    const gHeadroom = snap.quota?.gemini?.fiveHour ? ` · ${snap.quota.gemini.fiveHour.remainingPct}%` : "";
-    const cHeadroom = snap.quota?.thirdParty?.fiveHour ? ` · ${snap.quota.thirdParty.fiveHour.remainingPct}%` : "";
+    const gHeadroom =
+      typeof snap.quota?.gemini?.fiveHour?.remainingPct === "number"
+        ? ` · ${snap.quota.gemini.fiveHour.remainingPct}%`
+        : "";
+    const cHeadroom =
+      typeof snap.quota?.thirdParty?.fiveHour?.remainingPct === "number"
+        ? ` · ${snap.quota.thirdParty.fiveHour.remainingPct}%`
+        : "";
     const keyboard: Array<Array<{ text: string; callback_data: string }>> = [
       [
         {

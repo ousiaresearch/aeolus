@@ -5,8 +5,12 @@ export interface QuotaBucket {
   id: string;
   name: string;
   window: "5h" | "weekly" | string;
-  remainingFraction: number;
-  remainingPct: number;
+  /** Raw validated remaining fraction in [0, 1], or null when missing/malformed. Never fabricated. */
+  remainingFraction: number | null;
+  /** Rounded display percentage (0-100), or null when unknown. Never use for admission checks. */
+  remainingPct: number | null;
+  /** Explicit validity marker for the parsed fraction. */
+  valid?: boolean;
   resetTime?: string;
   description?: string;
 }
@@ -43,12 +47,76 @@ function classifyPool(name: string, bucketIds: string[]): QuotaGroup["pool"] {
   return "other";
 }
 
-export function classifyModelPool(modelIdOrName: string): "gemini" | "third_party" {
-  const lower = modelIdOrName.toLowerCase();
-  if (lower.includes("claude") || lower.includes("opus") || lower.includes("sonnet") || lower.includes("gpt")) {
+export function classifyModelPoolStrict(modelIdOrName: string): "gemini" | "third_party" | "unknown" {
+  const lower = modelIdOrName.trim().toLowerCase();
+  if (!lower) return "unknown";
+  if (
+    lower.includes("claude") ||
+    lower.includes("opus") ||
+    lower.includes("sonnet") ||
+    lower.includes("haiku") ||
+    lower.includes("gpt") ||
+    lower.includes("openai") ||
+    lower.includes("anthropic") ||
+    lower.includes("third_party") ||
+    lower.startsWith("3p")
+  ) {
     return "third_party";
   }
-  return "gemini";
+  if (
+    lower.includes("gemini") ||
+    lower.includes("neon") ||
+    lower.includes("carbon") ||
+    lower.includes("hydrogen") ||
+    lower.includes("orchestrator") ||
+    lower.includes("flash") ||
+    lower.includes("google")
+  ) {
+    return "gemini";
+  }
+  return "unknown";
+}
+
+export function classifyModelPool(modelIdOrName: string): "gemini" | "third_party" {
+  const strict = classifyModelPoolStrict(modelIdOrName);
+  return strict === "third_party" ? "third_party" : "gemini";
+}
+
+/**
+ * Returns the validated remaining fraction in [0, 1], or null if missing/malformed.
+ * Prefers full-precision `remainingFraction` over display-rounded `remainingPct`.
+ */
+export function getBucketRemainingFraction(
+  bucket?: Partial<QuotaBucket> | null,
+): number | null {
+  if (!bucket || bucket.valid === false) return null;
+  if (bucket.remainingFraction !== undefined) {
+    if (
+      typeof bucket.remainingFraction === "number" &&
+      Number.isFinite(bucket.remainingFraction) &&
+      bucket.remainingFraction >= 0 &&
+      bucket.remainingFraction <= 1
+    ) {
+      return bucket.remainingFraction;
+    }
+    return null;
+  }
+  if (
+    typeof bucket.remainingPct === "number" &&
+    Number.isFinite(bucket.remainingPct) &&
+    bucket.remainingPct >= 0 &&
+    bucket.remainingPct <= 100
+  ) {
+    return bucket.remainingPct / 100;
+  }
+  return null;
+}
+
+/** Converts a validated bucket fraction into integer basis points (100 bps = 1 percentage point). */
+export function getBucketRemainingBps(bucket?: Partial<QuotaBucket> | null): number | null {
+  const frac = getBucketRemainingFraction(bucket);
+  if (frac === null) return null;
+  return Math.floor(frac * 10_000 + 1e-9);
 }
 
 /**
@@ -88,16 +156,20 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
     const rawGroups = parsed.command?.data?.groups ?? [];
     const groups: QuotaGroup[] = rawGroups.map((g) => {
       const buckets: QuotaBucket[] = (g.buckets ?? []).map((b) => {
-        const frac =
-          typeof b.remaining_fraction === "number" && Number.isFinite(b.remaining_fraction)
-            ? Math.max(0, Math.min(1, b.remaining_fraction))
-            : 1;
+        const rawFrac = b.remaining_fraction;
+        const isValidFrac =
+          typeof rawFrac === "number" &&
+          Number.isFinite(rawFrac) &&
+          rawFrac >= 0 &&
+          rawFrac <= 1;
+        const frac = isValidFrac ? rawFrac : null;
         return {
           id: b.id ?? "",
           name: b.name ?? b.window ?? "limit",
           window: b.window ?? (b.id?.includes("5h") ? "5h" : "weekly"),
           remainingFraction: frac,
-          remainingPct: Math.round(frac * 100),
+          remainingPct: frac === null ? null : Math.round(frac * 100),
+          valid: isValidFrac,
           resetTime: b.reset_time,
           description: b.description,
         };
@@ -210,15 +282,17 @@ export function suggestPivotModel(
   }
 
   const currentPool = classifyModelPool(currentModelId);
-  const g5 = quota?.gemini?.fiveHour?.remainingPct ?? 100;
-  const c5 = quota?.thirdParty?.fiveHour?.remainingPct ?? 100;
+  const g5Frac = getBucketRemainingFraction(quota?.gemini?.fiveHour);
+  const c5Frac = getBucketRemainingFraction(quota?.thirdParty?.fiveHour);
+  const g5 = g5Frac === null ? null : Math.round(g5Frac * 100);
+  const c5 = c5Frac === null ? null : Math.round(c5Frac * 100);
 
   // If on Gemini and Gemini 5h is tighter than Claude/GPT, pivot to best Claude/GPT pool model
-  if (currentPool === "gemini" && (g5 <= 45 || g5 + 20 < c5)) {
+  if (currentPool === "gemini" && g5 !== null && (g5 <= 45 || (c5 !== null && g5 + 20 < c5))) {
     const claudeCandidate =
       models.find((m) => m.modelId !== currentModelId && /sonnet/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /opus|claude/i.test(m.name + m.modelId));
-    if (claudeCandidate && c5 > g5) {
+    if (claudeCandidate && c5 !== null && c5 > g5) {
       return {
         targetModel: claudeCandidate,
         reason: `Gemini 5h at ${g5}% vs Claude/GPT 5h at ${c5}% — switching to untouched first-party pool`,
@@ -240,7 +314,7 @@ export function suggestPivotModel(
   }
 
   // If on Claude/GPT and it's tighter than Gemini, pivot back to Gemini
-  if (currentPool === "third_party" && g5 > c5) {
+  if (currentPool === "third_party" && g5 !== null && c5 !== null && g5 > c5) {
     const geminiCandidate =
       models.find((m) => m.modelId !== currentModelId && /neon/i.test(m.name + m.modelId)) ??
       models.find((m) => m.modelId !== currentModelId && /carbon|hydrogen/i.test(m.name + m.modelId));
@@ -260,7 +334,7 @@ export function suggestPivotModel(
   if (opposite) {
     return {
       targetModel: opposite,
-      reason: `Balancing pools (Gemini 5h ${g5}% · Claude/GPT 5h ${c5}%)`,
+      reason: `Balancing pools (Gemini 5h ${g5 ?? "?"}% · Claude/GPT 5h ${c5 ?? "?"}%)`,
       poolChanged: true,
     };
   }
@@ -279,13 +353,14 @@ export function formatQuotaCompact(quota: FirstPartyQuotaSnapshot | null): strin
   const g5 = quota.gemini?.fiveHour?.remainingPct;
   const c5 = quota.thirdParty?.fiveHour?.remainingPct;
   const parts: string[] = [];
-  if (g5 !== undefined) parts.push(`G:${g5}%`);
-  if (c5 !== undefined) parts.push(`C:${c5}%`);
+  if (typeof g5 === "number") parts.push(`G:${g5}%`);
+  if (typeof c5 === "number") parts.push(`C:${c5}%`);
   return parts.join(" ");
 }
 
 export function formatBucketSummary(bucket?: QuotaBucket, nowMs = Date.now()): string {
   if (!bucket) return "n/a";
+  if (bucket.remainingPct === null || bucket.remainingPct === undefined) return "unknown";
   const cd = bucket.resetTime ? ` (resets ${fmtCountdown(bucket.resetTime, nowMs)})` : "";
   return `${bucket.remainingPct}%${cd}`;
 }
@@ -340,10 +415,12 @@ const quotaHistory: QuotaSample[] = [];
 
 export function recordQuotaSample(snapshot: FirstPartyQuotaSnapshot | null | undefined): void {
   if (!snapshot || snapshot.error) return;
+  const g5 = snapshot.gemini?.fiveHour?.remainingPct;
+  const c5 = snapshot.thirdParty?.fiveHour?.remainingPct;
   const sample: QuotaSample = {
     timestamp: snapshot.fetchedAt || Date.now(),
-    geminiFiveHourPct: snapshot.gemini?.fiveHour?.remainingPct,
-    thirdPartyFiveHourPct: snapshot.thirdParty?.fiveHour?.remainingPct,
+    geminiFiveHourPct: typeof g5 === "number" ? g5 : undefined,
+    thirdPartyFiveHourPct: typeof c5 === "number" ? c5 : undefined,
   };
   const last = quotaHistory[quotaHistory.length - 1];
   if (last && sample.timestamp - last.timestamp < 5_000) return;

@@ -168,7 +168,7 @@ export function Sidebar({
         {quotaCompact ? (
           <text wrapMode="none">
             <span fg={p.info}>{`Pools ${quotaCompact}`}</span>
-            {state.quota?.gemini?.fiveHour?.remainingPct !== undefined &&
+            {typeof state.quota?.gemini?.fiveHour?.remainingPct === "number" &&
             state.quota.gemini.fiveHour.remainingPct <= 35 ? (
               <span fg={p.warning}> · /pivot</span>
             ) : null}

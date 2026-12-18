@@ -10,7 +10,8 @@ import { dirname, join } from "node:path";
 import type { AcpModelInfo } from "../acp/types.js";
 import { AEOLUS_DIR } from "./discovery.js";
 import {
-  classifyModelPool,
+  classifyModelPoolStrict,
+  getBucketRemainingFraction,
   suggestPivotModel,
   type FirstPartyQuotaSnapshot,
   type PivotSuggestion,
@@ -32,12 +33,25 @@ export interface QuotaAutopilotConfig {
   updatedAt: string;
 }
 
+export const DEFAULT_QUOTA_MAX_AGE_MS = 120_000;
+
+export type QuotaHoldReason = "hold:unknown" | "hold:5h" | "hold:weekly";
+
 export interface QuotaAutopilotDecision {
   allowBackground: boolean;
-  activePool: "gemini" | "third_party";
+  /** Foreground interactive turns are NEVER blocked by background quota autopilot. */
+  allowInteractive: boolean;
+  activePool: "gemini" | "third_party" | "unknown";
+  /** Display-rounded percentage of the limiting window, or null when unknown. */
   activePoolPct: number | null;
+  /** Exact validated fraction [0, 1] of the limiting window, or null when unknown. */
+  activePoolFraction: number | null;
+  fiveHourFraction: number | null;
+  weeklyFraction: number | null;
+  limitingWindow: "5h" | "weekly" | null;
   belowFloor: boolean;
   belowWarn: boolean;
+  holdReason?: QuotaHoldReason;
   pivotSuggestion: PivotSuggestion | null;
   reason?: string;
 }
@@ -118,56 +132,309 @@ export function saveQuotaAutopilotConfig(
 /**
  * Deterministic zero-token evaluation of whether background tasks should run
  * and whether a pool pivot should be suggested or executed.
+ *
+ * Rules (A01):
+ * - Interactive owner turns are never held by background policy.
+ * - Unknown pool, missing/malformed/stale telemetry, or pending resets fail closed for protected background work.
+ * - Both applicable windows (5h and weekly) are evaluated independently at full precision before display rounding.
  */
 export function evaluateQuotaAutopilot(opts: {
   quota: FirstPartyQuotaSnapshot | null;
   currentModelId: string;
   models?: AcpModelInfo[];
   dir?: string;
+  mode?: "background" | "interactive" | "local";
+  nowMs?: number;
+  maxAgeMs?: number;
+  resetPending?: boolean;
+  expectedWindows?: ReadonlyArray<"5h" | "weekly">;
 }): QuotaAutopilotDecision {
   const cfg = loadQuotaAutopilotConfig(opts.dir);
-  const activePool = classifyModelPool(opts.currentModelId || "gemini");
-  const poolGroup = activePool === "gemini" ? opts.quota?.gemini : opts.quota?.thirdParty;
-  const activePoolPct =
-    typeof poolGroup?.fiveHour?.remainingPct === "number"
-      ? poolGroup.fiveHour.remainingPct
-      : typeof poolGroup?.weekly?.remainingPct === "number"
-        ? poolGroup.weekly.remainingPct
-        : null;
+  const activePool = classifyModelPoolStrict(opts.currentModelId ?? "");
+  const nowMs = opts.nowMs ?? Date.now();
+  const maxAgeMs = opts.maxAgeMs ?? DEFAULT_QUOTA_MAX_AGE_MS;
 
-  if (!cfg.enabled || activePoolPct === null) {
+  // Owner foreground turns and proven local non-inference tasks are never held by quota autopilot
+  if (opts.mode === "interactive" || opts.mode === "local") {
     return {
       allowBackground: true,
+      allowInteractive: true,
       activePool,
-      activePoolPct,
+      activePoolPct: null,
+      activePoolFraction: null,
+      fiveHourFraction: null,
+      weeklyFraction: null,
+      limitingWindow: null,
       belowFloor: false,
       belowWarn: false,
       pivotSuggestion: null,
     };
   }
 
-  const belowFloor = activePoolPct < cfg.reserveFloorPct;
-  const belowWarn = activePoolPct < cfg.warnThresholdPct;
+  if (!cfg.enabled) {
+    return {
+      allowBackground: true,
+      allowInteractive: true,
+      activePool,
+      activePoolPct: null,
+      activePoolFraction: null,
+      fiveHourFraction: null,
+      weeklyFraction: null,
+      limitingWindow: null,
+      belowFloor: false,
+      belowWarn: false,
+      pivotSuggestion: null,
+    };
+  }
+
+  const holdUnknown = (reason: string): QuotaAutopilotDecision => ({
+    allowBackground: !cfg.pauseBackgroundBelowFloor,
+    allowInteractive: true,
+    activePool,
+    activePoolPct: null,
+    activePoolFraction: null,
+    fiveHourFraction: null,
+    weeklyFraction: null,
+    limitingWindow: null,
+    belowFloor: false,
+    belowWarn: false,
+    holdReason: "hold:unknown",
+    pivotSuggestion: null,
+    reason,
+  });
+
+  if (activePool === "unknown") {
+    return holdUnknown(`Held background work: unknown model pool "${opts.currentModelId}".`);
+  }
+
+  if (!opts.quota || opts.quota.error) {
+    return holdUnknown(
+      `Held background work: quota telemetry unavailable${opts.quota?.error ? ` (${opts.quota.error})` : ""}.`,
+    );
+  }
+
+  if (opts.resetPending) {
+    return holdUnknown("Held background work: provider window reset pending observation.");
+  }
+
+  if (
+    typeof opts.quota.fetchedAt === "number" &&
+    opts.quota.fetchedAt > 0 &&
+    Number.isFinite(maxAgeMs) &&
+    nowMs - opts.quota.fetchedAt > maxAgeMs
+  ) {
+    return holdUnknown("Held background work: quota telemetry is stale; refresh required.");
+  }
+
+  const poolGroup = activePool === "gemini" ? opts.quota.gemini : opts.quota.thirdParty;
+  if (!poolGroup) {
+    return holdUnknown(`Held background work: missing ${activePool} quota group.`);
+  }
+
+  const hasFiveHourBucket = poolGroup.fiveHour !== undefined;
+  const hasWeeklyBucket = poolGroup.weekly !== undefined;
+  const expected = opts.expectedWindows ?? [];
+
+  if (
+    (!hasFiveHourBucket && !hasWeeklyBucket) ||
+    (expected.includes("5h") && !hasFiveHourBucket) ||
+    (expected.includes("weekly") && !hasWeeklyBucket)
+  ) {
+    return holdUnknown(`Held background work: required quota window missing for ${activePool} pool.`);
+  }
+
+  const fiveHourFraction = hasFiveHourBucket ? getBucketRemainingFraction(poolGroup.fiveHour) : null;
+  const weeklyFraction = hasWeeklyBucket ? getBucketRemainingFraction(poolGroup.weekly) : null;
+
+  if ((hasFiveHourBucket && fiveHourFraction === null) || (hasWeeklyBucket && weeklyFraction === null)) {
+    return {
+      allowBackground: !cfg.pauseBackgroundBelowFloor,
+      allowInteractive: true,
+      activePool,
+      activePoolPct: null,
+      activePoolFraction: null,
+      fiveHourFraction,
+      weeklyFraction,
+      limitingWindow: null,
+      belowFloor: false,
+      belowWarn: false,
+      holdReason: "hold:unknown",
+      pivotSuggestion: null,
+      reason: `Held background work: invalid or missing remaining fraction in ${activePool} quota window.`,
+    };
+  }
+
+  const floorFrac = cfg.reserveFloorPct / 100;
+  const warnFrac = cfg.warnThresholdPct / 100;
+  const EPS = 1e-12;
+
+  const fiveHourBelowFloor = fiveHourFraction !== null && fiveHourFraction < floorFrac - EPS;
+  const weeklyBelowFloor = weeklyFraction !== null && weeklyFraction < floorFrac - EPS;
+  const fiveHourBelowWarn = fiveHourFraction !== null && fiveHourFraction < warnFrac - EPS;
+  const weeklyBelowWarn = weeklyFraction !== null && weeklyFraction < warnFrac - EPS;
+
+  let limitingWindow: "5h" | "weekly" | null = null;
+  let activePoolFraction: number | null = null;
+  if (fiveHourFraction !== null && weeklyFraction !== null) {
+    if (fiveHourBelowFloor && !weeklyBelowFloor) {
+      limitingWindow = "5h";
+      activePoolFraction = fiveHourFraction;
+    } else if (weeklyBelowFloor && !fiveHourBelowFloor) {
+      limitingWindow = "weekly";
+      activePoolFraction = weeklyFraction;
+    } else if (fiveHourFraction <= weeklyFraction) {
+      limitingWindow = "5h";
+      activePoolFraction = fiveHourFraction;
+    } else {
+      limitingWindow = "weekly";
+      activePoolFraction = weeklyFraction;
+    }
+  } else if (fiveHourFraction !== null) {
+    limitingWindow = "5h";
+    activePoolFraction = fiveHourFraction;
+  } else if (weeklyFraction !== null) {
+    limitingWindow = "weekly";
+    activePoolFraction = weeklyFraction;
+  }
+
+  const activePoolPct = activePoolFraction === null ? null : Math.round(activePoolFraction * 100);
+  const belowFloor = fiveHourBelowFloor || weeklyBelowFloor;
+  const belowWarn = fiveHourBelowWarn || weeklyBelowWarn;
+  const holdReason: QuotaHoldReason | undefined = !belowFloor
+    ? undefined
+    : fiveHourBelowFloor
+      ? "hold:5h"
+      : "hold:weekly";
+
   const pivotSuggestion =
     belowWarn && opts.models && opts.models.length > 0
       ? suggestPivotModel(opts.quota, opts.currentModelId, opts.models)
       : null;
 
   const allowBackground = !(belowFloor && cfg.pauseBackgroundBelowFloor);
+  const pctLabel =
+    activePoolFraction === null ? "unknown" : `${(activePoolFraction * 100).toFixed(2).replace(/\.00$/, "")}%`;
   const reason = !allowBackground
-    ? `Paused background work: ${activePool} pool at ${Math.round(activePoolPct)}% (< ${cfg.reserveFloorPct}% reserve floor).`
+    ? `Paused background work: ${activePool} ${limitingWindow ?? "pool"} at ${pctLabel} (< ${cfg.reserveFloorPct}% reserve floor).`
     : belowWarn
-      ? `Heads-up: ${activePool} pool at ${Math.round(activePoolPct)}% (< ${cfg.warnThresholdPct}% warn threshold).`
+      ? `Heads-up: ${activePool} ${limitingWindow ?? "pool"} at ${pctLabel} (< ${cfg.warnThresholdPct}% warn threshold).`
       : undefined;
 
   return {
     allowBackground,
+    allowInteractive: true,
     activePool,
     activePoolPct,
+    activePoolFraction,
+    fiveHourFraction,
+    weeklyFraction,
+    limitingWindow,
     belowFloor,
     belowWarn,
+    ...(holdReason ? { holdReason } : {}),
     pivotSuggestion,
     ...(reason ? { reason } : {}),
+  };
+}
+
+export interface AutopilotGateResult {
+  allowBackground: boolean;
+  pivoted: boolean;
+  effectiveModelId: string;
+  decision: QuotaAutopilotDecision;
+  pivotMessage?: string;
+  pivotError?: string;
+}
+
+/**
+ * Evaluates background admission and, only if explicitly enabled and safe, attempts a pivot.
+ * Never announces a failed pivot as success and always re-checks the effective model post-pivot.
+ */
+export async function resolveAutopilotBackgroundGate(opts: {
+  quota: FirstPartyQuotaSnapshot | null;
+  currentModelId: string;
+  models?: AcpModelInfo[];
+  dir?: string;
+  bridgeBusy?: boolean;
+  nowMs?: number;
+  maxAgeMs?: number;
+  pivotModel?: (hint?: string) => Promise<{ ok: boolean; message: string; modelId?: string }>;
+  getSnapshot?: () => { quota: FirstPartyQuotaSnapshot | null; currentModelId: string; models?: AcpModelInfo[] };
+}): Promise<AutopilotGateResult> {
+  const initialDecision = evaluateQuotaAutopilot({
+    quota: opts.quota,
+    currentModelId: opts.currentModelId,
+    models: opts.models,
+    dir: opts.dir,
+    nowMs: opts.nowMs,
+    maxAgeMs: opts.maxAgeMs,
+  });
+
+  if (initialDecision.allowBackground) {
+    return {
+      allowBackground: true,
+      pivoted: false,
+      effectiveModelId: opts.currentModelId,
+      decision: initialDecision,
+    };
+  }
+
+  const cfg = loadQuotaAutopilotConfig(opts.dir);
+  if (
+    !cfg.autoPivotOnFloor ||
+    !initialDecision.pivotSuggestion ||
+    opts.bridgeBusy ||
+    !opts.pivotModel
+  ) {
+    return {
+      allowBackground: false,
+      pivoted: false,
+      effectiveModelId: opts.currentModelId,
+      decision: initialDecision,
+    };
+  }
+
+  let pivotRes: { ok: boolean; message: string; modelId?: string };
+  try {
+    pivotRes = await opts.pivotModel(initialDecision.pivotSuggestion.targetModel.modelId);
+  } catch (err) {
+    return {
+      allowBackground: false,
+      pivoted: false,
+      effectiveModelId: opts.currentModelId,
+      decision: initialDecision,
+      pivotError: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (!pivotRes.ok) {
+    return {
+      allowBackground: false,
+      pivoted: false,
+      effectiveModelId: opts.currentModelId,
+      decision: initialDecision,
+      pivotError: pivotRes.message,
+    };
+  }
+
+  const postSnap = opts.getSnapshot ? opts.getSnapshot() : undefined;
+  const effectiveModelId =
+    postSnap?.currentModelId ?? pivotRes.modelId ?? initialDecision.pivotSuggestion.targetModel.modelId;
+  const postDecision = evaluateQuotaAutopilot({
+    quota: postSnap ? postSnap.quota : opts.quota,
+    currentModelId: effectiveModelId,
+    models: postSnap?.models ?? opts.models,
+    dir: opts.dir,
+    nowMs: opts.nowMs,
+    maxAgeMs: opts.maxAgeMs,
+  });
+
+  return {
+    allowBackground: postDecision.allowBackground,
+    pivoted: true,
+    effectiveModelId,
+    decision: postDecision,
+    pivotMessage: pivotRes.message,
   };
 }
 

@@ -961,8 +961,8 @@ export function buildMobileAppHtml(): string {
     $("statusText").textContent = (s.paused ? "ESTOP PAUSED · " : "") + (s.statusNote || s.activity);
 
     const qParts = [];
-    if (s.quota && s.quota.gemini && s.quota.gemini.fiveHour) qParts.push("G:" + s.quota.gemini.fiveHour.remainingPct + "%");
-    if (s.quota && s.quota.thirdParty && s.quota.thirdParty.fiveHour) qParts.push("C:" + s.quota.thirdParty.fiveHour.remainingPct + "%");
+    if (s.quota && s.quota.gemini && s.quota.gemini.fiveHour && typeof s.quota.gemini.fiveHour.remainingPct === "number") qParts.push("G:" + s.quota.gemini.fiveHour.remainingPct + "%");
+    if (s.quota && s.quota.thirdParty && s.quota.thirdParty.fiveHour && typeof s.quota.thirdParty.fiveHour.remainingPct === "number") qParts.push("C:" + s.quota.thirdParty.fiveHour.remainingPct + "%");
     if (s.contextUsage && s.contextUsage.size > 0) {
       const pct = Math.min(100, Math.round((s.contextUsage.used / s.contextUsage.size) * 100));
       qParts.push("ctx:" + pct + "%");
