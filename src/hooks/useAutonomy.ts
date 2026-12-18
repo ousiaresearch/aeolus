@@ -12,9 +12,8 @@ import {
 import { WakeLockController } from "../store/composerUtils.js";
 import {
   executeStopFanOut,
-  getDueSchedules,
   loadSchedules,
-  runScheduledAutomation,
+  tickDueSchedules,
   type ScheduledAutomation,
 } from "../store/orchestration.js";
 import { BackgroundJobRegistry } from "../store/workflows.js";
@@ -130,37 +129,32 @@ export function useAutonomy({
 
   useEffect(() => {
     if (isOffline) return;
+    let ticking = false;
     const timer = setInterval(() => {
-      if (isEstopActive()) return;
-      const due = getDueSchedules(loadSchedules());
-      for (const job of due) {
-        const subId = `sched_${job.id}_${Date.now().toString(36)}`;
-        dispatch({
-          type: "UPSERT_SUBAGENT",
-          subagent: {
-            id: subId,
-            kind: "schedule",
-            label: `${job.name} (${job.cron})`,
-            status: "running",
-            startedAt: Date.now(),
-          },
-        });
-        void runScheduledAutomation(job).then((res) => {
+      if (ticking || isEstopActive()) return;
+      ticking = true;
+      const now = new Date();
+      void tickDueSchedules({
+        now,
+        onRun: (res) => {
+          const subId = `sched_${res.job.id}_${now.getTime().toString(36)}`;
           dispatch({
             type: "UPSERT_SUBAGENT",
             subagent: {
               id: subId,
               kind: "schedule",
-              label: `${job.name} (${job.cron})`,
+              label: `${res.job.name} (${res.job.cron})`,
               status: res.ok ? "completed" : "failed",
-              startedAt: Date.now(),
+              startedAt: now.getTime(),
               finishedAt: Date.now(),
               summary: res.job.lastOutputPreview.slice(0, 60),
             },
           });
           setSchedulesList(loadSchedules());
-        });
-      }
+        },
+      }).finally(() => {
+        ticking = false;
+      });
     }, 60_000);
     return () => clearInterval(timer);
   }, [dispatch, isOffline]);

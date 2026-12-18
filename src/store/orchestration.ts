@@ -10,6 +10,12 @@ import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js"
 import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
 import { resolveAuxiliaryModel } from "./quota.js";
 import { redactSecrets } from "./redact.js";
+import {
+  computeScheduleSlotUtc,
+  hashRoutineRevision,
+  RUN_LEDGER_FILENAME,
+  withRunLedger,
+} from "./runLedger.js";
 
 export const SCHEDULES_FILE_PATH = join(AEOLUS_DIR, "schedules.json");
 export const KANBAN_DB_PATH = join(AEOLUS_DIR, "kanban.db");
@@ -129,17 +135,39 @@ export interface ScheduledAutomation {
   model: string;
   effort: "none" | "low" | "medium" | "high";
   enabled: boolean;
+  /** Explicit pause flag. Paused ALWAYS takes precedence over enabled (conflict surfaced in Work view). */
+  paused?: boolean;
   createdAt: string;
   lastRunAt: string | null;
-  lastStatus: "idle" | "ok" | "error" | "skipped_estop";
+  lastStatus: "idle" | "ok" | "error" | "skipped_estop" | "skipped_paused" | "uncertain";
   lastOutputPreview: string;
 }
+
+export type AutomationOutcomeTag =
+  | "completed"
+  | "failed"
+  | "skipped_estop"
+  | "skipped_duplicate"
+  | "skipped_paused"
+  | "uncertain"
+  | "stale_generation";
 
 export interface AutomationRunResult {
   job: ScheduledAutomation;
   ok: boolean;
   skippedEstop?: boolean;
+  skippedDuplicate?: boolean;
+  uncertain?: boolean;
+  outcome?: AutomationOutcomeTag;
+  occurrenceKey?: string;
+  generation?: number;
+  voiceScript?: string;
   output: string;
+}
+
+/** True when a schedule is marked both enabled and paused (paused always wins). */
+export function hasScheduleConflict(job: Pick<ScheduledAutomation, "enabled" | "paused">): boolean {
+  return Boolean(job.enabled && job.paused);
 }
 
 function matchesCronField(field: string, value: number, min: number, max: number): boolean {
@@ -279,13 +307,53 @@ export function toggleSchedule(
   return updated;
 }
 
+export function setSchedulePaused(
+  idOrName: string,
+  paused: boolean,
+  filePath = SCHEDULES_FILE_PATH,
+): ScheduledAutomation | null {
+  const schedules = loadSchedules(filePath);
+  let updated: ScheduledAutomation | null = null;
+  const next = schedules.map((s) => {
+    if (s.id === idOrName || s.name === idOrName) {
+      updated = { ...s, paused };
+      return updated;
+    }
+    return s;
+  });
+  if (updated) saveSchedules(next, filePath);
+  return updated;
+}
+
+export function renameSchedule(
+  idOrName: string,
+  newName: string,
+  filePath = SCHEDULES_FILE_PATH,
+): ScheduledAutomation | null {
+  const cleanName = newName.trim();
+  if (!cleanName) return null;
+  const schedules = loadSchedules(filePath);
+  let updated: ScheduledAutomation | null = null;
+  const next = schedules.map((s) => {
+    if (s.id === idOrName || s.name === idOrName) {
+      // Preserve stable job.id so scheduled slot identity survives renames
+      updated = { ...s, name: cleanName };
+      return updated;
+    }
+    return s;
+  });
+  if (updated) saveSchedules(next, filePath);
+  return updated;
+}
+
 export function getDueSchedules(
   schedules: ScheduledAutomation[],
   now = new Date(),
 ): ScheduledAutomation[] {
   const minuteBucket = now.toISOString().slice(0, 16); // YYYY-MM-DDTHH:MM
   return schedules.filter((job) => {
-    if (!job.enabled) return false;
+    // Paused always beats enabled
+    if (!job.enabled || job.paused === true) return false;
     if (!matchesCronExpression(job.cron, now)) return false;
     if (job.lastRunAt && job.lastRunAt.slice(0, 16) === minuteBucket) return false;
     return true;
@@ -326,19 +394,58 @@ export type ScheduleCustomExecutor = (
   job: ScheduledAutomation,
 ) => Promise<{ exitCode: number; stdout: string; stderr: string } | null>;
 
+export interface ExistingRunClaim {
+  occurrenceKey: string;
+  generation: number;
+  ledgerPath: string;
+}
+
 export async function runScheduledAutomation(
   job: ScheduledAutomation,
   options: {
     filePath?: string;
+    ledgerPath?: string;
     estopPath?: string;
     runner?: ScheduleCommandRunner;
     customExecutor?: ScheduleCustomExecutor;
+    now?: Date;
+    slotUtc?: string;
+    requestId?: string;
+    scope?: string;
+    profile?: string;
+    owner?: string;
+    destination?: string;
+    /** Pre-claimed ledger token for delegated executors so they consume the claim without re-claiming. */
+    existingClaim?: ExistingRunClaim;
+    claimerPid?: number;
+    claimerId?: string;
+    leaseMs?: number;
+    isPidAlive?: (pid: number) => boolean;
+    /** Optional Aeolus state dir for deterministic daily briefing execution (defaults to dirname(filePath)). */
+    briefingDir?: string;
   } = {},
 ): Promise<AutomationRunResult> {
   const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
+  const ledgerPath =
+    options.existingClaim?.ledgerPath ??
+    options.ledgerPath ??
+    join(dirname(filePath), RUN_LEDGER_FILENAME);
   const estopPath = options.estopPath ?? ESTOP_PATH;
   const runner = options.runner ?? runCommandInCwd;
-  const nowIso = new Date().toISOString();
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+  const slotUtc = options.slotUtc ?? computeScheduleSlotUtc(now);
+
+  // Paused always beats enabled
+  if (job.paused === true) {
+    return {
+      job,
+      ok: false,
+      outcome: "skipped_paused",
+      output: "Skipped: schedule is paused",
+    };
+  }
 
   if (isEstopActive(estopPath)) {
     const reason = readEstopReason(estopPath);
@@ -349,13 +456,102 @@ export async function runScheduledAutomation(
       lastOutputPreview: `Skipped due to ESTOP (${reason})`,
     };
     persistScheduleUpdate(updated, filePath);
-    return { job: updated, ok: false, skippedEstop: true, output: updated.lastOutputPreview };
+    return {
+      job: updated,
+      ok: false,
+      skippedEstop: true,
+      outcome: "skipped_estop",
+      output: updated.lastOutputPreview,
+    };
   }
 
+  // Atomic SQLite occurrence claim (or consume delegated claim without re-claiming)
+  let occurrenceKey: string;
+  let generation: number;
+  if (options.existingClaim) {
+    occurrenceKey = options.existingClaim.occurrenceKey;
+    generation = options.existingClaim.generation;
+  } else {
+    const routineRevision = hashRoutineRevision({
+      cron: job.cron,
+      prompt: job.prompt,
+      model: job.model,
+      effort: job.effort,
+      cwd: job.cwd,
+    });
+    const claimRes = withRunLedger(ledgerPath, (ledger) =>
+      ledger.claimOccurrence({
+        scope: options.scope ?? "default",
+        profile: options.profile ?? "default",
+        routineId: job.id,
+        routineRevision,
+        slotUtc,
+        requestId: options.requestId,
+        owner: options.owner,
+        workspace: job.cwd,
+        destination: options.destination,
+        claimerPid: options.claimerPid,
+        claimerId: options.claimerId,
+        leaseMs: options.leaseMs,
+        nowMs,
+        isPidAlive: options.isPidAlive,
+      }),
+    );
+    if (!claimRes.claimed) {
+      const uncertain = claimRes.reason === "uncertain";
+      return {
+        job,
+        ok: false,
+        skippedDuplicate: true,
+        uncertain,
+        outcome: uncertain ? "uncertain" : "skipped_duplicate",
+        occurrenceKey: claimRes.occurrence.occurrenceKey,
+        generation: claimRes.generation,
+        output: uncertain
+          ? `Uncertain prior execution for slot ${slotUtc}; manual reconciliation required`
+          : `Duplicate slot ${slotUtc} already claimed (${claimRes.occurrence.state})`,
+      };
+    }
+    occurrenceKey = claimRes.occurrence.occurrenceKey;
+    generation = claimRes.generation;
+  }
+
+  // Transition to 'dispatched' for exact generation before any side effect
+  const dispatched = withRunLedger(ledgerPath, (ledger) =>
+    ledger.markDispatched(occurrenceKey, generation, nowMs),
+  );
+  if (!dispatched) {
+    return {
+      job,
+      ok: false,
+      outcome: "stale_generation",
+      occurrenceKey,
+      generation,
+      output: "Superseded claim generation before dispatch",
+    };
+  }
+
+  let voiceScript: string | undefined;
+  let res: { exitCode: number; stdout: string; stderr: string };
   const customRes = options.customExecutor ? await options.customExecutor(job) : null;
-  const res =
-    customRes ??
-    (await runner(
+  if (customRes) {
+    res = customRes;
+  } else if (
+    job.name.startsWith("daily-briefing-") ||
+    job.prompt.includes("[AEOLUS_DAILY_BRIEFING]")
+  ) {
+    // Shared zero-model deterministic briefing executor across daemon, TUI, and direct CLI calls
+    const briefingMod = await import("./briefing.js");
+    const period = briefingMod.getBriefingSchedulePeriod(job);
+    const dir = options.briefingDir ?? dirname(filePath);
+    const briefing = await briefingMod.buildDailyBriefing({ dir, period, includeQuota: false });
+    const formatted = briefingMod.formatDailyBriefing(briefing);
+    if (briefingMod.isVoiceBriefingSchedule(job)) {
+      voiceScript = briefingMod.formatDailyBriefingSpeechScript(briefing);
+    }
+    res = { exitCode: 0, stdout: formatted, stderr: "" };
+  } else {
+    res = await runner(
       [
         "agy",
         "-p",
@@ -367,45 +563,97 @@ export async function runScheduledAutomation(
         "--disable-slash-commands",
       ],
       job.cwd,
-    ));
+    );
+  }
 
   const safeOut = redactSecrets((res.stdout || res.stderr || "").trim());
   const ok = res.exitCode === 0;
+  const preview =
+    safeOut.replace(/\s+/g, " ").slice(0, 240) || (ok ? "(no output)" : `exit ${res.exitCode}`);
+
+  const completion = withRunLedger(ledgerPath, (ledger) =>
+    ledger.completeOccurrence(occurrenceKey, generation, {
+      state: ok ? "completed" : "failed",
+      outcomeTag: ok ? "completed" : "failed",
+      outputPreview: preview,
+      nowMs: Date.now(),
+    }),
+  );
+
+  if (!completion.accepted) {
+    return {
+      job,
+      ok: false,
+      outcome: "stale_generation",
+      occurrenceKey,
+      generation,
+      output: "Stale completion generation rejected",
+    };
+  }
+
   const updated: ScheduledAutomation = {
     ...job,
     lastRunAt: nowIso,
     lastStatus: ok ? "ok" : "error",
-    lastOutputPreview: safeOut.replace(/\s+/g, " ").slice(0, 240) || (ok ? "(no output)" : `exit ${res.exitCode}`),
+    lastOutputPreview: preview,
   };
   persistScheduleUpdate(updated, filePath);
-  return { job: updated, ok, output: safeOut };
+  return {
+    job: updated,
+    ok,
+    outcome: ok ? "completed" : "failed",
+    occurrenceKey,
+    generation,
+    ...(voiceScript ? { voiceScript } : {}),
+    output: safeOut,
+  };
 }
 
 /**
  * Evaluates all due scheduled automations for the current minute and executes them
- * sequentially in their configured `job.cwd` (ESTOP-gated). Used by the headless
- * VPS/background daemon ticker (`runner.ts`), the TUI, and `aeolus schedule tick`.
+ * sequentially in their configured `job.cwd` (ESTOP-gated, SQLite atomically claimed).
+ * Used by the headless VPS/background daemon ticker (`runner.ts`), the TUI, and `aeolus schedule tick`.
  */
 export async function tickDueSchedules(
   options: {
     filePath?: string;
+    ledgerPath?: string;
     estopPath?: string;
     runner?: ScheduleCommandRunner;
     customExecutor?: ScheduleCustomExecutor;
     now?: Date;
+    slotUtc?: string;
+    scope?: string;
+    profile?: string;
+    owner?: string;
+    destination?: string;
+    briefingDir?: string;
     onRun?: (result: AutomationRunResult) => void;
   } = {},
 ): Promise<AutomationRunResult[]> {
   const filePath = options.filePath ?? SCHEDULES_FILE_PATH;
-  const due = getDueSchedules(loadSchedules(filePath), options.now ?? new Date());
+  const now = options.now ?? new Date();
+  const slotUtc = options.slotUtc ?? computeScheduleSlotUtc(now);
+  const due = getDueSchedules(loadSchedules(filePath), now);
   const results: AutomationRunResult[] = [];
   for (const job of due) {
     const res = await runScheduledAutomation(job, {
       filePath,
+      ledgerPath: options.ledgerPath,
       estopPath: options.estopPath,
       runner: options.runner,
       customExecutor: options.customExecutor,
+      now,
+      slotUtc,
+      scope: options.scope,
+      profile: options.profile,
+      owner: options.owner,
+      destination: options.destination,
+      briefingDir: options.briefingDir,
     });
+    if (res.skippedDuplicate || res.outcome === "skipped_paused") {
+      continue;
+    }
     results.push(res);
     options.onRun?.(res);
   }
