@@ -4407,6 +4407,9 @@ export class TelegramGateway {
         }
         const stepped = await executeMissionStep(outcome.needsStep, {
           dir,
+          admission: {
+            currentWorkspace: snap.cwd,
+          },
           invokeStep: async (prompt) => {
             const r = await this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
             return { ok: r.ok, text: r.text, error: r.error };

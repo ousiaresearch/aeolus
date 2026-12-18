@@ -875,6 +875,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             quota: mSnap.quota,
             modelId: mSnap.currentModelId,
             upperOverrideBps: [300, 100],
+            currentWorkspace: mSnap.cwd,
           },
           invokeStep: async (prompt) => {
             const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });

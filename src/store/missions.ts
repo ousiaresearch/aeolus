@@ -17,6 +17,7 @@ import {
   type AdmissionLease,
 } from "./admission.js";
 import type { FirstPartyQuotaSnapshot } from "./quota.js";
+import type { ResumeClass } from "./runLedger.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 import { createWorktree, removeWorktree } from "./worktree.js";
@@ -74,6 +75,12 @@ export interface MissionRecord {
   pendingOperatorReply?: string;
   blockerQuestion?: string;
   lastError?: string;
+  /** Safe-resume metadata (B04): class, hold cause, deadline, required permissions & pending receipt. */
+  resumeClass?: ResumeClass;
+  holdCause?: string;
+  resumeDeadlineAt?: string;
+  requiredPermissions?: string[];
+  pendingDeliveryText?: string;
   createdAt: string;
   updatedAt: string;
   completedAt?: string;
@@ -671,6 +678,10 @@ export interface MissionAdmissionOptions {
   profileId?: string;
   upperOverrideBps?: [number | null, number | null];
   enforceAdmission?: boolean;
+  /** Active caller workspace to verify against mission's original workspace (prevents cross-project resume). */
+  currentWorkspace?: string;
+  /** Optional permission verifier re-checked on wake before resuming a step. */
+  checkPermissions?: (required: string[]) => boolean;
 }
 
 export async function executeMissionStep(
@@ -685,8 +696,10 @@ export async function executeMissionStep(
   ok: true;
   mission: MissionRecord;
   checkpoint: MissionCheckpoint;
-} | { ok: false; error: string; heldVerdict?: string }> {
+} | { ok: false; error: string; heldVerdict?: string; needsInput?: boolean }> {
   const dir = opts.dir ?? AEOLUS_DIR;
+  const now = opts.now ?? new Date();
+  const nowMs = now.getTime();
   const all = loadMissions(dir);
   const idx = all.findIndex((m) => m.id === missionId);
   if (idx === -1) return { ok: false, error: `Mission "${missionId}" not found.` };
@@ -695,10 +708,76 @@ export async function executeMissionStep(
     return { ok: false, error: `Mission ${mission.id} is ${mission.status}, not active.` };
   }
 
+  // B04 workspace guard: refuse cross-project execution when active workspace switched
+  const expectedWorkspace = mission.originCwd ?? mission.cwd;
+  if (
+    opts.admission?.currentWorkspace &&
+    expectedWorkspace &&
+    resolve(opts.admission.currentWorkspace) !== resolve(expectedWorkspace)
+  ) {
+    mission.status = "waiting_input";
+    mission.blockerQuestion = `Workspace switched from ${expectedWorkspace} to ${opts.admission.currentWorkspace}. Confirm before resuming.`;
+    mission.holdCause = "workspace_changed";
+    mission.updatedAt = now.toISOString();
+    saveMissions(all, dir);
+    return {
+      ok: false,
+      needsInput: true,
+      error: `Blocked cross-project execution: mission belongs to ${expectedWorkspace}, current workspace is ${opts.admission.currentWorkspace}.`,
+    };
+  }
+
+  // B04 permission guard: re-verify required permissions on wake
+  if (
+    mission.requiredPermissions &&
+    mission.requiredPermissions.length > 0 &&
+    opts.admission?.checkPermissions &&
+    !opts.admission.checkPermissions(mission.requiredPermissions)
+  ) {
+    mission.status = "waiting_input";
+    mission.blockerQuestion = `Required permissions revoked (${mission.requiredPermissions.join(", ")}). Re-authorize to resume.`;
+    mission.holdCause = "permissions_revoked";
+    mission.updatedAt = now.toISOString();
+    saveMissions(all, dir);
+    return {
+      ok: false,
+      needsInput: true,
+      error: `Blocked resume: required permissions revoked (${mission.requiredPermissions.join(", ")}).`,
+    };
+  }
+
+  // B04 resume-class guard: if waking from a prior hold with non-idempotent/opaque resumeClass, require owner input
+  if (
+    mission.holdCause &&
+    (mission.resumeClass === "opaque_prompt" || mission.resumeClass === "external_side_effect")
+  ) {
+    mission.status = "waiting_input";
+    mission.blockerQuestion = `Mission step has resumeClass="${mission.resumeClass}" after hold (${mission.holdCause}); confirm before retrying.`;
+    mission.updatedAt = now.toISOString();
+    saveMissions(all, dir);
+    return {
+      ok: false,
+      needsInput: true,
+      error: `Mission requires owner input before replaying "${mission.resumeClass}" step.`,
+    };
+  }
+
+  // B04 deadline guard: expire mission step if resume deadline passed
+  if (mission.resumeDeadlineAt && Date.parse(mission.resumeDeadlineAt) < nowMs) {
+    mission.status = "cancelled";
+    mission.holdCause = "deadline_passed";
+    mission.lastError = "Expired past resume deadline";
+    mission.updatedAt = now.toISOString();
+    saveMissions(all, dir);
+    return {
+      ok: false,
+      error: "Mission expired past resume deadline.",
+    };
+  }
+
   // Unified checkpoint admission gate (B03) — stops mid-mission if ESTOP or quota/reserve holds
   let stepLease: AdmissionLease | undefined;
   if (opts.admission && (opts.admission.enforceAdmission || opts.admission.quota !== undefined || opts.admission.estopActive)) {
-    const nowMs = (opts.now ?? new Date()).getTime();
     const adm = admitBackgroundWork({
       routineId: `mission:${mission.id}`,
       routineRevision: `step-${mission.currentStep + 1}`,
@@ -714,6 +793,10 @@ export async function executeMissionStep(
       nowMs,
     });
     if (!adm.allow) {
+      // Persist hold cause on mission so restart + refresh resumes cleanly at the next safe step
+      mission.holdCause = adm.verdict;
+      mission.updatedAt = now.toISOString();
+      saveMissions(all, dir);
       return {
         ok: false,
         heldVerdict: adm.verdict,
@@ -743,7 +826,6 @@ export async function executeMissionStep(
     });
   }
   const durationMs = Math.max(0, Date.now() - startedAt);
-  const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
 
   // Reload to preserve any operator pause/cancel that happened while step was running
@@ -779,6 +861,7 @@ export async function executeMissionStep(
     fresh.currentStep += 1;
     fresh.consecutiveFailures = 0;
     fresh.lastError = undefined;
+    fresh.holdCause = undefined;
     fresh.pendingOperatorReply = undefined;
     if (parsed.plan) fresh.plan = parsed.plan;
 

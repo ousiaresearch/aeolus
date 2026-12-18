@@ -859,6 +859,7 @@ async function main() {
     if (!res.ok) process.exit(1);
     if (res.needsStep) {
       const stepped = await executeMissionStep(res.needsStep, {
+        admission: { currentWorkspace: opts.cwd },
         invokeStep: createWarmMissionExecutor({ sandbox: true }),
       });
       if (stepped.ok) {
