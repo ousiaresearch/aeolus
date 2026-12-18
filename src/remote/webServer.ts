@@ -865,11 +865,17 @@ export function createMobileWebFetchHandler(opts: {
         }
         if (constantTimeTokenEqual(queryToken, opts.token)) {
           authLimiter.reset(ipKey);
+          const safeParams = new URLSearchParams();
+          const tParam = url.searchParams.get("theme");
+          if (tParam === "dark" || tParam === "paper") safeParams.set("theme", tParam);
+          const sParam = url.searchParams.get("sheet");
+          if (sParam && /^[a-z0-9_-]{1,24}$/i.test(sParam)) safeParams.set("sheet", sParam);
+          const cleanLoc = safeParams.toString() ? `${url.pathname}?${safeParams.toString()}` : url.pathname;
           return wrap(
             new Response(null, {
               status: 302,
               headers: {
-                Location: url.pathname,
+                Location: cleanLoc,
                 "Set-Cookie": buildAuthCookieHeader(opts.token, req, url),
                 "Cache-Control": "no-store",
               },

@@ -466,7 +466,7 @@ describe("Wave 4 — Shared Vision (Look) & Sandboxed Live Stage", () => {
     expect(body).toContain("<h1>Phase Study</h1>");
     expect(body).not.toContain("cdn.evil");
 
-    // 6. Direct readStageItemContent check + PWA Look camera & Stage markup present
+    // 6. Direct readStageItemContent check + PWA Look camera & Stage markup + JS syntax check
     expect(readStageItemContent(reg.item!.id, { dir, workspaceDir: ws }).ok).toBe(true);
     const pwaHtml = buildMobileAppHtml();
     expect(pwaHtml).toContain('id="cameraInput"');
@@ -474,5 +474,10 @@ describe("Wave 4 — Shared Vision (Look) & Sandboxed Live Stage", () => {
     expect(pwaHtml).toContain('id="lookBtn"');
     expect(pwaHtml).toContain('data-sheet="stage"');
     expect(pwaHtml).toContain('sandbox", "allow-scripts"');
+    const scripts = [...pwaHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    expect(scripts.length).toBeGreaterThanOrEqual(2);
+    for (const m of scripts) {
+      expect(() => new Function(m[1]!)).not.toThrow();
+    }
   });
 });

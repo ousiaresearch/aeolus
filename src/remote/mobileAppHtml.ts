@@ -549,6 +549,7 @@ export function buildMobileAppHtml(): string {
 (() => {
   const qs = new URLSearchParams(location.search);
   let urlToken = qs.get("token");
+  const initialSheet = qs.get("sheet") || "";
   if (urlToken) {
     history.replaceState({}, "", location.pathname);
   }
@@ -707,11 +708,13 @@ export function buildMobileAppHtml(): string {
     headBtns.style.display = "inline-flex";
     headBtns.style.gap = "6px";
 
+    const SPEAKER_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>';
     const speakBtn = document.createElement("button");
     speakBtn.className = "copy-btn";
     speakBtn.type = "button";
-    speakBtn.textContent = "🔊";
+    speakBtn.innerHTML = SPEAKER_SVG;
     speakBtn.title = "Play voice reply";
+    speakBtn.setAttribute("aria-label", "Play voice reply");
     speakBtn.style.display = "none";
     if (m.role === "assistant") headBtns.appendChild(speakBtn);
 
@@ -773,7 +776,7 @@ export function buildMobileAppHtml(): string {
       try { URL.revokeObjectURL(activeVoiceUrl); } catch {}
       activeVoiceUrl = null;
     }
-    const prevLabel = btn ? btn.textContent : "🔊";
+    const prevHtml = btn ? btn.innerHTML : "";
     if (btn) { btn.disabled = true; btn.textContent = "…"; }
     try {
       const res = await fetch("/api/voice/speak", {
@@ -803,7 +806,7 @@ export function buildMobileAppHtml(): string {
     } catch {
       showToast("Could not play voice audio");
     } finally {
-      if (btn) { btn.disabled = false; btn.textContent = prevLabel; }
+      if (btn) { btn.disabled = false; btn.innerHTML = prevHtml; }
     }
   }
 
@@ -1768,7 +1771,7 @@ export function buildMobileAppHtml(): string {
       if (queryText) {
         const hits = data.hits || [];
         if (!hits.length) {
-          appendSheetNote(sc, "No matches for \"" + escHtml(queryText) + "\".");
+          appendSheetNote(sc, 'No matches for "' + escHtml(queryText) + '".');
           return;
         }
         for (const h of hits) {
@@ -2196,14 +2199,6 @@ export function buildMobileAppHtml(): string {
     });
     sc.appendChild(pre);
 
-    const dlBtn = document.createElement("a");
-    dlBtn.className = "btn";
-    dlBtn.textContent = "⬇ Download .md";
-    dlBtn.href = "/api/artifact/download?name=" + encodeURIComponent(artifact.name);
-    dlBtn.download = artifact.name;
-    dlBtn.style.textDecoration = "none";
-    actions.appendChild(dlBtn);
-
     if ((artifact.comments || []).length) {
       const cBox = document.createElement("div");
       cBox.style.cssText = "margin-top:8px;padding:6px 8px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-size:12px";
@@ -2607,6 +2602,9 @@ export function buildMobileAppHtml(): string {
   };
 
   connect();
+  if (initialSheet && ["stage", "sparks", "gaze", "chemistry", "deck", "about"].includes(initialSheet)) {
+    setTimeout(() => openSheet(initialSheet), 500);
+  }
 })();
 </script>
 </body>
