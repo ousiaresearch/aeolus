@@ -32,6 +32,19 @@ export const SECRET_RELATIVE_FILES = new Set([
 
 export const SECRET_RELATIVE_DIRS = new Set(["pairing"]);
 
+/**
+ * Operational & raw cost/run history files excluded from portable backups by default (B06).
+ * Opt in explicitly via `includeRawHistory: true` if full local forensic state is desired.
+ */
+export const RAW_HISTORY_RELATIVE_FILES = new Set([
+  "routine-cost.db",
+  "run-ledger.db",
+  "routine-inputs.db",
+  "work-dismissals.json",
+]);
+
+export const RAW_HISTORY_RELATIVE_DIRS = new Set(["scopes"]);
+
 export const TRANSIENT_RELATIVE_NAMES = new Set([
   "remote-daemon.json",
   "remote-daemon.pid",
@@ -122,6 +135,7 @@ function readSqliteSnapshotBytes(dbPath: string): Uint8Array {
 function collectBackupEntries(
   profileDir: string,
   includeSecrets: boolean,
+  includeRawHistory = false,
 ): { entries: BackupManifestEntry[]; skippedSecrets: string[] } {
   const absRoot = resolve(profileDir);
   const entries: BackupManifestEntry[] = [];
@@ -136,6 +150,14 @@ function collectBackupEntries(
       const topSeg = rel.split("/")[0]!;
 
       if (TRANSIENT_RELATIVE_NAMES.has(topSeg) || TRANSIENT_RELATIVE_NAMES.has(name)) continue;
+      if (
+        !includeRawHistory &&
+        (RAW_HISTORY_RELATIVE_DIRS.has(topSeg) ||
+          RAW_HISTORY_RELATIVE_FILES.has(rel) ||
+          RAW_HISTORY_RELATIVE_FILES.has(name))
+      ) {
+        continue;
+      }
       // Skip SQLite WAL/SHM sidecars (we snapshot main .db via VACUUM INTO!)
       if (name.endsWith(".db-wal") || name.endsWith(".db-shm") || name.endsWith(".sqlite-wal") || name.endsWith(".sqlite-shm")) {
         continue;
@@ -224,13 +246,15 @@ export function exportEncryptedBackup(opts: {
   passphrase: string;
   dir?: string;
   includeSecrets?: boolean;
+  includeRawHistory?: boolean;
 }): BackupExportResult {
   if (!opts.passphrase || opts.passphrase.length < 8) {
     return { ok: false, error: "Backup passphrase must be at least 8 characters." };
   }
   const dir = opts.dir ?? AEOLUS_DIR;
   const includeSecrets = Boolean(opts.includeSecrets);
-  const { entries, skippedSecrets } = collectBackupEntries(dir, includeSecrets);
+  const includeRawHistory = Boolean(opts.includeRawHistory);
+  const { entries, skippedSecrets } = collectBackupEntries(dir, includeSecrets, includeRawHistory);
   const payload: BackupBundlePayload = {
     schemaVersion: 1,
     createdAt: new Date().toISOString(),
