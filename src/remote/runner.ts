@@ -29,6 +29,7 @@ import { dispatchFlowEvent, type FlowEventPayload } from "../store/flows.js";
 import { syncRecallSources } from "../store/deepRecall.js";
 import { runFleetCouncil } from "../store/fleetCouncil.js";
 import { resolveAutopilotBackgroundGate } from "../store/quotaAutopilot.js";
+import { admitBackgroundWork, settleAdmissionLease } from "../store/admission.js";
 import { tickAmbientGaze } from "../store/ambientGaze.js";
 import { DiscordGateway } from "./discord.js";
 import { RemoteAcpBridge } from "./acpBridge.js";
@@ -599,9 +600,14 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
   const triggerFlows = async (event: FlowEventPayload) => {
     try {
       const dir = bridge.getOnboardingDir();
+      const flowSnap = bridge.getSnapshot();
       await dispatchFlowEvent(event, {
         dir,
         estopActive: isEstopActive(),
+        admission: {
+          quota: flowSnap.quota,
+          modelId: flowSnap.currentModelId,
+        },
         executors: {
           notify: async (m) => {
             await notifyAllGateways(m);
@@ -751,28 +757,68 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
               pFile && isWithinQuietHours(now, pFile.config.quietHours, pFile.config.timezone),
             );
             if (!inQuiet) {
-              const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
-              const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
-              if (wRes.ok && !wRes.silent && wRes.text) {
-                console.log(`[watch] delivered triage alert for ${watchReport.events.length} event(s)`);
-                await notifyAllGateways(wRes.text);
+              const wSnap = bridge.getSnapshot();
+              const wAdm = admitBackgroundWork({
+                routineId: "watch_triage",
+                entryPath: "watch_triage",
+                dir,
+                modelId: wSnap.currentModelId,
+                quota: wSnap.quota,
+                estop: isEstopActive(),
+                upperOverrideBps: [200, 100],
+              });
+              if (!wAdm.allow) {
+                console.log(`[watch] triage held (${wAdm.verdict}): ${wAdm.reason}`);
+              } else {
+                const prompt = buildWatchAlertPulsePrompt(watchReport.events, { inQuietHours: false });
+                const wRes = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 90_000 });
+                if (wAdm.lease) {
+                  settleAdmissionLease(wAdm.lease, {
+                    outcome: wRes.ok ? "completed" : "failed",
+                    postQuota: bridge.getSnapshot().quota,
+                  });
+                }
+                if (wRes.ok && !wRes.silent && wRes.text) {
+                  console.log(`[watch] delivered triage alert for ${watchReport.events.length} event(s)`);
+                  await notifyAllGateways(wRes.text);
+                }
               }
             } else {
               const urgentEvents = watchReport.events.filter((e) => e.urgent);
               const urgentGate = canDeliverUrgentInQuietHours(pFile, now);
               if (urgentEvents.length > 0 && urgentGate.allowed) {
-                const prompt = buildWatchAlertPulsePrompt(urgentEvents, {
-                  inQuietHours: true,
-                  allowUrgentBreakGlass: true,
+                const wSnap = bridge.getSnapshot();
+                const wAdm = admitBackgroundWork({
+                  routineId: "watch_triage_urgent",
+                  entryPath: "watch_triage",
+                  dir,
+                  modelId: wSnap.currentModelId,
+                  quota: wSnap.quota,
+                  estop: isEstopActive(),
+                  upperOverrideBps: [200, 100],
                 });
-                const wRes = await bridge.runProactiveCheckIn(prompt, {
-                  timeoutMs: 90_000,
-                  requireUrgent: true,
-                });
-                if (wRes.ok && !wRes.silent && wRes.text) {
-                  recordUrgentBreakGlassDelivery(urgentGate.localDate, wRes.text, dir, now);
-                  console.log(`[watch] 🚨 delivered urgent quiet-hours alert`);
-                  await notifyAllGateways(wRes.text);
+                if (!wAdm.allow) {
+                  console.log(`[watch] urgent triage held (${wAdm.verdict}): ${wAdm.reason}`);
+                } else {
+                  const prompt = buildWatchAlertPulsePrompt(urgentEvents, {
+                    inQuietHours: true,
+                    allowUrgentBreakGlass: true,
+                  });
+                  const wRes = await bridge.runProactiveCheckIn(prompt, {
+                    timeoutMs: 90_000,
+                    requireUrgent: true,
+                  });
+                  if (wAdm.lease) {
+                    settleAdmissionLease(wAdm.lease, {
+                      outcome: wRes.ok ? "completed" : "failed",
+                      postQuota: bridge.getSnapshot().quota,
+                    });
+                  }
+                  if (wRes.ok && !wRes.silent && wRes.text) {
+                    recordUrgentBreakGlassDelivery(urgentGate.localDate, wRes.text, dir, now);
+                    console.log(`[watch] 🚨 delivered urgent quiet-hours alert`);
+                    await notifyAllGateways(wRes.text);
+                  }
                 }
               }
             }
@@ -820,10 +866,16 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
 
       // 1.5 Autonomous Missions multi-step background runner (respects ESTOP & yields to live user chat)
       try {
+        const mSnap = bridge.getSnapshot();
         const missionTick = await tickDueMissions({
           dir,
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
+          admission: {
+            quota: mSnap.quota,
+            modelId: mSnap.currentModelId,
+            upperOverrideBps: [300, 100],
+          },
           invokeStep: async (prompt) => {
             const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
             return { ok: r.ok, text: r.text, error: r.error };
@@ -865,10 +917,14 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
 
       // 2. Scheduled cadence proactive presence check-in
       try {
+        const pSnap = bridge.getSnapshot();
         const res = await runProactivePresenceTick({
           dir,
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
+          quota: pSnap.quota,
+          modelId: pSnap.currentModelId,
+          upperOverrideBps: [200, 100],
           invokeCheckIn: (pulsePrompt) =>
             bridge.runProactiveCheckIn(pulsePrompt, {
               timeoutMs: 90_000,
@@ -898,6 +954,8 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
           dir,
           estopActive: isEstopActive(),
           bridgeBusy: bridge.isBusy(),
+          quota: snap.quota,
+          upperOverrideBps: [200, 100],
         });
         if (dreamRes.ran && dreamRes.result?.changed) {
           console.log(`[dream] ${dreamRes.result.message}`);

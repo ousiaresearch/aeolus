@@ -253,6 +253,116 @@ export class RoutineCostStore {
   }
 
   /**
+   * Executes a synchronous read+write sequence inside a single `BEGIN IMMEDIATE`
+   * transaction with SQLITE_BUSY retries so concurrent profiles or jobs racing for
+   * capacity observe each other's pending commitments atomically.
+   */
+  runAtomic<T>(fn: () => T): T {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      try {
+        this.db.exec("BEGIN IMMEDIATE");
+        lastErr = undefined;
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!/SQLITE_BUSY|database is locked/i.test(msg) || attempt === 7) {
+          throw err;
+        }
+        lastErr = err;
+        Bun.sleepSync(10 + attempt * 10);
+      }
+    }
+    if (lastErr) throw lastErr;
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // ignore
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Checks whether a parent run is already recorded in this cost ledger.
+   * Used inside atomic admission transactions to avoid double-booking child costs.
+   */
+  hasRun(runId: string): boolean {
+    return Boolean(
+      this.db
+        .query<{ run_id: string }, [string]>("SELECT run_id FROM routine_cost_runs WHERE run_id = ?")
+        .get(runId),
+    );
+  }
+
+  /**
+   * Inserts a pending spend row WITHOUT starting its own transaction — caller must hold `runAtomic`.
+   */
+  insertPendingSpendInTx(input: PendingSpendInput): { committed: boolean; duplicate?: boolean } {
+    const scope = (input.scope || "default").trim();
+    const profile = (input.profile || "default").trim();
+    const effort = (input.effort || "default").trim();
+    const band: InputSizeBand = input.inputSizeBand ?? "medium";
+    const weekKey = input.weekKey ?? input.beforeResetWeekly ?? "current-week";
+    const startedAt = input.startedAtMs ?? Date.now();
+
+    if (this.hasRun(input.runId)) {
+      return { committed: false, duplicate: true };
+    }
+
+    let est5h = Math.max(0, Math.round(input.estimated5hBps));
+    let estWeekly = Math.max(0, Math.round(input.estimatedWeeklyBps));
+    if (input.parentRunId && this.hasRun(input.parentRunId)) {
+      est5h = 0;
+      estWeekly = 0;
+    }
+
+    this.db
+      .query(
+        `INSERT INTO routine_cost_runs (
+          run_id, scope, profile, routine_id, routine_revision, pool,
+          effective_model, effort, input_size_band, parent_run_id, week_key,
+          estimated_5h_bps, estimated_weekly_bps, before_5h_bps, before_weekly_bps,
+          before_reset_5h, before_reset_weekly, sample_class, settled, started_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unsettled', 0, ?)`,
+      )
+      .run(
+        input.runId,
+        scope,
+        profile,
+        input.routineId,
+        input.routineRevision,
+        input.pool,
+        input.effectiveModel,
+        effort,
+        band,
+        input.parentRunId ?? null,
+        weekKey,
+        est5h,
+        estWeekly,
+        input.before5hBps,
+        input.beforeWeeklyBps,
+        input.beforeReset5h ?? null,
+        input.beforeResetWeekly ?? null,
+        startedAt,
+      );
+    return { committed: true };
+  }
+
+  /** Removes a pending commitment if a run aborted before dispatch (never removes settled runs). */
+  abortUnstartedCommitment(runId: string): boolean {
+    const res = this.db
+      .query("DELETE FROM routine_cost_runs WHERE run_id = ? AND settled = 0")
+      .run(runId);
+    return res.changes > 0;
+  }
+
+  /**
    * Reserves estimated spend in SQLite when a run is admitted.
    * Child runs whose parent_run_id is already booked do NOT double-book capacity.
    */

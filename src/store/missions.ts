@@ -11,6 +11,12 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
+import {
+  admitBackgroundWork,
+  settleAdmissionLease,
+  type AdmissionLease,
+} from "./admission.js";
+import type { FirstPartyQuotaSnapshot } from "./quota.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 import { createWorktree, removeWorktree } from "./worktree.js";
@@ -656,14 +662,30 @@ export function parseMissionStepOutcome(rawOutput: string): {
   };
 }
 
+export interface MissionAdmissionOptions {
+  quota?: FirstPartyQuotaSnapshot | null;
+  modelId?: string;
+  estopActive?: boolean;
+  capacityScope?: string;
+  baseDir?: string;
+  profileId?: string;
+  upperOverrideBps?: [number | null, number | null];
+  enforceAdmission?: boolean;
+}
+
 export async function executeMissionStep(
   missionId: string,
   opts: {
     dir?: string;
     invokeStep: MissionStepExecutor;
     now?: Date;
+    admission?: MissionAdmissionOptions;
   },
-): Promise<{ ok: true; mission: MissionRecord; checkpoint: MissionCheckpoint } | { ok: false; error: string }> {
+): Promise<{
+  ok: true;
+  mission: MissionRecord;
+  checkpoint: MissionCheckpoint;
+} | { ok: false; error: string; heldVerdict?: string }> {
   const dir = opts.dir ?? AEOLUS_DIR;
   const all = loadMissions(dir);
   const idx = all.findIndex((m) => m.id === missionId);
@@ -671,6 +693,34 @@ export async function executeMissionStep(
   const mission = all[idx]!;
   if (mission.status !== "active") {
     return { ok: false, error: `Mission ${mission.id} is ${mission.status}, not active.` };
+  }
+
+  // Unified checkpoint admission gate (B03) — stops mid-mission if ESTOP or quota/reserve holds
+  let stepLease: AdmissionLease | undefined;
+  if (opts.admission && (opts.admission.enforceAdmission || opts.admission.quota !== undefined || opts.admission.estopActive)) {
+    const nowMs = (opts.now ?? new Date()).getTime();
+    const adm = admitBackgroundWork({
+      routineId: `mission:${mission.id}`,
+      routineRevision: `step-${mission.currentStep + 1}`,
+      entryPath: "mission_step",
+      dir,
+      baseDir: opts.admission.baseDir,
+      capacityScope: opts.admission.capacityScope,
+      profileId: opts.admission.profileId,
+      modelId: opts.admission.modelId ?? "gemini-3-pro",
+      quota: opts.admission.quota ?? null,
+      estop: opts.admission.estopActive === true,
+      upperOverrideBps: opts.admission.upperOverrideBps,
+      nowMs,
+    });
+    if (!adm.allow) {
+      return {
+        ok: false,
+        heldVerdict: adm.verdict,
+        error: `Held at mission checkpoint (${adm.verdict}): ${adm.reason}`,
+      };
+    }
+    stepLease = adm.lease;
   }
 
   const startedAt = Date.now();
@@ -684,6 +734,13 @@ export async function executeMissionStep(
       text: "",
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+  if (stepLease) {
+    settleAdmissionLease(stepLease, {
+      outcome: invokeRes.ok ? "completed" : "failed",
+      postQuota: null,
+      stale: true,
+    });
   }
   const durationMs = Math.max(0, Date.now() - startedAt);
   const now = opts.now ?? new Date();
@@ -813,6 +870,7 @@ export async function tickDueMissions(opts: {
   bridgeBusy: boolean;
   invokeStep: MissionStepExecutor;
   now?: Date;
+  admission?: MissionAdmissionOptions;
 }): Promise<MissionTickResult> {
   const dir = opts.dir ?? AEOLUS_DIR;
   const now = opts.now ?? new Date();
@@ -852,6 +910,9 @@ export async function tickDueMissions(opts: {
     dir,
     invokeStep: opts.invokeStep,
     now,
+    admission: opts.admission
+      ? { ...opts.admission, estopActive: opts.estopActive }
+      : undefined,
   });
   if (!res.ok) {
     return { ran: null, estopPaused: [], skippedReason: "none_due" };

@@ -3,6 +3,11 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { writeTextAtomic } from "../setup/configBackup.js";
 import { AEOLUS_DIR } from "./discovery.js";
+import {
+  admitBackgroundWork,
+  settleAdmissionLease,
+  type AdmissionRequest,
+} from "./admission.js";
 import { isContainedInDir, scanPromptSecurity, type AnchorMessageInput } from "./memory.js";
 import { resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
 import { redactSecrets } from "./redact.js";
@@ -393,6 +398,13 @@ export async function runDreamSparkCuriosity(
     now?: Date;
     force?: boolean;
     quota?: FirstPartyQuotaSnapshot | null;
+    estopActive?: boolean;
+    parentRunId?: string | null;
+    capacityScope?: string;
+    baseDir?: string;
+    profileId?: string;
+    upperOverrideBps?: [number | null, number | null];
+    enforceAdmission?: boolean;
     runCommand?: (args: string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>;
   },
 ): Promise<DreamSparkCuriosityResult> {
@@ -412,6 +424,34 @@ export async function runDreamSparkCuriosity(
   const memoryText = existsSync(memoryPath) ? readFileSync(memoryPath, "utf8").slice(0, 1400) : "";
   const proofGate = canMaterializeSparkProof(dir, now, isCompanion);
   const auxModel = resolveAuxiliaryModel({ quota: opts?.quota });
+
+  // Unified launch-boundary admission gate (B03) — when quota/admission context is provided or ESTOP is active
+  let admissionLease: ReturnType<typeof admitBackgroundWork>["lease"];
+  if (opts?.enforceAdmission || opts?.estopActive || opts?.quota !== undefined || opts?.parentRunId) {
+    const admReq: AdmissionRequest = {
+      routineId: "dream_spark",
+      entryPath: "dream_spark",
+      dir,
+      baseDir: opts?.baseDir,
+      capacityScope: opts?.capacityScope,
+      profileId: opts?.profileId,
+      parentRunId: opts?.parentRunId ?? null,
+      modelId: auxModel,
+      quota: opts?.quota ?? null,
+      estop: opts?.estopActive === true,
+      upperOverrideBps: opts?.upperOverrideBps,
+      nowMs: now.getTime(),
+    };
+    const decision = admitBackgroundWork(admReq);
+    if (!decision.allow) {
+      return {
+        ok: true,
+        created: false,
+        reason: `Held by admission (${decision.verdict}): ${decision.reason}`,
+      };
+    }
+    admissionLease = decision.lease;
+  }
 
   const recentSnippet = messages
     .slice(-10)
@@ -455,6 +495,13 @@ export async function runDreamSparkCuriosity(
     SPARK_CURIOSITY_SCHEMA,
     prompt,
   ]);
+  if (admissionLease) {
+    settleAdmissionLease(admissionLease, {
+      outcome: out.exitCode === 0 ? "completed" : "failed",
+      postQuota: null,
+      stale: true,
+    });
+  }
   if (out.exitCode !== 0) {
     return { ok: false, created: false, reason: `Curiosity step unavailable (exit ${out.exitCode})` };
   }

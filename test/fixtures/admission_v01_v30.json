@@ -1,0 +1,1357 @@
+{
+  "scope": "Synthetic admission examples for the proposed planner. Not captured account data. Not product pass results.",
+  "units": "Integer basis points of the relevant provider window; 100 = one percentage point. Window vectors are [5h, weekly]. Dual-window pool only in these fixtures. Upper = conservative cost estimate (or explicit envelope). Margin is a remaining-balance cushion, not extra weekly spend.",
+  "preconditions": "Request identity and permissions validated. Unknown effects require reconciliation. committed = not yet reflected in latest balance. weeklyPromised = corresponding unaccounted charges against the background policy cap. Do not subtract the same completed spend again from remaining. Local = proven non-inference action, never an arbitrary shell or plugin. Interactive = genuine owner turn only.",
+  "cases": [
+    {
+      "id": "V01",
+      "name": "One routine fits before the protected session",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run"
+    },
+    {
+      "id": "V02",
+      "name": "Larger job would consume the protected five-hour balance",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          1200,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:5h"
+    },
+    {
+      "id": "V03",
+      "name": "Weekly low despite ample short window",
+      "inputs": {
+        "remaining": [
+          8000,
+          300
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:weekly"
+    },
+    {
+      "id": "V04",
+      "name": "Five-hour low despite ample weekly window",
+      "inputs": {
+        "remaining": [
+          300,
+          8000
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          0,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:5h"
+    },
+    {
+      "id": "V05",
+      "name": "Limit exactly met after buffer",
+      "inputs": {
+        "remaining": [
+          6700,
+          1800
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run"
+    },
+    {
+      "id": "V06",
+      "name": "One basis point short, even if display rounds up",
+      "inputs": {
+        "remaining": [
+          6699,
+          1800
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:5h"
+    },
+    {
+      "id": "V07",
+      "name": "Required indicator malformed",
+      "inputs": {
+        "remaining": [
+          null,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": false,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:unknown"
+    },
+    {
+      "id": "V08",
+      "name": "Weekly telemetry missing for a known dual-window plan",
+      "inputs": {
+        "remaining": [
+          7200,
+          null
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": false,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:unknown"
+    },
+    {
+      "id": "V09",
+      "name": "Cannot pre-spend a future reset",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": true,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:unknown"
+    },
+    {
+      "id": "V10",
+      "name": "Data beyond freshness horizon",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": true,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:unknown"
+    },
+    {
+      "id": "V11",
+      "name": "First run has no cost ceiling or clean history",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          null,
+          null
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:unknown"
+    },
+    {
+      "id": "V12",
+      "name": "Weekly autonomous budget is distinct from weekly balance",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1801,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:budget"
+    },
+    {
+      "id": "V13",
+      "name": "Budget equality allowed",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1800,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run"
+    },
+    {
+      "id": "V14",
+      "name": "Another profile has already committed capacity",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          600,
+          200
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 200,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:5h"
+    },
+    {
+      "id": "V15",
+      "name": "Another profile has claimed the last weekly budget",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          50,
+          250
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1600,
+        "weeklyPromised": 250,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:budget"
+    },
+    {
+      "id": "V16",
+      "name": "Second trigger for the same occurrence",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": true,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "skip:duplicate"
+    },
+    {
+      "id": "V17",
+      "name": "Unknown prior effect cannot auto-replay",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": true,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "reconcile"
+    },
+    {
+      "id": "V18",
+      "name": "No validated input change; no inference required",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": false,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "skip:unchanged"
+    },
+    {
+      "id": "V19",
+      "name": "Cache expired; revalidate inputs before using no-change",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": false,
+        "changeOnly": true,
+        "cacheExpired": true,
+        "enabled": true
+      },
+      "expected": "refresh:inputs"
+    },
+    {
+      "id": "V20",
+      "name": "Validated mechanical job needs no model quota",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "local",
+        "dataOK": false,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run:local"
+    },
+    {
+      "id": "V21",
+      "name": "Human turn bypasses budget, never emergency stop",
+      "inputs": {
+        "remaining": [
+          100,
+          100
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": true,
+        "resetPending": false,
+        "estop": false,
+        "mode": "interactive",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run:interactive"
+    },
+    {
+      "id": "V22",
+      "name": "Emergency stop before mechanical execution",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": true,
+        "mode": "local",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "stop"
+    },
+    {
+      "id": "V23",
+      "name": "Cancel or disable while held",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": false
+      },
+      "expected": "stop"
+    },
+    {
+      "id": "V24",
+      "name": "Unchanged inputs cannot suppress a clock-driven reminder",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "local",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": false,
+        "changeOnly": false,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run:local"
+    },
+    {
+      "id": "V25",
+      "name": "After a real short-window reset, weekly limit still applies",
+      "inputs": {
+        "remaining": [
+          10000,
+          1680
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:weekly"
+    },
+    {
+      "id": "V26",
+      "name": "After capacity returns, recheck all windows and allow",
+      "inputs": {
+        "remaining": [
+          10000,
+          4100
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run"
+    },
+    {
+      "id": "V27",
+      "name": "Budget cannot exempt a nested background call",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          200,
+          40
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1980,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:budget"
+    },
+    {
+      "id": "V28",
+      "name": "Releasing the reservation makes a larger job eligible",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          0,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          1200,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "run"
+    },
+    {
+      "id": "V29",
+      "name": "Weekly session reserve is independently enforced",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          3400
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": false,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": true,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "hold:weekly"
+    },
+    {
+      "id": "V30",
+      "name": "Stale quota does not prevent a proven no-op",
+      "inputs": {
+        "remaining": [
+          7200,
+          3600
+        ],
+        "floor": [
+          1500,
+          1500
+        ],
+        "reserve": [
+          6000,
+          0
+        ],
+        "committed": [
+          0,
+          0
+        ],
+        "upper": [
+          600,
+          200
+        ],
+        "margin": [
+          100,
+          100
+        ],
+        "weeklyBudget": 2000,
+        "weeklySpent": 1200,
+        "weeklyPromised": 0,
+        "stale": true,
+        "resetPending": false,
+        "estop": false,
+        "mode": "background",
+        "dataOK": true,
+        "unknownOutcome": false,
+        "duplicate": false,
+        "changed": false,
+        "changeOnly": true,
+        "cacheExpired": false,
+        "enabled": true
+      },
+      "expected": "skip:unchanged"
+    }
+  ]
+}

@@ -3,6 +3,13 @@ import { join } from "node:path";
 import { writeTextAtomic } from "../setup/configBackup.js";
 import { getAgentTypeSpec } from "./agentTypes.js";
 import { AEOLUS_DIR } from "./discovery.js";
+import {
+  admitBackgroundWork,
+  settleAdmissionLease,
+  type AdmissionLease,
+  type AdmissionRequest,
+} from "./admission.js";
+import type { FirstPartyQuotaSnapshot } from "./quota.js";
 import { buildProactiveJournalCue } from "./journal.js";
 import { compactIdleAgyConversations, type AgyCompactResult } from "./agyConversations.js";
 import { fetchUpcomingCalendarAgenda } from "./mcpToolsServer.js";
@@ -1031,6 +1038,13 @@ export async function runProactivePresenceTick(opts: {
   bridgeBusy?: boolean;
   force?: boolean;
   defaultMode?: string;
+  quota?: FirstPartyQuotaSnapshot | null;
+  modelId?: string;
+  capacityScope?: string;
+  baseDir?: string;
+  profileId?: string;
+  upperOverrideBps?: [number | null, number | null];
+  enforceAdmission?: boolean;
   invokeCheckIn: (pulsePrompt: string) => Promise<{
     ok: boolean;
     silent: boolean;
@@ -1082,6 +1096,35 @@ export async function runProactivePresenceTick(opts: {
     };
   }
 
+  // Unified launch-boundary admission check (B03) before any model call
+  let presenceLease: AdmissionLease | undefined;
+  if (opts.enforceAdmission || opts.quota !== undefined) {
+    const adm = admitBackgroundWork({
+      routineId: "proactive_presence",
+      entryPath: "proactive_presence",
+      dir,
+      baseDir: opts.baseDir,
+      capacityScope: opts.capacityScope,
+      profileId: opts.profileId,
+      modelId: opts.modelId ?? "gemini-3-flash",
+      quota: opts.quota ?? null,
+      estop: opts.estopActive === true,
+      upperOverrideBps: opts.upperOverrideBps,
+      nowMs: now.getTime(),
+    });
+    if (!adm.allow) {
+      return {
+        ran: false,
+        delivered: false,
+        silent: true,
+        status: "skipped_disabled",
+        reason: `Held by admission (${adm.verdict}): ${adm.reason}`,
+        text: "",
+      };
+    }
+    presenceLease = adm.lease;
+  }
+
   let calendarAgenda: string | undefined;
   if (getToolSecret("CALENDAR_ICS_URL", { dir })) {
     const cal = await fetchUpcomingCalendarAgenda({ dir, daysAhead: 2, maxEvents: 6 }).catch(
@@ -1099,6 +1142,13 @@ export async function runProactivePresenceTick(opts: {
   });
   try {
     const res = await opts.invokeCheckIn(pulsePrompt);
+    if (presenceLease) {
+      settleAdmissionLease(presenceLease, {
+        outcome: res.ok ? "completed" : "failed",
+        postQuota: null,
+        stale: true,
+      });
+    }
     if (!res.ok) {
       recordProactiveTickOutcome(
         {
@@ -1266,6 +1316,12 @@ export async function runProactiveDreamTick(opts: {
   bridgeBusy?: boolean;
   force?: boolean;
   defaultMode?: string;
+  quota?: FirstPartyQuotaSnapshot | null;
+  capacityScope?: string;
+  baseDir?: string;
+  profileId?: string;
+  upperOverrideBps?: [number | null, number | null];
+  enforceAdmission?: boolean;
   runCommand?: Parameters<typeof runDreamConsolidation>[1] extends infer O
     ? O extends { runCommand?: infer R }
       ? R
@@ -1309,6 +1365,31 @@ export async function runProactiveDreamTick(opts: {
     return { ran: false, reason: decision.reason };
   }
 
+  let dreamLease: AdmissionLease | undefined;
+  if (opts.enforceAdmission || opts.quota !== undefined) {
+    const admReq: AdmissionRequest = {
+      routineId: "dream_consolidation",
+      entryPath: "dream",
+      dir,
+      baseDir: opts.baseDir,
+      capacityScope: opts.capacityScope,
+      profileId: opts.profileId,
+      modelId: opts.auxiliaryModel ?? "gemini-3-flash",
+      quota: opts.quota ?? null,
+      estop: opts.estopActive === true,
+      upperOverrideBps: opts.upperOverrideBps,
+      nowMs: now.getTime(),
+    };
+    const adm = admitBackgroundWork(admReq);
+    if (!adm.allow) {
+      return {
+        ran: false,
+        reason: `Held by admission (${adm.verdict}): ${adm.reason}`,
+      };
+    }
+    dreamLease = adm.lease;
+  }
+
   const result = await runDreamConsolidation(opts.messages, {
     dir,
     backupsDir: opts.backupsDir,
@@ -1318,6 +1399,14 @@ export async function runProactiveDreamTick(opts: {
     runCommand: opts.runCommand,
     auxiliaryModel: opts.auxiliaryModel,
   });
+
+  if (dreamLease) {
+    settleAdmissionLease(dreamLease, {
+      outcome: result.ok ? "completed" : "failed",
+      postQuota: null,
+      stale: true,
+    });
+  }
 
   let compactResult: AgyCompactResult | undefined;
   if (result.ok) {
@@ -1341,6 +1430,13 @@ export async function runProactiveDreamTick(opts: {
           dir,
           agentType: fresh.config.mode,
           now,
+          quota: opts.quota,
+          estopActive: opts.estopActive,
+          parentRunId: dreamLease?.runId ?? null,
+          capacityScope: opts.capacityScope,
+          baseDir: opts.baseDir,
+          profileId: opts.profileId,
+          enforceAdmission: opts.enforceAdmission,
         });
       } catch {
         // non-fatal curiosity pass

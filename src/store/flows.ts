@@ -10,6 +10,12 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
+import {
+  admitBackgroundWork,
+  settleAdmissionLease,
+  type AdmissionLease,
+} from "./admission.js";
+import type { FirstPartyQuotaSnapshot } from "./quota.js";
 import { scanPromptSecurity } from "./memory.js";
 import { redactSecrets } from "./redact.js";
 
@@ -294,6 +300,16 @@ function normalizeActionReturn(
  * Evaluates matching flows for a daemon event with honest tagged outcomes,
  * separate retry delay vs completion cooldown, incident recovery reset, and ESTOP safety.
  */
+export interface FlowAdmissionOptions {
+  quota?: FirstPartyQuotaSnapshot | null;
+  modelId?: string;
+  capacityScope?: string;
+  baseDir?: string;
+  profileId?: string;
+  upperOverrideBps?: [number | null, number | null];
+  enforceAdmission?: boolean;
+}
+
 export async function dispatchFlowEvent(
   event: FlowEventPayload,
   opts: {
@@ -303,6 +319,7 @@ export async function dispatchFlowEvent(
     now?: Date;
     /** Optional default retry delay (seconds) when an action reports busy without specifying retryAfterSec. */
     busyRetryDelaySec?: number;
+    admission?: FlowAdmissionOptions;
   },
 ): Promise<{ triggered: FlowAuditEntry[] }> {
   if (opts.estopActive) return { triggered: [] };
@@ -400,6 +417,45 @@ export async function dispatchFlowEvent(
         } else if (act.kind === "prompt") {
           if (!opts.executors.prompt) {
             res = { status: "missing_executor", error: "Missing prompt executor" };
+          } else if (
+            opts.admission &&
+            (opts.admission.enforceAdmission || opts.admission.quota !== undefined)
+          ) {
+            const adm = admitBackgroundWork({
+              routineId: `flow:${flow.id}`,
+              entryPath: "flow_prompt",
+              dir,
+              baseDir: opts.admission.baseDir,
+              capacityScope: opts.admission.capacityScope,
+              profileId: opts.admission.profileId,
+              modelId: opts.admission.modelId ?? "gemini-3-flash",
+              quota: opts.admission.quota ?? null,
+              estop: opts.estopActive,
+              upperOverrideBps: opts.admission.upperOverrideBps,
+              nowMs,
+            });
+            if (!adm.allow) {
+              res = {
+                status: "busy",
+                error: `Held by admission (${adm.verdict}): ${adm.reason}`,
+                retryAfterSec: 60,
+              };
+            } else {
+              const lease: AdmissionLease | undefined = adm.lease;
+              let promptSucceeded = false;
+              try {
+                res = normalizeActionReturn(await opts.executors.prompt(arg), "done");
+                promptSucceeded = res.status === "completed";
+              } finally {
+                if (lease) {
+                  settleAdmissionLease(lease, {
+                    outcome: promptSucceeded ? "completed" : "failed",
+                    postQuota: null,
+                    stale: true,
+                  });
+                }
+              }
+            }
           } else {
             res = normalizeActionReturn(await opts.executors.prompt(arg), "done");
           }
