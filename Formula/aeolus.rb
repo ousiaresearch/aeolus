@@ -1,28 +1,28 @@
 class Aeolus < Formula
   desc "Open-source workbench for Google Antigravity CLI — Built by Ousia Research"
   homepage "https://github.com/ousiaresearch/aeolus"
-  version "0.2.3"
+  version "0.3.0"
   license "MIT"
 
   on_macos do
     on_arm do
       url "https://github.com/ousiaresearch/aeolus/releases/download/v#{version}/aeolus-darwin-arm64.tar.gz"
-      sha256 "8b837645107e91cfad900588cbd6c390d4549140438c09e8d6c017064b172d2b"
+      sha256 "752111653d42ab165e9940cc42bd3fb599c747d60735d1e2a554202173fc01fc"
     end
     on_intel do
       url "https://github.com/ousiaresearch/aeolus/releases/download/v#{version}/aeolus-darwin-x64.tar.gz"
-      sha256 "6322c03b4ca5c4c3d6d5cc1dcf64398534285e7b769165050162b8926cc5e21b"
+      sha256 "e258b3c201d296343b2a7592c6afb777d2406f5ae62e5bf87bf4d1d0dd26b481"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/ousiaresearch/aeolus/releases/download/v#{version}/aeolus-linux-arm64.tar.gz"
-      sha256 "b409db9dd44e4bce1a59dbd6cc89c7591e21a86258ba8e56d35af52cecc96429"
+      sha256 "24de236bc02c5f71085b3f68c2adc1f54851a4832f560e6d8f69f5285ef60b88"
     end
     on_intel do
       url "https://github.com/ousiaresearch/aeolus/releases/download/v#{version}/aeolus-linux-x64.tar.gz"
-      sha256 "8c026d1fcaebe24d71395a20bd3c3db6490691aeadc658fd6ce2d898d1384852"
+      sha256 "74295959adf9c20cacac300c137d82fe2ae4a697a9685cd1ce6be25ea96044aa"
     end
   end
 
