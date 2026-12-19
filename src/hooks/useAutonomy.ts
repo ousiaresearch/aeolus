@@ -135,8 +135,8 @@ export function useAutonomy({
       ticking = true;
       const now = new Date();
       void tickDueSchedules({
-        now,
         onRun: (res) => {
+          if (res.outcome === "held_quota") return;
           const subId = `sched_${res.job.id}_${now.getTime().toString(36)}`;
           dispatch({
             type: "UPSERT_SUBAGENT",

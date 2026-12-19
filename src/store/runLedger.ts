@@ -120,6 +120,8 @@ export interface RunOccurrence {
 export interface ClaimOccurrenceInput {
   scope?: string;
   profile?: string;
+  /** Legacy identity for deduplication; the stored profile still controls visibility. */
+  keyProfile?: string;
   routineId: string;
   routineRevision?: string;
   /** UTC slot string (e.g. YYYY-MM-DDTHH:MMZ) or explicit trigger/manual request ID. */
@@ -432,7 +434,7 @@ export class RunLedger {
     const profile = (input.profile || "default").trim();
     const occurrenceKey = buildOccurrenceKey({
       scope,
-      profile,
+      profile: input.keyProfile ?? profile,
       routineId: input.routineId,
       slotUtc: input.slotUtc,
       requestId: input.requestId,

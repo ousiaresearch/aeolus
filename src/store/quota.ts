@@ -24,6 +24,8 @@ export interface QuotaGroup {
   buckets: QuotaBucket[];
   fiveHour?: QuotaBucket;
   weekly?: QuotaBucket;
+  /** The source declared contradictory, ambiguous or malformed window identities. */
+  invalidWindows?: true;
 }
 
 export interface FirstPartyQuotaSnapshot {
@@ -213,6 +215,51 @@ export function getBucketRemainingBps(bucket?: Partial<QuotaBucket> | null): num
   return Math.floor(frac * 10_000 + 1e-9);
 }
 
+export function isFreshQuotaTimestamp(fetchedAt: number | undefined, nowMs: number, maxAgeMs: number): fetchedAt is number {
+  return fetchedAt !== undefined && Number.isFinite(fetchedAt) && fetchedAt > 0 &&
+    fetchedAt <= nowMs && nowMs - fetchedAt <= maxAgeMs;
+}
+
+/** An absent deadline is optional; a supplied but invalid one requires a new observation. */
+export function quotaResetDeadlineMs(reset: unknown): number {
+  if (reset === undefined) return Infinity;
+  if (typeof reset !== "string") return -Infinity;
+  // Date.parse alone accepts numbers, partial dates and some impossible dates.
+  const iso = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(reset);
+  if (!iso?.[1]) return -Infinity;
+  const midnight = new Date(`${iso[1]}T00:00:00Z`);
+  if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== iso[1]) return -Infinity;
+  const timestamp = Date.parse(reset);
+  return Number.isFinite(timestamp) ? timestamp : -Infinity;
+}
+
+type QuotaWindow = "5h" | "weekly";
+
+function windowFromBucketId(id: string): QuotaWindow | undefined {
+  const lower = id.toLowerCase();
+  if (lower === "5h" || lower.endsWith("-5h")) return "5h";
+  if (lower === "weekly" || lower.endsWith("-weekly")) return "weekly";
+}
+
+/** Shared window checks, including for snapshots supplied directly rather than parsed from JSON. */
+export function readQuotaGroupWindows(group?: QuotaGroup) {
+  const { fiveHour, weekly } = group ?? {};
+  const matches = (bucket: QuotaBucket | undefined, expected: QuotaWindow) => {
+    if (bucket === undefined) return true;
+    if (!bucket || typeof bucket.id !== "string" || bucket.window !== expected) return false;
+    return (windowFromBucketId(bucket.id) ?? expected) === expected;
+  };
+  const distinct = !fiveHour || !weekly || (fiveHour !== weekly && (!fiveHour.id || fiveHour.id !== weekly.id));
+  const reset5hAt = quotaResetDeadlineMs(fiveHour?.resetTime);
+  const resetWeeklyAt = quotaResetDeadlineMs(weekly?.resetTime);
+  const resetAt = Math.min(reset5hAt, resetWeeklyAt);
+  return {
+    fiveHour, weekly, resetAt, reset5hAt, resetWeeklyAt,
+    valid: Boolean(group && !group.invalidWindows && distinct && matches(fiveHour, "5h") &&
+      matches(weekly, "weekly") && resetAt !== -Infinity),
+  };
+}
+
 /**
  * Parses the JSON stdout emitted by `agy usage --json`.
  * Pure and resilient to leading shell noise lines (e.g. `.zshenv` warnings).
@@ -235,11 +282,11 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
             name?: string;
             description?: string;
             buckets?: Array<{
-              id?: string;
+              id?: unknown;
               name?: string;
-              window?: string;
+              window?: unknown;
               remaining_fraction?: number;
-              reset_time?: string;
+              reset_time?: unknown;
               description?: string;
             }>;
           }>;
@@ -249,7 +296,14 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
 
     const rawGroups = parsed.command?.data?.groups ?? [];
     const groups: QuotaGroup[] = rawGroups.map((g) => {
+      let invalidWindows = false;
       const buckets: QuotaBucket[] = (g.buckets ?? []).map((b) => {
+        const id = typeof b.id === "string" ? b.id : "";
+        const idWindow = windowFromBucketId(id);
+        const badIdentity = (b.id !== undefined && typeof b.id !== "string") ||
+          (b.window !== undefined && (typeof b.window !== "string" || (idWindow !== undefined && b.window !== idWindow)));
+        if (badIdentity) invalidWindows = true;
+        const window = badIdentity ? "unknown" : (typeof b.window === "string" ? b.window : idWindow ?? "unknown");
         const rawFrac = b.remaining_fraction;
         const isValidFrac =
           typeof rawFrac === "number" &&
@@ -258,13 +312,14 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
           rawFrac <= 1;
         const frac = isValidFrac ? rawFrac : null;
         return {
-          id: b.id ?? "",
-          name: b.name ?? b.window ?? "limit",
-          window: b.window ?? (b.id?.includes("5h") ? "5h" : "weekly"),
+          id,
+          name: b.name ?? window,
+          window,
           remainingFraction: frac,
           remainingPct: frac === null ? null : Math.round(frac * 100),
           valid: isValidFrac,
-          resetTime: b.reset_time,
+          // Do not turn a supplied value of the wrong type into an absent field.
+          resetTime: b.reset_time === undefined || typeof b.reset_time === "string" ? b.reset_time : "",
           description: b.description,
         };
       });
@@ -280,23 +335,29 @@ export function parseAgyUsageJson(rawStdout: string, nowMs = Date.now()): FirstP
           if (target.size > 64) break;
         }
       }
+      const short = buckets.filter((b) => b.window === "5h");
+      const weekly = buckets.filter((b) => b.window === "weekly");
       return {
         name: g.name ?? "Unknown Pool",
         pool,
         description: g.description,
         ...(listedModels.length > 0 ? { listedModels } : {}),
         buckets,
-        fiveHour: buckets.find((b) => b.window === "5h" || b.id.endsWith("-5h")),
-        weekly: buckets.find((b) => b.window === "weekly" || b.id.endsWith("-weekly")),
+        fiveHour: short[0],
+        weekly: weekly[0],
+        ...(invalidWindows || short.length > 1 || weekly.length > 1 ? { invalidWindows: true as const } : {}),
       };
     });
 
-    return {
-      fetchedAt: nowMs,
-      groups,
-      gemini: groups.find((g) => g.pool === "gemini"),
-      thirdParty: groups.find((g) => g.pool === "third_party"),
+    const selectPool = (pool: "gemini" | "third_party") => {
+      const matches = groups.filter((group) => group.pool === pool);
+      if (matches.length > 1) {
+        // Do not let input order decide which balance or duplicated window wins.
+        for (const group of matches) group.invalidWindows = true;
+      }
+      return matches[0];
     };
+    return { fetchedAt: nowMs, groups, gemini: selectPool("gemini"), thirdParty: selectPool("third_party") };
   } catch (err) {
     return {
       fetchedAt: nowMs,

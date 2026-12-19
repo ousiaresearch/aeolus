@@ -26,12 +26,13 @@ import {
   type VoiceProviderStatus,
 } from "./voice.js";
 import { loadWatchProbes, type WatchProbe } from "./watchProbes.js";
+import { BRIEFING_PROMPT_TAG, BRIEFING_SCHEDULE_PREFIX, isBriefingSchedule } from "./scheduleSpec.js";
+
+export { BRIEFING_PROMPT_TAG, BRIEFING_SCHEDULE_PREFIX, isBriefingSchedule } from "./scheduleSpec.js";
 
 export type BriefingPeriod = "morning" | "afternoon" | "evening";
 export type BriefingCadence = "daily" | "weekdays";
 
-export const BRIEFING_SCHEDULE_PREFIX = "daily-briefing-";
-export const BRIEFING_PROMPT_TAG = "[AEOLUS_DAILY_BRIEFING]";
 export const BRIEFING_VOICE_FLAG = "[VOICE]";
 
 export interface BriefingScheduleInfo {
@@ -179,13 +180,6 @@ export function parseBriefingTime(
   }
   const formatted = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
   return { hour, minute, formatted };
-}
-
-export function isBriefingSchedule(job: Pick<ScheduledAutomation, "name" | "prompt">): boolean {
-  return (
-    job.name.startsWith(BRIEFING_SCHEDULE_PREFIX) ||
-    job.prompt.includes(BRIEFING_PROMPT_TAG)
-  );
 }
 
 export function isVoiceBriefingSchedule(job: Pick<ScheduledAutomation, "prompt">): boolean {

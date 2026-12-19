@@ -13,6 +13,7 @@ import {
   classifyModelPoolStrict,
   getBucketRemainingBps,
   getBucketRemainingFraction,
+  readQuotaGroupWindows,
   suggestPivotModel,
   type FirstPartyQuotaSnapshot,
   type PivotSuggestion,
@@ -26,14 +27,16 @@ import {
   getEffectiveWeeklyBudgetBps,
   loadReservationPolicy,
   parseHhMm,
-  previewReservationQueue,
   releaseTimedReservation,
   saveTimedReservation,
   setWeeklyBackgroundBudget,
+  validateTimedReservation,
   type ProtectedWindow,
-  type QueuedRoutinePreviewItem,
   type ReservationPool,
+  type ValidatedReservation,
 } from "./reservations.js";
+import { getActiveProfile, resolveCapacityScopePaths } from "./profile.js";
+import { buildQuotaPreview, type QuotaPreviewSources } from "./quotaPreview.js";
 import {
   enableShadowRollout,
   evaluatePilotGate,
@@ -257,8 +260,12 @@ export function evaluateQuotaAutopilot(opts: {
     return holdUnknown(`Held background work: missing ${activePool} quota group.`);
   }
 
-  const hasFiveHourBucket = poolGroup.fiveHour !== undefined;
-  const hasWeeklyBucket = poolGroup.weekly !== undefined;
+  const windows = readQuotaGroupWindows(poolGroup);
+  if (!windows.valid) return holdUnknown(`Held background work: invalid quota window identity or reset deadline for ${activePool} pool.`);
+  if (nowMs >= windows.resetAt) return holdUnknown("Held background work: provider window reset pending observation.");
+
+  const hasFiveHourBucket = windows.fiveHour !== undefined;
+  const hasWeeklyBucket = windows.weekly !== undefined;
   const expected = opts.expectedWindows ?? [];
 
   if (
@@ -269,8 +276,8 @@ export function evaluateQuotaAutopilot(opts: {
     return holdUnknown(`Held background work: required quota window missing for ${activePool} pool.`);
   }
 
-  const fiveHourFraction = hasFiveHourBucket ? getBucketRemainingFraction(poolGroup.fiveHour) : null;
-  const weeklyFraction = hasWeeklyBucket ? getBucketRemainingFraction(poolGroup.weekly) : null;
+  const fiveHourFraction = getBucketRemainingFraction(windows.fiveHour);
+  const weeklyFraction = getBucketRemainingFraction(windows.weekly);
 
   if ((hasFiveHourBucket && fiveHourFraction === null) || (hasWeeklyBucket && weeklyFraction === null)) {
     return {
@@ -466,14 +473,14 @@ export async function resolveAutopilotBackgroundGate(opts: {
 
 export function formatQuotaAutopilotStatus(dir = AEOLUS_DIR, nowMs = Date.now()): string {
   const cfg = loadQuotaAutopilotConfig(dir);
-  const policy = loadReservationPolicy({ dir });
-  const resLines = formatReservationStatusLines(policy, nowMs);
+  const policy = loadReservationPolicy({ dir }, true);
+  const resLines = policy.unreadable ? ["• Reservation policy unreadable; background inference is held until repaired."] : formatReservationStatusLines(policy, nowMs);
   const rollout = loadReserveRollout(dir);
   const gate = evaluatePilotGate(rollout);
   const rolloutLine =
     rollout.stage === "disabled"
-      ? "• Reserve rollout stage: **disabled** (legacy floor mode)"
-      : `• Reserve rollout stage: **${rollout.stage}** (evals: ${rollout.counters.totalEvaluations} · admitted: ${rollout.counters.admitted} · shadow holds: ${rollout.counters.shadowHolds} · enforced holds: ${rollout.counters.enforcedHolds} · pilot gate: ${gate.readyForScopeExpansion ? "READY" : "warming up"})`;
+      ? "• Reserve rollout stage: **disabled** (explicit timed targets and weekly caps still apply)"
+      : `• Reserve rollout stage: **${rollout.stage}** (evals: ${rollout.counters.totalEvaluations} · admitted: ${rollout.counters.admitted} · shadow holds: ${rollout.counters.shadowHolds} · enforced holds: ${rollout.counters.enforcedHolds} · local scope gate: ${gate.readyForScopeExpansion ? "READY" : "warming up"})`;
   return [
     "🔋 **Smart Quota & Pool Autopilot** (first-party `agy` protection)",
     `• Status: **${cfg.enabled ? "ON" : "OFF"}**`,
@@ -560,6 +567,7 @@ function parseReserveCommandTokens(
   protectedWindow: ProtectedWindow;
   dryRun: boolean;
   label?: string;
+  previewToken?: string;
 } | { ok: false; error: string } {
   const positional: string[] = [];
   let date: string | undefined;
@@ -568,13 +576,24 @@ function parseReserveCommandTokens(
   let protectedWindow: ProtectedWindow = "5h";
   let dryRun = false;
   let label: string | undefined;
+  let previewToken: string | undefined;
 
-  for (const tok of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i]!;
+    if (tok === "--preview-token" || tok.startsWith("--preview-token=")) {
+      const value = tok === "--preview-token" ? tokens[++i] : tok.slice("--preview-token=".length);
+      if (previewToken || !value || !/^[0-9a-f]{20}$/.test(value)) {
+        return { ok: false, error: "Preview token is invalid. Use --preview-token=<token> from a fresh dry-run." };
+      }
+      previewToken = value;
+      continue;
+    }
     if (tok === "--dry-run" || tok === "--preview") {
       dryRun = true;
       continue;
     }
     if (tok.startsWith("date=")) {
+      if (date !== undefined || dateKeyword) return { ok: false, error: "Specify only one reservation date." };
       const rawDate = tok.slice(5).trim();
       const lower = rawDate.toLowerCase();
       if (lower === "today" || lower === "tonight" || lower === "tomorrow") {
@@ -589,7 +608,7 @@ function parseReserveCommandTokens(
       continue;
     }
     if (tok.startsWith("--window=") || tok.startsWith("window=")) {
-      const w = tok.split("=")[1]?.trim().toLowerCase();
+      const w = tok.slice(tok.indexOf("=") + 1).trim().toLowerCase();
       if (w === "5h" || w === "weekly") {
         protectedWindow = w;
         continue;
@@ -602,9 +621,11 @@ function parseReserveCommandTokens(
     }
     const lowerTok = tok.toLowerCase();
     if (lowerTok === "today" || lowerTok === "tonight" || lowerTok === "tomorrow") {
+      if (date !== undefined || dateKeyword) return { ok: false, error: "Specify only one reservation date." };
       dateKeyword = lowerTok;
       continue;
     }
+    if (tok.startsWith("--") || tok.includes("=")) return { ok: false, error: `Unknown reservation option "${tok}".` };
     positional.push(tok);
   }
 
@@ -613,7 +634,7 @@ function parseReserveCommandTokens(
     return {
       ok: false,
       error:
-        "Usage: `/quota reserve <gemini|third_party> <pct> <HH:MM>-<HH:MM> [IANA-tz] <tonight|tomorrow|date=YYYY-MM-DD> [--window=5h|weekly] [--dry-run]`",
+        "Usage: `/quota reserve <gemini|third_party> <pct> <HH:MM>-<HH:MM> [IANA-tz] <tonight|tomorrow|date=YYYY-MM-DD> [--window=5h|weekly] [--dry-run | --preview-token=<token>]`",
     };
   }
   const targetBps = parsePctToBps(positional[1]);
@@ -621,15 +642,15 @@ function parseReserveCommandTokens(
     return { ok: false, error: `Invalid target percentage "${positional[1] ?? ""}". Expected 0–100%.` };
   }
   const rangeTok = positional[2] ?? "";
-  const [rawStart, rawEnd] = rangeTok.split("-");
+  const [rawStart, rawEnd, trailing] = rangeTok.split("-");
   const startParsed = rawStart ? parseHhMm(rawStart) : null;
   const endParsed = rawEnd ? parseHhMm(rawEnd) : null;
-  if (!startParsed || !endParsed) {
+  if (!startParsed || !endParsed || trailing !== undefined) {
     return { ok: false, error: `Invalid time range "${rangeTok}". Expected HH:MM-HH:MM (24-hour).` };
   }
 
   let timeZone = positional[3] ?? "";
-  if (timeZone && /^\d{4}-\d{2}-\d{2}$/.test(timeZone) && !date) {
+  if (timeZone && /^\d{4}-\d{2}-\d{2}$/.test(timeZone) && date === undefined && !dateKeyword) {
     date = timeZone;
     timeZone = "";
   }
@@ -640,8 +661,10 @@ function parseReserveCommandTokens(
       return { ok: false, error: "Missing IANA time zone (e.g. America/New_York or UTC)." };
     }
   }
-  if (!date && positional[4] && /^\d{4}-\d{2}-\d{2}$/.test(positional[4])) {
+  if (positional.length === 5 && date === undefined && !dateKeyword && /^\d{4}-\d{2}-\d{2}$/.test(positional[4]!)) {
     date = positional[4];
+  } else if (positional.length > 4) {
+    return { ok: false, error: "Unexpected arguments after time zone or reservation date." };
   }
   if (!date && dateKeyword) {
     const resolved = resolveDateKeyword(dateKeyword, opts?.nowMs ?? Date.now(), timeZone);
@@ -663,24 +686,21 @@ function parseReserveCommandTokens(
     protectedWindow,
     dryRun,
     label,
+    previewToken,
   };
 }
 
 export function applyQuotaAutopilotCommand(
   rawArg: string,
-  opts?: {
+  opts?: QuotaPreviewSources & {
     dir?: string;
     scope?: string;
-    quota?: FirstPartyQuotaSnapshot | null;
-    queue?: ReadonlyArray<QueuedRoutinePreviewItem>;
-    weeklySpentBps?: number;
-    committedBps?: [number, number];
-    weeklyPromisedBps?: number;
     nowMs?: number;
   },
 ): QuotaAutopilotCommandOutcome {
   const dir = opts?.dir ?? AEOLUS_DIR;
-  const storeOpts = opts?.scope ? { scope: opts.scope, baseDir: dir } : { dir };
+  const scope = resolveCapacityScopePaths({ scope: opts?.scope, baseDir: dir }).scope;
+  const storeOpts = scope === "default" ? { dir } : { scope, baseDir: dir };
   const nowMs = opts?.nowMs ?? Date.now();
   const trimmed = rawArg.trim();
   const parts = trimmed.split(/\s+/).filter(Boolean);
@@ -783,7 +803,7 @@ export function applyQuotaAutopilotCommand(
           `• Opted-in routines: ${r.optedInRoutineIds.length > 0 ? r.optedInRoutineIds.join(", ") : "none"}`,
           `• Opted-in scopes: ${r.optedInScopes.length > 0 ? r.optedInScopes.join(", ") : "none"}`,
           `• Counters: evals=${r.counters.totalEvaluations}, admitted=${r.counters.admitted}, shadowHolds=${r.counters.shadowHolds}, enforcedHolds=${r.counters.enforcedHolds}, uncertain=${r.counters.uncertainCount}`,
-          `• Pilot gate: **${g.readyForScopeExpansion ? "READY" : "NOT READY"}**${g.reasons.length > 0 ? ` (${g.reasons.join("; ")})` : ""}`,
+          `• Local scope gate: **${g.readyForScopeExpansion ? "READY" : "NOT READY"}**${g.reasons.length > 0 ? ` (${g.reasons.join("; ")})` : ""}`,
         ].join("\n"),
       };
     }
@@ -792,7 +812,7 @@ export function applyQuotaAutopilotCommand(
       return {
         ok: true,
         mutated: true,
-        message: "🔋 Reserve rollout set to **shadow mode** (evaluates dual-window policy and records counters without blocking background work).",
+        message: "🔋 Reserve rollout set to **shadow mode**. Observes eligible work without enforcing the timed target; stop, freshness, legacy floors and explicit weekly caps still apply.",
       };
     }
     if (action === "optin" || action === "routine") {
@@ -812,7 +832,7 @@ export function applyQuotaAutopilotCommand(
         return {
           ok: false,
           mutated: false,
-          message: `🔋 Pilot gate blocked scope expansion: ${out.gate.reasons.join("; ")}`,
+          message: `🔋 Local scope gate blocked expansion: ${out.gate.reasons.join("; ")}`,
         };
       }
       return {
@@ -833,34 +853,26 @@ export function applyQuotaAutopilotCommand(
   }
 
   if (sub === "preview" || sub === "reserve") {
-    const cfg = loadQuotaAutopilotConfig(dir);
-    const policy = loadReservationPolicy(storeOpts);
     const isPreviewOnly = sub === "preview";
-
-    // `/quota preview [pool]` with no candidate target previews the currently active reservation
-    if (isPreviewOnly && rest.length <= 1) {
-      const pool = parsePoolArg(rest[0]) ?? "gemini";
-      const reserveBps = getEffectiveReserveBps(policy, pool, nowMs);
-      const poolGroup = pool === "gemini" ? opts?.quota?.gemini : opts?.quota?.thirdParty;
-      const remainingBps: [number | null, number | null] = [
-        getBucketRemainingBps(poolGroup?.fiveHour),
-        getBucketRemainingBps(poolGroup?.weekly),
-      ];
-      const floorBps: [number, number] = [cfg.reserveFloorPct * 100, cfg.reserveFloorPct * 100];
-      const preview = previewReservationQueue({
-        pool,
+    const buildPreview = (pool: ReservationPool, target?: ValidatedReservation) => {
+      const cfg = loadQuotaAutopilotConfig(dir);
+      const policy = loadReservationPolicy(storeOpts, true);
+      return {
+        ...buildQuotaPreview({
+          ...opts, dir, scope, pool, target, policy, nowMs, maxAgeMs: DEFAULT_QUOTA_MAX_AGE_MS,
+          owner: opts?.owner ?? "local", profile: opts?.profile ?? getActiveProfile() ?? "default",
+          floorBps: cfg.enabled && cfg.pauseBackgroundBelowFloor
+            ? [cfg.reserveFloorPct * 100, cfg.reserveFloorPct * 100] : [0, 0],
+        }),
         policyRevision: policy.revision,
-        remainingBps,
-        floorBps,
-        reserveBps,
-        committedBps: opts?.committedBps ?? [0, 0],
-        weeklyBudgetBps: getEffectiveWeeklyBudgetBps(policy, pool),
-        weeklySpentBps: opts?.weeklySpentBps ?? 0,
-        weeklyPromisedBps: opts?.weeklyPromisedBps ?? 0,
-        dataOK: Boolean(opts?.quota && !opts.quota.error),
-        queue: opts?.queue ?? [],
-      });
-      return { ok: true, mutated: false, message: preview.summaryText };
+        ok: !policy.unreadable,
+      };
+    };
+    if (isPreviewOnly && rest.length <= 1) {
+      const pool = rest.length ? parsePoolArg(rest[0]) : "gemini";
+      if (!pool) return { ok: false, message: "Usage: `/quota preview [gemini|third_party]`" };
+      const preview = buildPreview(pool);
+      return { ok: preview.ok, mutated: false, message: preview.message };
     }
 
     const parsed = parseReserveCommandTokens(rest, {
@@ -868,47 +880,24 @@ export function applyQuotaAutopilotCommand(
       defaultTimeZone: resolveDefaultLocalTimeZone(dir),
     });
     if (!parsed.ok) return { ok: false, message: parsed.error };
-
-    if (isPreviewOnly || parsed.dryRun) {
-      const reserveBps: [number, number] =
-        parsed.protectedWindow === "weekly" ? [0, parsed.targetBps] : [parsed.targetBps, 0];
-      const poolGroup = parsed.pool === "gemini" ? opts?.quota?.gemini : opts?.quota?.thirdParty;
-      const remainingBps: [number | null, number | null] = [
-        getBucketRemainingBps(poolGroup?.fiveHour),
-        getBucketRemainingBps(poolGroup?.weekly),
-      ];
-      const floorBps: [number, number] = [cfg.reserveFloorPct * 100, cfg.reserveFloorPct * 100];
-      const preview = previewReservationQueue({
-        pool: parsed.pool,
-        policyRevision: policy.revision,
-        remainingBps,
-        floorBps,
-        reserveBps,
-        committedBps: opts?.committedBps ?? [0, 0],
-        weeklyBudgetBps: getEffectiveWeeklyBudgetBps(policy, parsed.pool),
-        weeklySpentBps: opts?.weeklySpentBps ?? 0,
-        weeklyPromisedBps: opts?.weeklyPromisedBps ?? 0,
-        dataOK: Boolean(opts?.quota && !opts.quota.error),
-        queue: opts?.queue ?? [],
-      });
-      return { ok: true, mutated: false, message: preview.summaryText };
+    const previewOnly = isPreviewOnly || parsed.dryRun;
+    if (previewOnly && parsed.previewToken) {
+      return { ok: false, message: "Preview token is only valid when saving, not during a dry-run." };
+    }
+    let preview: ReturnType<typeof buildPreview> | undefined;
+    if (previewOnly || parsed.previewToken) {
+      const validated = validateTimedReservation({ ...parsed, nowMs });
+      if (!validated.ok) return { ok: false, message: validated.error ?? "Invalid reservation." };
+      preview = buildPreview(parsed.pool, validated.target);
+      if (previewOnly) return { ok: preview.ok, mutated: false, message: preview.message };
     }
 
-    const saved = saveTimedReservation(
-      {
-        pool: parsed.pool,
-        targetBps: parsed.targetBps,
-        protectedWindow: parsed.protectedWindow,
-        date: parsed.date,
-        endDate: parsed.endDate,
-        timeZone: parsed.timeZone,
-        startLocal: parsed.startLocal,
-        endLocal: parsed.endLocal,
-        label: parsed.label,
-        nowMs,
-      },
-      storeOpts,
-    );
+    const saved = saveTimedReservation({
+      ...parsed, nowMs,
+      expectedPreviewToken: parsed.previewToken,
+      currentPreviewToken: preview?.token,
+      expectedPolicyRevision: preview?.policyRevision,
+    }, storeOpts);
     if (!saved.ok || !saved.reservation) {
       return { ok: false, mutated: false, message: saved.error ?? "Could not save reservation." };
     }

@@ -955,10 +955,7 @@ export class DiscordGateway implements RemoteChannelGateway {
             const stepped = await executeMissionStep(mOut.needsStep, {
               dir,
               admission: { currentWorkspace: snap.cwd },
-              invokeStep: async (prompt) => {
-                const r = await this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
-                return { ok: r.ok, text: r.text, error: r.error };
-              },
+              invokeStep: (prompt) => this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 }),
             });
             if (stepped.ok) {
               await this.sendMessage(channelId, formatMissionTelegramCard(stepped.mission, stepped.checkpoint));
@@ -997,8 +994,9 @@ export class DiscordGateway implements RemoteChannelGateway {
       }
       case "/quota": {
         const sub = (arg.split(/\s+/)[0] ?? "").toLowerCase();
-        if (sub && !["status", "help", ""].includes(sub) && !(await requireDm("Quota autopilot settings"))) return true;
-        await this.sendMessage(channelId, applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota }).message);
+        if (sub && !["status", "help"].includes(sub) && !(await requireDm("Quota previews and settings changes"))) return true;
+        const outcome = applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota, modelId: snap.currentModelId, profile: getActiveProfile() });
+        await this.sendMessage(channelId, outcome.message);
         return true;
       }
       case "/skill": {

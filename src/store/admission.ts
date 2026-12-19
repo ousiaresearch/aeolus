@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   DEFAULT_ADMISSION_MARGIN_BPS,
   decideAdmissionVector,
+  describeWeeklyBudgetHold,
   evaluateAdmissionVector,
   type AdmissionEvaluationDetail,
   type AdmissionMode,
@@ -14,10 +15,14 @@ import { resolveCapacityScopePaths } from "./profile.js";
 import {
   classifyModelPoolStrict,
   getBucketRemainingBps,
+  isFreshQuotaTimestamp,
+  quotaResetDeadlineMs,
+  readQuotaGroupWindows,
   type FirstPartyQuotaSnapshot,
 } from "./quota.js";
 import {
   DEFAULT_QUOTA_MAX_AGE_MS,
+  evaluateQuotaAutopilot,
   loadQuotaAutopilotConfig,
 } from "./quotaAutopilot.js";
 import {
@@ -29,6 +34,7 @@ import {
   getReserveRolloutPath,
   loadReserveRollout,
   recordRolloutCounter,
+  recordSettledCostObservation,
   resolveRolloutPolicyForRoutine,
 } from "./reserveRollout.js";
 import { existsSync } from "node:fs";
@@ -111,7 +117,7 @@ export interface AdmissionRequest {
   resetPending?: boolean;
   nowMs?: number;
   maxQuotaAgeMs?: number;
-  /** When true, evaluate & record decision without blocking execution (B06 shadow rollout). */
+  /** Observe new Reserve decisions without bypassing baseline safety checks. */
   shadowMode?: boolean;
 }
 
@@ -123,7 +129,13 @@ export interface AdmissionLease {
   pool: QuotaPoolId | "unknown";
   dbPath: string;
   booked: boolean;
+  /** Incomplete estimate; any known window cost is still committed. */
+  observationOnly?: true;
+  requirePairedObservation?: true;
+  beforeFetchedAtMs?: number;
+  maxQuotaAgeMs?: number;
   booked5hBps: number;
+  rolloutPolicyDir?: string;
   bookedWeeklyBps: number;
   before5hBps: number | null;
   beforeWeeklyBps: number | null;
@@ -135,7 +147,7 @@ export interface AdmissionLease {
 
 export interface AdmissionDecision {
   verdict: AdmissionVerdict;
-  /** Whether the caller is permitted to execute the work (respects shadowMode for non-ESTOP holds). */
+  /** Whether the caller is permitted to execute the work, after baseline and rollout checks. */
   allow: boolean;
   /** True when the underlying policy verdict was a hold, even if shadowMode allowed pass-through. */
   shadowHeld?: boolean;
@@ -189,16 +201,6 @@ function resolveAdmissionStorage(req: Pick<AdmissionRequest, "dir" | "baseDir" |
   };
 }
 
-function isProtectionEnabled(req: AdmissionRequest, autopilotEnabled: boolean, reserveBps: WindowPair<number>, weeklyBudgetBps: number): boolean {
-  if (req.mode === "interactive" || req.mode === "local") return false;
-  return (
-    autopilotEnabled ||
-    reserveBps[0] > 0 ||
-    reserveBps[1] > 0 ||
-    Number.isFinite(weeklyBudgetBps)
-  );
-}
-
 /**
  * Unified final launch-boundary admission check + atomic pending-spend reservation.
  *
@@ -220,7 +222,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
   const storage = resolveAdmissionStorage(req);
 
   const autopilotCfg = loadQuotaAutopilotConfig(storage.policyDir);
-  const policy = loadReservationPolicy(storage.reservationStoreOpts);
+  const policy = loadReservationPolicy(storage.reservationStoreOpts, true);
   const pool = classifyModelPoolStrict(req.modelId ?? "");
   const estop = req.estop === true;
   const enabled = req.enabled ?? true;
@@ -228,7 +230,10 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
   const defaultFloorBps: WindowPair<number> = autopilotCfg.enabled && autopilotCfg.pauseBackgroundBelowFloor
     ? [autopilotCfg.reserveFloorPct * 100, autopilotCfg.reserveFloorPct * 100]
     : [0, 0];
-  const floorBps: WindowPair<number> = req.floorOverrideBps ?? defaultFloorBps;
+  const floorBps: WindowPair<number> = [
+    Math.max(defaultFloorBps[0], req.floorOverrideBps?.[0] ?? 0),
+    Math.max(defaultFloorBps[1], req.floorOverrideBps?.[1] ?? 0),
+  ];
   const reserveBps: WindowPair<number> =
     req.reserveOverrideBps ??
     (pool === "unknown" ? [0, 0] : getEffectiveReserveBps(policy, pool, nowMs));
@@ -236,7 +241,6 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
     req.weeklyBudgetOverrideBps ??
     (pool === "unknown" ? Number.POSITIVE_INFINITY : getEffectiveWeeklyBudgetBps(policy, pool));
   const marginBps: WindowPair<number> = req.marginBps ?? DEFAULT_ADMISSION_MARGIN_BPS;
-  const protectionOn = isProtectionEnabled(req, autopilotCfg.enabled, reserveBps, weeklyBudgetBps);
 
   // Honor persisted reserve-rollout.json when present & active (shadow -> routine_opt_in -> scope_opt_in)
   const hasRolloutFile = existsSync(getReserveRolloutPath(storage.policyDir));
@@ -251,6 +255,15 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
             scope: storage.scope,
           }).shadowMode
         : false;
+  // An unclassified model must not turn an explicit target/cap into "no policy".
+  const unspecifiedPoolProtection = pool === "unknown" && (["gemini", "third_party"] as const).some((candidate) =>
+    getEffectiveReserveBps(policy, candidate, nowMs).some((target) => target > 0) ||
+    Number.isFinite(getEffectiveWeeklyBudgetBps(policy, candidate)));
+  const enhancedProtection = rolloutActive || resolvedShadow || unspecifiedPoolProtection ||
+    reserveBps.some((target) => target > 0) || Number.isFinite(weeklyBudgetBps) ||
+    req.upperOverrideBps !== undefined || req.floorOverrideBps !== undefined;
+  const legacyProtection = autopilotCfg.enabled && autopilotCfg.pauseBackgroundBelowFloor;
+  const protectionOn = enhancedProtection || legacyProtection;
   const recordDecisionCounter = (decision: AdmissionDecision): AdmissionDecision => {
     if (rolloutActive) {
       try {
@@ -361,6 +374,19 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
     };
   }
 
+  if (policy.unreadable) {
+    return recordDecisionCounter({
+      verdict: "hold:unknown",
+      allow: false,
+      reason: "Held: the reservation policy is unreadable. Repair or explicitly replace it before running background work.",
+      entryPath: req.entryPath,
+      pool,
+      projectedRemainingBps: [null, null],
+      effectiveTargetBps: floorBps,
+      projectedWeeklySpentBps: null,
+    });
+  }
+
   // Unknown billable path or unknown pool MUST wait while protection is active
   const entryPathKnown = KNOWN_BACKGROUND_ENTRY_PATHS.has(req.entryPath as BackgroundEntryPath);
   if ((!entryPathKnown || pool === "unknown") && protectionOn) {
@@ -369,8 +395,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
       : `Held: unknown model pool for "${req.modelId}" while quota protection is active.`;
     return recordDecisionCounter({
       verdict: "hold:unknown",
-      allow: resolvedShadow,
-      shadowHeld: resolvedShadow || undefined,
+      allow: false,
       reason: detail,
       entryPath: req.entryPath,
       pool,
@@ -380,48 +405,57 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
     });
   }
 
-  // If protection is completely off and no overrides force protection, allow without holding
-  if (!protectionOn) {
+  // Extract validated dual-window balances and freshness
+  const maxAgeMs = req.maxQuotaAgeMs ?? DEFAULT_QUOTA_MAX_AGE_MS;
+  const quota = req.quota;
+  const stale = quota != null && !isFreshQuotaTimestamp(quota.fetchedAt, nowMs, maxAgeMs);
+  const poolGroup = quota && !quota.error ? (pool === "gemini" ? quota.gemini : quota.thirdParty) : undefined;
+  const windows = readQuotaGroupWindows(poolGroup);
+  const rem5h = getBucketRemainingBps(windows.fiveHour);
+  const remWeekly = getBucketRemainingBps(windows.weekly);
+  const dataOK = windows.valid && rem5h !== null && remWeekly !== null;
+  const reset5h = windows.fiveHour?.resetTime;
+  const resetWeekly = windows.weekly?.resetTime;
+  const resetPending = Boolean(req.resetPending || nowMs >= windows.resetAt);
+  const weekKey = req.weekKey ?? resetWeekly ?? "current-week";
+
+  // With staged policy disabled and no explicit Reserve controls, keep the existing
+  // floor semantics (including valid single-window pools) without requiring a price.
+  if (!enhancedProtection) {
+    const baseline = legacyProtection ? evaluateQuotaAutopilot({
+      quota, currentModelId: req.modelId, dir: storage.policyDir, nowMs, maxAgeMs, resetPending,
+    }) : null;
+    const verdict = legacyProtection && stale ? "hold:unknown"
+      : baseline && !baseline.allowBackground ? baseline.holdReason ?? "hold:unknown" : "run";
     return {
-      verdict: "run",
-      allow: true,
-      reason: "Background quota protection is disabled.",
+      verdict,
+      allow: verdict === "run",
+      reason: verdict === "run" ? (legacyProtection ? "Admitted by the background quota floor." : "Background quota protection is disabled.")
+        : baseline?.reason ?? "Held: quota telemetry unavailable or invalid.",
       entryPath: req.entryPath,
       pool,
       projectedRemainingBps: [null, null],
-      effectiveTargetBps: [0, 0],
+      effectiveTargetBps: floorBps,
       projectedWeeklySpentBps: null,
     };
   }
 
-  // Extract validated dual-window balances and freshness
-  const maxAgeMs = req.maxQuotaAgeMs ?? DEFAULT_QUOTA_MAX_AGE_MS;
-  const quota = req.quota;
-  const stale = Boolean(
-    quota &&
-      typeof quota.fetchedAt === "number" &&
-      quota.fetchedAt > 0 &&
-      Number.isFinite(maxAgeMs) &&
-      nowMs - quota.fetchedAt > maxAgeMs,
-  );
-  const poolGroup = quota && !quota.error ? (pool === "gemini" ? quota.gemini : quota.thirdParty) : undefined;
-  const rem5h = getBucketRemainingBps(poolGroup?.fiveHour);
-  const remWeekly = getBucketRemainingBps(poolGroup?.weekly);
-  const dataOK = Boolean(quota && !quota.error && poolGroup && rem5h !== null && remWeekly !== null);
-  const reset5h = poolGroup?.fiveHour?.resetTime;
-  const resetWeekly = poolGroup?.weekly?.resetTime;
-  const weekKey = req.weekKey ?? resetWeekly ?? "current-week";
-
   const store = new RoutineCostStore(storage.costDbPath);
   try {
     return store.runAtomic<AdmissionDecision>(() => {
-      const totals = store.getScopeAggregateTotals({
+      const observedAt = dataOK && !stale && !resetPending ? quota?.fetchedAt : undefined;
+      const selection = {
         scope: storage.scope,
         pool: pool as QuotaPoolId,
-        weekKey,
-      });
+        weekKey: req.weekKey,
+        nowMs,
+        currentFiveHourWindow: observedAt === undefined ? undefined : { resetAtMs: windows.reset5hAt, fetchedAtMs: observedAt },
+        currentWeeklyWindow: observedAt === undefined ? undefined : { resetAtMs: windows.resetWeeklyAt, fetchedAtMs: observedAt },
+      };
+      store.recordWindowObservationsInTx(selection.scope, selection.pool, selection);
+      const totals = store.getScopeAggregateTotals(selection);
 
-      const parentAlreadyBooked = Boolean(parentRunId && store.hasRun(parentRunId));
+      const parentAlreadyBooked = Boolean(parentRunId && store.hasBookedRun(parentRunId));
 
       let upper: WindowPair<number | null>;
       if (parentAlreadyBooked) {
@@ -445,7 +479,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
             : [null, null];
       }
 
-      const detail: AdmissionEvaluationDetail = evaluateAdmissionVector({
+      const vector: AdmissionVectorInput = {
         remaining: [rem5h, remWeekly],
         floor: floorBps,
         reserve: reserveBps,
@@ -456,7 +490,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
         weeklySpent: totals.weeklySpentBps,
         weeklyPromised: totals.committedWeeklyBps,
         stale,
-        resetPending: req.resetPending ?? false,
+        resetPending,
         estop,
         mode,
         dataOK,
@@ -466,14 +500,37 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
         changeOnly: req.changeOnly ?? false,
         cacheExpired: req.cacheExpired ?? false,
         enabled,
-      });
+      };
+      let detail = evaluateAdmissionVector(vector);
+      const estimateMissing = upper.some((cost) => cost === null) &&
+        upper.every((cost) => cost === null || (Number.isFinite(cost) && cost >= 0));
+      let shadowHeld = false;
+      if (resolvedShadow && detail.verdict.startsWith("hold:")) {
+        // Shadow may relax new reserve/estimate checks, not the legacy floor or telemetry.
+        // A zero in this floor-only comparison is not an estimate or a booked commitment.
+        const baseline = evaluateAdmissionVector({
+          ...vector, reserve: [0, 0], committed: [0, 0], upper: [0, 0], margin: [0, 0],
+          weeklyBudget: Number.POSITIVE_INFINITY,
+        });
+        if (!baseline.allow) {
+          detail = baseline;
+        } else if (detail.verdict === "hold:5h" || detail.verdict === "hold:weekly" ||
+          (detail.verdict === "hold:unknown" && estimateMissing)) {
+          // Recheck the weekly cap without the balance veto that shadow is bypassing.
+          // Missing weekly cost may only pass when no cap is in force.
+          const projected = detail.projectedWeeklySpentBps;
+          if (!Number.isFinite(weeklyBudgetBps) || (projected !== null && projected <= weeklyBudgetBps)) {
+            shadowHeld = true;
+          } else if (projected !== null) {
+            detail = { ...detail, verdict: "hold:budget", reason: describeWeeklyBudgetHold(projected, weeklyBudgetBps) };
+          }
+        }
+      }
 
-      if (detail.verdict !== "run") {
-        const allowViaShadow = Boolean(resolvedShadow && detail.verdict.startsWith("hold:"));
+      if (detail.verdict !== "run" && !shadowHeld) {
         return recordDecisionCounter({
           verdict: detail.verdict,
-          allow: allowViaShadow,
-          shadowHeld: allowViaShadow || undefined,
+          allow: false,
           reason: detail.reason,
           entryPath: req.entryPath,
           pool,
@@ -483,6 +540,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
         });
       }
 
+      const observationOnly = shadowHeld && estimateMissing;
       const booked5h = upper[0] ?? 0;
       const bookedWeekly = upper[1] ?? 0;
       const insert = store.insertPendingSpendInTx({
@@ -499,6 +557,7 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
         weekKey,
         estimated5hBps: booked5h,
         estimatedWeeklyBps: bookedWeekly,
+        observationOnly,
         before5hBps: rem5h,
         beforeWeeklyBps: remWeekly,
         beforeReset5h: reset5h,
@@ -520,8 +579,9 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
       }
 
       return recordDecisionCounter({
-        verdict: "run",
+        verdict: detail.verdict,
         allow: true,
+        shadowHeld: shadowHeld || undefined,
         reason: detail.reason,
         entryPath: req.entryPath,
         pool,
@@ -535,7 +595,12 @@ export function admitBackgroundWork(req: AdmissionRequest): AdmissionDecision {
           profileId,
           pool: pool as QuotaPoolId,
           dbPath: storage.costDbPath,
-          booked: true,
+          booked: !observationOnly || booked5h > 0 || bookedWeekly > 0,
+          observationOnly: observationOnly || undefined,
+          requirePairedObservation: shadowHeld || undefined,
+          beforeFetchedAtMs: quota?.fetchedAt,
+          maxQuotaAgeMs: maxAgeMs,
+          rolloutPolicyDir: rolloutActive ? storage.policyDir : undefined,
           booked5hBps: parentAlreadyBooked ? 0 : booked5h,
           bookedWeeklyBps: parentAlreadyBooked ? 0 : bookedWeekly,
           before5hBps: rem5h,
@@ -567,7 +632,7 @@ export function settleAdmissionLease(
     finishedAtMs?: number;
   },
 ): SettleSpendResult {
-  if (!lease.booked || lease.pool === "unknown") {
+  if ((!lease.booked && !lease.observationOnly) || lease.pool === "unknown") {
     return { settled: false, reason: "not_found" };
   }
   const poolGroup =
@@ -576,30 +641,52 @@ export function settleAdmissionLease(
         ? opts.postQuota.gemini
         : opts.postQuota.thirdParty
       : undefined;
-  const after5hBps = getBucketRemainingBps(poolGroup?.fiveHour);
-  const afterWeeklyBps = getBucketRemainingBps(poolGroup?.weekly);
+  const windows = readQuotaGroupWindows(poolGroup);
+  const after5hBps = windows.valid ? getBucketRemainingBps(windows.fiveHour) : null;
+  const afterWeeklyBps = windows.valid ? getBucketRemainingBps(windows.weekly) : null;
+  const afterFetchedAt = opts.postQuota?.fetchedAt;
+  const beforeFetchedAt = lease.beforeFetchedAtMs;
+  const paired = beforeFetchedAt !== undefined &&
+    isFreshQuotaTimestamp(afterFetchedAt, Date.now(), lease.maxQuotaAgeMs ?? DEFAULT_QUOTA_MAX_AGE_MS) &&
+    afterFetchedAt > beforeFetchedAt && afterFetchedAt > lease.startedAtMs &&
+    (opts.finishedAtMs === undefined || afterFetchedAt >= opts.finishedAtMs);
+  const hasResetEvidence = paired &&
+    [lease.beforeReset5h, lease.beforeResetWeekly].every((reset) => reset && quotaResetDeadlineMs(reset) > beforeFetchedAt) &&
+    [windows.fiveHour?.resetTime, windows.weekly?.resetTime].every((reset) => reset && quotaResetDeadlineMs(reset) > afterFetchedAt);
+  const measurePair = Boolean(lease.observationOnly || lease.requirePairedObservation || lease.rolloutPolicyDir);
 
   const store = new RoutineCostStore(lease.dbPath);
   try {
-    return store.settleRunSpend({
+    const result = store.settleRunSpend({
       runId: lease.runId,
       outcome: opts.outcome,
       after5hBps,
       afterWeeklyBps,
-      afterReset5h: poolGroup?.fiveHour?.resetTime,
-      afterResetWeekly: poolGroup?.weekly?.resetTime,
-      stale: opts.stale,
+      afterReset5h: windows.fiveHour?.resetTime,
+      afterResetWeekly: windows.weekly?.resetTime,
+      stale: opts.stale || (measurePair && !paired),
+      incompleteWindowEvidence: measurePair && !hasResetEvidence,
       overlappingActivity: opts.overlappingActivity,
+      observationInterval: measurePair && paired ? [beforeFetchedAt, afterFetchedAt] : undefined,
       localNoModel: opts.localNoModel,
       finishedAtMs: opts.finishedAtMs,
     });
+    if (lease.rolloutPolicyDir && hasResetEvidence && !opts.localNoModel && opts.outcome === "completed" &&
+      result.settled && result.sampleClass === "clean") {
+      try {
+        recordSettledCostObservation(lease.scope, lease.rolloutPolicyDir);
+      } catch {
+        // The measurement is settled; missing rollout evidence fails the gate closed.
+      }
+    }
+    return result;
   } finally {
     store.close();
   }
 }
 
 export function abortAdmissionLease(lease: AdmissionLease): boolean {
-  if (!lease.booked) return false;
+  if (!lease.booked && !lease.observationOnly) return false;
   const store = new RoutineCostStore(lease.dbPath);
   try {
     return store.abortUnstartedCommitment(lease.runId);
@@ -629,8 +716,8 @@ export function checkCheckpointAdmission(opts: {
 
 /**
  * Enforces the unified admission gate at the final launch boundary.
- * Guarantees ZERO provider calls on hold/stop/skip/reconcile, with no silent fallback
- * or paid spill, and settles booked spend cleanly after execution.
+ * Disallowed decisions never invoke the executor. Allowed shadow holds get an observation
+ * lease, not a commitment. Both types of lease are settled after execution.
  */
 export async function runGuardedBackgroundWork<T>(
   req: AdmissionRequest,
@@ -661,7 +748,7 @@ export async function runGuardedBackgroundWork<T>(
     execOut = await execute(decision.lease);
   } catch (err) {
     threw = true;
-    if (decision.lease?.booked) {
+    if (decision.lease) {
       settlement = settleAdmissionLease(decision.lease, {
         outcome: "failed",
         postQuota: null,
@@ -670,7 +757,7 @@ export async function runGuardedBackgroundWork<T>(
     }
     throw err;
   } finally {
-    if (!threw && decision.lease?.booked) {
+    if (!threw && decision.lease) {
       settlement = settleAdmissionLease(decision.lease, {
         outcome: execOut?.outcome ?? "completed",
         postQuota: execOut?.postQuota ?? null,

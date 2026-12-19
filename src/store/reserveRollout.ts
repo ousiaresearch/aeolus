@@ -38,11 +38,14 @@ export interface ReserveRolloutState {
   optedInRoutineIds: string[];
   optedInScopes: string[];
   counters: ReserveRolloutCounters;
+  /** Clean completed model-cost pairs, not evaluation/admission counters. */
+  settledCostObservationsByScope?: Record<string, number>;
   updatedAt: string;
   corruptQuarantinedPath?: string;
 }
 
 export interface PilotGateEvaluation {
+  evidence: "local_scope_only";
   readyForScopeExpansion: boolean;
   reasons: string[];
 }
@@ -172,6 +175,10 @@ export function loadReserveRollout(dir = AEOLUS_DIR): ReserveRolloutState {
         ...def.counters,
         ...(raw.counters && typeof raw.counters === "object" ? raw.counters : {}),
       },
+      settledCostObservationsByScope: raw.settledCostObservationsByScope &&
+        typeof raw.settledCostObservationsByScope === "object" && !Array.isArray(raw.settledCostObservationsByScope)
+        ? raw.settledCostObservationsByScope
+        : undefined,
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : def.updatedAt,
     };
   } catch (err) {
@@ -201,8 +208,8 @@ export function saveReserveRollout(state: ReserveRolloutState, dir = AEOLUS_DIR)
 
 /**
  * Resolves effective enforcement mode for a routine/scope under the staged rollout:
- * - `disabled`: existing schedules remain 100% compatible with no reserve enforcement.
- * - `shadow`: evaluates and counts decisions without blocking execution.
+ * - `disabled`: no staged policy; independent floor/explicit quota settings still apply.
+ * - `shadow`: observes staged decisions without relaxing existing safety checks.
  * - `routine_opt_in`: enforces ONLY for explicitly opted-in routines; others run shadow.
  * - `scope_opt_in`: enforces across opted-in capacity scopes.
  */
@@ -240,22 +247,43 @@ export function recordRolloutCounter(
 }
 
 /**
- * Pilot gate required before expanding from single-routine opt-in to full account scope:
- * - At least 5 evaluated runs observed in shadow/routine pilot.
- * - Zero unresolved uncertain effects.
+ * Local gate for enabling staged enforcement in one capacity scope; not pilot acceptance.
+ * The separate external proof is a two-week opt-in pilot with at least five participants,
+ * 20 protected starts and 30 eligible routines, with 90% protected starts and 80% on-time
+ * routines, plus an actual upgrade/restart/rollback drill. Local samples prove none of that.
  */
-export function evaluatePilotGate(state: ReserveRolloutState): PilotGateEvaluation {
+export function evaluatePilotGate(state: ReserveRolloutState, scope = "default"): PilotGateEvaluation {
   const reasons: string[] = [];
+  const observations = state.settledCostObservationsByScope;
+  const count = observations && Object.hasOwn(observations, scope) ? observations[scope] : 0;
+  const observed = typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
+  if (state.stage === "disabled") reasons.push("Enable shadow or routine opt-in first.");
   if (state.counters.totalEvaluations < 5) {
-    reasons.push(`Need at least 5 pilot evaluations (observed ${state.counters.totalEvaluations}).`);
+    reasons.push(`Need at least 5 local evaluations (observed ${state.counters.totalEvaluations}).`);
   }
+  if (observed < 5) reasons.push(`Need at least 5 settled clean cost observations for scope "${scope}" (observed ${observed}).`);
   if (state.counters.uncertainCount > 0) {
     reasons.push(`Resolve ${state.counters.uncertainCount} uncertain effect(s) before expanding.`);
   }
   return {
+    evidence: "local_scope_only",
     readyForScopeExpansion: reasons.length === 0,
-    reasons,
+    reasons: reasons.length ? reasons : ["Local scope evidence only; this is not multi-user pilot validation."],
   };
+}
+
+/** Records one new clean completed lease settlement, not a decision to run. */
+export function recordSettledCostObservation(scope: string, dir: string, nowMs = Date.now()): void {
+  withRolloutLock(dir, () => {
+    const state = loadReserveRollout(dir);
+    if (state.stage === "disabled") return;
+    const observations = state.settledCostObservationsByScope ?? {};
+    const count = Object.hasOwn(observations, scope) ? observations[scope] : 0;
+    const previous = typeof count === "number" && Number.isSafeInteger(count) && count > 0 ? count : 0;
+    state.settledCostObservationsByScope = { ...observations, [scope]: previous + 1 };
+    state.updatedAt = new Date(nowMs).toISOString();
+    saveReserveRollout(state, dir);
+  });
 }
 
 export function enableShadowRollout(dir = AEOLUS_DIR, nowMs = Date.now()): ReserveRolloutState {
@@ -285,7 +313,7 @@ export function optInScopeRollout(
   opts?: { force?: boolean; nowMs?: number },
 ): { ok: boolean; state: ReserveRolloutState; gate: PilotGateEvaluation } {
   const state = loadReserveRollout(dir);
-  const gate = evaluatePilotGate(state);
+  const gate = evaluatePilotGate(state, scope);
   if (!gate.readyForScopeExpansion && !opts?.force) {
     return { ok: false, state, gate };
   }

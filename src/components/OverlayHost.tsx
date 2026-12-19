@@ -434,7 +434,7 @@ export function OverlayHost({
             showToast(`Running schedule ${job.name}…`, "info");
             void runScheduledAutomation(job).then((res) => {
               onRefreshSchedules();
-              showToast(`Schedule ${job.name}: ${res.job.lastStatus}`, res.ok ? "success" : "warning");
+              showToast(`Schedule ${job.name}: ${res.outcome === "held_quota" ? res.output : res.job.lastStatus}`, res.ok ? "success" : "warning");
             });
           }}
           onToggleSchedule={(jobId) => {

@@ -816,7 +816,7 @@ async function main() {
   }
 
   if (opts.command === "quota") {
-    const res = applyQuotaAutopilotCommand(opts.subArgs.join(" "));
+    const res = applyQuotaAutopilotCommand(opts.subArgs.join(" "), { dir: AEOLUS_DIR, profile: getActiveProfile() });
     console.log(res.message);
     if (!res.ok) process.exit(1);
     return;
@@ -1252,12 +1252,14 @@ async function main() {
         process.exit(1);
       }
       const res = await runScheduledAutomation(job);
-      console.log(`[${res.job.lastStatus}] ${res.output}`);
+      console.log(`[${res.outcome === "held_quota" ? res.outcome : res.job.lastStatus}] ${res.output}`);
     } else if (action === "tick") {
       const due = getDueSchedules(loadSchedules());
       for (const job of due) {
         const res = await runScheduledAutomation(job);
-        console.log(`${job.id} [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`);
+        console.log(res.outcome === "held_quota"
+          ? `${job.id} [held_quota]: ${res.output}`
+          : `${job.id} [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`);
       }
       if (due.length === 0) console.log("No schedules due right now.");
     } else {

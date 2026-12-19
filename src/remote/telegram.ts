@@ -3518,18 +3518,18 @@ export class TelegramGateway {
       if (cmd === "/quota" && arg.trim()) {
         const dir = this.getProfileDir();
         const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
-        const isDryRun = arg.includes("--dry-run") || arg.includes("--preview");
-        const isReadOnly = sub === "status" || sub === "help" || sub === "preview" || isDryRun;
+        // Preview includes profile-local schedule names, so only status/help are safe in a group.
+        const isReadOnly = sub === "status" || sub === "help";
         if (!isReadOnly && !route.isPrivate) {
           await this.sendTextSafe(
             chatId,
-            "🔒 Changing Quota Autopilot settings is restricted to a private DM.",
+            "🔒 Quota previews and settings changes are restricted to a private DM.",
             threadOpt,
           );
           return;
         }
         const snap = this.opts.bridge.getSnapshot();
-        const outcome = applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota });
+        const outcome = applyQuotaAutopilotCommand(arg, { dir, quota: snap.quota, modelId: snap.currentModelId, profile: getActiveProfile() });
         await this.sendTextSafe(chatId, this.scrub(outcome.message), threadOpt);
         return;
       }
@@ -4450,10 +4450,7 @@ export class TelegramGateway {
           admission: {
             currentWorkspace: snap.cwd,
           },
-          invokeStep: async (prompt) => {
-            const r = await this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
-            return { ok: r.ok, text: r.text, error: r.error };
-          },
+          invokeStep: (prompt) => this.opts.bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 }),
         });
         if (stepped.ok) {
           await this.sendTextSafe(

@@ -385,6 +385,7 @@ async function dispatchRemoteAction(
   payload: Record<string, unknown>,
   actionOpts?: {
     toolHealthFetchImpl?: typeof fetch;
+    profile?: string;
     fallbackToRoot?: boolean;
     includeEnv?: boolean;
     env?: NodeJS.ProcessEnv;
@@ -756,10 +757,7 @@ async function dispatchRemoteAction(
         const stepped = await executeMissionStep(res.needsStep, {
           dir,
           admission: { currentWorkspace: snap.cwd },
-          invokeStep: async (prompt) => {
-            const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
-            return { ok: r.ok, text: r.text, error: r.error };
-          },
+          invokeStep: (prompt) => bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 }),
         });
         return {
           ok: stepped.ok,
@@ -795,7 +793,10 @@ async function dispatchRemoteAction(
       const dir =
         typeof bridge.getOnboardingDir === "function" ? bridge.getOnboardingDir() : AEOLUS_DIR;
       const args = typeof payload.args === "string" ? payload.args : "status";
-      const res = applyQuotaAutopilotCommand(args, { dir });
+      const snap = bridge.getSnapshot();
+      const res = applyQuotaAutopilotCommand(args, {
+        dir, quota: snap.quota, modelId: snap.currentModelId, profile: actionOpts?.profile ?? getActiveProfile(),
+      });
       return { ok: res.ok, message: res.message };
     }
     case "briefing_run": {
@@ -2164,6 +2165,7 @@ export function createMobileWebFetchHandler(opts: {
             (body && typeof body === "object" ? body : {}) as Record<string, unknown>,
             {
               toolHealthFetchImpl: opts.toolHealthFetchImpl,
+              profile: opts.mcpActionOpts?.profile,
               fallbackToRoot: opts.mcpActionOpts?.fallbackToRoot,
               includeEnv: opts.mcpActionOpts?.includeEnv,
               env: opts.mcpActionOpts?.env,

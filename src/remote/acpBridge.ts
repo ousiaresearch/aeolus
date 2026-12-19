@@ -1657,15 +1657,16 @@ export class RemoteAcpBridge {
     text: string;
     message?: BridgeMessage;
     error?: string;
+    dispatch?: "not_started";
   }> {
     if (isEstopActive(this.opts.estopPath)) {
-      return { ok: false, silent: true, text: "", error: "ESTOP /pause is active" };
+      return { ok: false, silent: true, text: "", error: "ESTOP /pause is active", dispatch: "not_started" };
     }
     if (!this.client || !this.state.sessionId) {
-      return { ok: false, silent: true, text: "", error: "ACP session not ready" };
+      return { ok: false, silent: true, text: "", error: "ACP session not ready", dispatch: "not_started" };
     }
     if (this.isBusy()) {
-      return { ok: false, silent: true, text: "", error: "Session is busy" };
+      return { ok: false, silent: true, text: "", error: "Session is busy", dispatch: "not_started" };
     }
 
     this.proactiveTurnActive = true;

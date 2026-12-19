@@ -363,7 +363,7 @@ export function buildOwnerWorkView(opts: {
   const resOpts = opts.capacityScope || opts.baseDir
     ? { scope: opts.capacityScope ?? "default", baseDir: opts.baseDir ?? dir }
     : { dir };
-  const policy = loadReservationPolicy(resOpts);
+  const policy = loadReservationPolicy(resOpts, true);
   const activeReserves: OwnerWorkViewSnapshot["activeReserves"] = [];
   for (const pool of ["gemini", "third_party"] as const) {
     const active = getActiveReservation(policy, pool, nowMs);
@@ -421,7 +421,9 @@ export function buildOwnerWorkView(opts: {
       scheduleConflicts,
       scopeAggregates,
       activeReserves,
-      surfaceLimitations: caps.limitations,
+      surfaceLimitations: policy.unreadable
+        ? [...caps.limitations, "Reservation policy unreadable; background inference is held until repaired."]
+        : caps.limitations,
     },
   };
 }

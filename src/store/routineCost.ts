@@ -2,9 +2,10 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AEOLUS_DIR } from "./discovery.js";
+import { quotaResetDeadlineMs } from "./quota.js";
 
 export const ROUTINE_COST_DB_FILENAME = "routine-cost.db";
-export const ROUTINE_COST_SCHEMA_VERSION = 1;
+export const ROUTINE_COST_SCHEMA_VERSION = 2;
 export const MIN_CLEAN_SAMPLES_FOR_ESTIMATE = 5;
 export const MAX_RECENT_SAMPLES_WINDOW = 10;
 export const DEFAULT_COST_RETENTION_DAYS = 30;
@@ -64,10 +65,14 @@ export interface SettleSpendInput {
   overlappingActivity?: boolean;
   /** True if telemetry was stale at settlement time. */
   stale?: boolean;
+  /** The readings are fresh but do not establish a comparable quota window. */
+  incompleteWindowEvidence?: boolean;
   /** True if this run consumed no provider model (proven local deterministic path). */
   localNoModel?: boolean;
   finishedAtMs?: number;
   settledAtMs?: number;
+  /** Bounds of the paired provider readings, used to detect recorded overlap. */
+  observationInterval?: readonly [number, number];
 }
 
 export interface SettleSpendResult {
@@ -108,6 +113,113 @@ export interface ScopeAggregateTotals {
   weekKey: string;
 }
 
+type WindowObservation = { resetAtMs: number; fetchedAtMs: number };
+
+export interface CapacityWindowSelection {
+  /** Exact ledger key for direct callers; omit for provider-based accounting. */
+  weekKey?: string;
+  /** Provider-based accounting is enabled when evaluation time is supplied. */
+  nowMs?: number;
+  /** Validated deadline and capture time of the fresh observation, if available. */
+  currentWeeklyWindow?: WindowObservation;
+  currentFiveHourWindow?: WindowObservation;
+}
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+
+function confirmedObservationTime(window: WindowObservation | undefined, nowMs: number): number {
+  return window && Number.isFinite(window.resetAtMs) && window.resetAtMs > nowMs &&
+    Number.isFinite(window.fetchedAtMs) && window.fetchedAtMs > 0 && window.fetchedAtMs <= nowMs
+    ? window.fetchedAtMs : -Infinity;
+}
+
+function windowObservationKey(scope: string, pool: QuotaPoolId, window: "5h" | "weekly"): string {
+  return `quota-observed:${window}:${pool}:${scope}`;
+}
+
+function confirmedThrough(db: Database, scope: string, pool: QuotaPoolId, kind: "5h" | "weekly", nowMs: number, reading?: WindowObservation): number {
+  const recorded = Number(db.query<{ value: string }, [string]>("SELECT value FROM cost_meta WHERE key = ?")
+    .get(windowObservationKey(scope, pool, kind))?.value);
+  return Math.max(confirmedObservationTime(reading, nowMs), recorded > 0 && recorded <= nowMs ? recorded : -Infinity);
+}
+
+function retainsWindowCharge(at: number, beforeReset: string | null, nowMs: number, confirmedAt: number, fallbackMs: number): boolean {
+  const deadline = quotaResetDeadlineMs(beforeReset ?? undefined);
+  const dated = Number.isFinite(deadline) && deadline > at;
+  if (dated && deadline > nowMs) return true;
+  return !(dated && deadline <= confirmedAt) && at > nowMs - fallbackMs;
+}
+
+function hasObservationOnlyColumn(db: Database): boolean {
+  return db.query<{ name: string }, []>("PRAGMA table_info(routine_cost_runs)").all()
+    .some((column) => column.name === "observation_only");
+}
+
+/** In-flight bookings stay committed; finished but unmeasured ones occupy only their relevant windows. */
+export function readPendingScopeSpend(db: Database, scope: string, pool: QuotaPoolId, selection: CapacityWindowSelection) {
+  const { nowMs, weekKey, currentFiveHourWindow, currentWeeklyWindow } = selection;
+  const timed = nowMs !== undefined && weekKey === undefined;
+  const confirmed5h = timed ? confirmedThrough(db, scope, pool, "5h", nowMs, currentFiveHourWindow) : -Infinity;
+  const confirmedWeekly = timed ? confirmedThrough(db, scope, pool, "weekly", nowMs, currentWeeklyWindow) : -Infinity;
+  // An unopened v1 ledger has no observation-only bookings. Use the migration's
+  // default without writing it: a preview must work before the first writable open.
+  const observationOnly = hasObservationOnlyColumn(db) ? "observation_only" : "0 AS observation_only";
+  const rows = db.query<{
+    estimated_5h_bps: number; estimated_weekly_bps: number; finished_at: number | null;
+    before_reset_5h: string | null; before_reset_weekly: string | null; observation_only: number;
+  }, [string, QuotaPoolId]>(`SELECT estimated_5h_bps, estimated_weekly_bps, finished_at,
+    before_reset_5h, before_reset_weekly, ${observationOnly} FROM routine_cost_runs WHERE scope = ? AND pool = ? AND settled = 0`)
+    .iterate(scope, pool);
+  let committed5hBps = 0, committedWeeklyBps = 0, unsettledCount = 0;
+  for (const row of rows) {
+    const finished = row.finished_at;
+    const keep5h = !timed || finished === null || retainsWindowCharge(finished, row.before_reset_5h, nowMs, confirmed5h, FIVE_HOURS_MS);
+    const keepWeekly = !timed || finished === null || retainsWindowCharge(finished, row.before_reset_weekly, nowMs, confirmedWeekly, WEEK_MS);
+    const short = keep5h ? row.estimated_5h_bps : 0;
+    const weekly = keepWeekly ? row.estimated_weekly_bps : 0;
+    committed5hBps += short;
+    committedWeeklyBps += weekly;
+    if (short > 0 || weekly > 0 || (!row.observation_only && (keep5h || keepWeekly))) unsettledCount++;
+  }
+  return { committed5hBps, committedWeeklyBps, unsettledCount };
+}
+
+/** Shared by read-only preview and atomic admission; does not rewrite historical rows. */
+export function readWeeklySpentBps(db: Database, scope: string, pool: QuotaPoolId, selection: CapacityWindowSelection): number {
+  // Recover provisional spend that older versions dropped on apparent resets
+  // or when treating undated deltas as exact. A proven model-free settlement
+  // instead records two zero deltas and must remain free.
+  const charge = `CASE WHEN sample_class = 'reset_crossed'
+                         OR (sample_class = 'clean' AND (before_reset_weekly IS NULL OR after_reset_weekly IS NULL)
+                             AND (observed_5h_bps > 0 OR observed_weekly_bps > 0))
+                       THEN MAX(booked_weekly_bps, estimated_weekly_bps) ELSE booked_weekly_bps END`;
+  const { weekKey, nowMs, currentWeeklyWindow } = selection;
+  if (weekKey !== undefined || nowMs === undefined) {
+    return db.query<{ spent: number | null }, [string, QuotaPoolId, string]>(`
+      SELECT SUM(${charge}) AS spent FROM routine_cost_runs
+       WHERE scope = ? AND pool = ? AND settled = 1 AND week_key = ?
+    `).get(scope, pool, weekKey ?? "current-week")?.spent ?? 0;
+  }
+  const confirmedAt = confirmedThrough(db, scope, pool, "weekly", nowMs, currentWeeklyWindow);
+  const rows = db.query<{ charge: number; started_at: number; before_reset_weekly: string | null }, [string, QuotaPoolId]>(`
+    SELECT ${charge} AS charge, started_at, before_reset_weekly FROM routine_cost_runs
+     WHERE scope = ? AND pool = ? AND settled = 1
+       AND (${charge}) > 0
+  `).iterate(scope, pool);
+  let spent = 0;
+  for (const row of rows) {
+    // Do not switch buckets solely because the provider changes or omits its
+    // deadline. Keep dated charges until their old deadline elapses and a later
+    // observation confirms the new window. If the boundary is unknown, retain
+    // recent charges for seven days from launch (no guessed calendar week).
+    if (retainsWindowCharge(row.started_at, row.before_reset_weekly, nowMs, confirmedAt, WEEK_MS)) {
+      spent += row.charge;
+    }
+  }
+  return spent;
+}
+
 export function getRoutineCostDbPath(dir = AEOLUS_DIR): string {
   return join(dir, ROUTINE_COST_DB_FILENAME);
 }
@@ -134,6 +246,7 @@ function openCostDb(dbPath: string): Database {
     try {
       db.exec("PRAGMA journal_mode = WAL;");
       db.exec("PRAGMA synchronous = NORMAL;");
+      db.exec("BEGIN IMMEDIATE;");
       db.exec(`
         CREATE TABLE IF NOT EXISTS cost_meta (
           key TEXT PRIMARY KEY,
@@ -179,11 +292,16 @@ function openCostDb(dbPath: string): Database {
           ON routine_cost_runs (scope, pool, settled);
         CREATE INDEX IF NOT EXISTS idx_rc_scope_week
           ON routine_cost_runs (scope, pool, week_key, settled);
-        INSERT OR IGNORE INTO cost_meta (key, value)
-          VALUES ('schema_version', '${ROUTINE_COST_SCHEMA_VERSION}');
       `);
+      if (!hasObservationOnlyColumn(db)) {
+        db.exec("ALTER TABLE routine_cost_runs ADD COLUMN observation_only INTEGER NOT NULL DEFAULT 0");
+        db.query("INSERT OR REPLACE INTO cost_meta (key, value) VALUES ('schema_version', ?)")
+          .run(String(ROUTINE_COST_SCHEMA_VERSION));
+      }
+      db.exec("COMMIT;");
       break;
     } catch (err) {
+      if (db.inTransaction) db.exec("ROLLBACK;");
       const msg = err instanceof Error ? err.message : String(err);
       if (attempt < 4 && /locked|busy/i.test(msg)) {
         Bun.sleepSync(20 * (attempt + 1));
@@ -211,6 +329,7 @@ interface RawCostRunRow {
   effort: string;
   input_size_band: InputSizeBand;
   parent_run_id: string | null;
+  observation_only: number;
   week_key: string;
   estimated_5h_bps: number;
   estimated_weekly_bps: number;
@@ -300,10 +419,15 @@ export class RoutineCostStore {
     );
   }
 
-  /**
-   * Inserts a pending spend row WITHOUT starting its own transaction — caller must hold `runAtomic`.
-   */
-  insertPendingSpendInTx(input: PendingSpendInput): { committed: boolean; duplicate?: boolean } {
+  /** An incomplete estimate does not provide an envelope that nested runs can inherit. */
+  hasBookedRun(runId: string): boolean {
+    return Boolean(this.db.query(
+      "SELECT 1 FROM routine_cost_runs WHERE run_id = ? AND observation_only = 0",
+    ).get(runId));
+  }
+
+  /** Inserts a booking or an observation with incomplete costs; caller must hold `runAtomic`. */
+  insertPendingSpendInTx(input: PendingSpendInput & { observationOnly?: boolean }): { committed: boolean; duplicate?: boolean } {
     const scope = (input.scope || "default").trim();
     const profile = (input.profile || "default").trim();
     const effort = (input.effort || "default").trim();
@@ -317,7 +441,7 @@ export class RoutineCostStore {
 
     let est5h = Math.max(0, Math.round(input.estimated5hBps));
     let estWeekly = Math.max(0, Math.round(input.estimatedWeeklyBps));
-    if (input.parentRunId && this.hasRun(input.parentRunId)) {
+    if (input.parentRunId && this.hasBookedRun(input.parentRunId)) {
       est5h = 0;
       estWeekly = 0;
     }
@@ -328,8 +452,8 @@ export class RoutineCostStore {
           run_id, scope, profile, routine_id, routine_revision, pool,
           effective_model, effort, input_size_band, parent_run_id, week_key,
           estimated_5h_bps, estimated_weekly_bps, before_5h_bps, before_weekly_bps,
-          before_reset_5h, before_reset_weekly, sample_class, settled, started_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unsettled', 0, ?)`,
+          before_reset_5h, before_reset_weekly, sample_class, settled, started_at, observation_only
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unsettled', 0, ?, ?)`,
       )
       .run(
         input.runId,
@@ -350,6 +474,7 @@ export class RoutineCostStore {
         input.beforeReset5h ?? null,
         input.beforeResetWeekly ?? null,
         startedAt,
+        input.observationOnly ? 1 : 0,
       );
     return { committed: true };
   }
@@ -390,7 +515,7 @@ export class RoutineCostStore {
       if (input.parentRunId) {
         const parent = this.db
           .query<{ settled: number }, [string]>(
-            "SELECT settled FROM routine_cost_runs WHERE run_id = ?",
+            "SELECT settled FROM routine_cost_runs WHERE run_id = ? AND observation_only = 0",
           )
           .get(input.parentRunId);
         if (parent) {
@@ -465,7 +590,11 @@ export class RoutineCostStore {
       }
 
       // Missing or stale post-telemetry keeps commitment unsettled (missing telemetry is unsettled, not free!)
-      if (!input.localNoModel && (input.stale || input.after5hBps === null || input.afterWeeklyBps === null)) {
+      const localNoModel = input.localNoModel && row.observation_only === 0;
+      const missingPost = !localNoModel && (input.stale || input.after5hBps === null || input.afterWeeklyBps === null);
+      // An incomplete-cost observation can be recorded as missing with its provisional
+      // weekly charge. A later unrelated reading is not a valid measurement pair.
+      if (missingPost && !row.observation_only) {
         this.db
           .query(
             `UPDATE routine_cost_runs
@@ -483,60 +612,68 @@ export class RoutineCostStore {
       const beforeWeekly = row.before_weekly_bps;
       const after5h = input.after5hBps;
       const afterWeekly = input.afterWeeklyBps;
+      const beforeWeeklyReset = quotaResetDeadlineMs(row.before_reset_weekly ?? undefined);
+      const afterWeeklyReset = quotaResetDeadlineMs(input.afterResetWeekly ?? undefined);
+      const missingWeeklyBoundary = beforeWeeklyReset === -Infinity || afterWeeklyReset === -Infinity ||
+        Number.isFinite(beforeWeeklyReset) !== Number.isFinite(afterWeeklyReset);
 
       let sampleClass: CostSampleClass = "clean";
       let observed5h: number | null = null;
       let observedWeekly: number | null = null;
       let bookedWeekly = row.estimated_weekly_bps;
 
-      if (input.localNoModel) {
+      if (localNoModel) {
         sampleClass = "clean";
         observed5h = 0;
         observedWeekly = 0;
         bookedWeekly = 0;
-      } else if (before5h === null || beforeWeekly === null || after5h === null || afterWeekly === null) {
+      } else if (missingPost || input.incompleteWindowEvidence || missingWeeklyBoundary || before5h === null || beforeWeekly === null || after5h === null || afterWeekly === null ||
+        (row.observation_only && (!row.before_reset_5h || !row.before_reset_weekly || !input.afterReset5h || !input.afterResetWeekly))) {
         sampleClass = "missing";
         bookedWeekly = row.estimated_weekly_bps;
       } else {
+        const before5hReset = quotaResetDeadlineMs(row.before_reset_5h ?? undefined);
+        const after5hReset = quotaResetDeadlineMs(input.afterReset5h ?? undefined);
         const resetChanged5h =
-          Boolean(row.before_reset_5h && input.afterReset5h && row.before_reset_5h !== input.afterReset5h) ||
+          (Number.isFinite(before5hReset) && Number.isFinite(after5hReset) && before5hReset !== after5hReset) ||
           after5h > before5h;
-        const resetChangedWeekly =
-          Boolean(
-            row.before_reset_weekly &&
-              input.afterResetWeekly &&
-              row.before_reset_weekly !== input.afterResetWeekly,
-          ) || afterWeekly > beforeWeekly;
+        const resetChangedWeekly = beforeWeeklyReset !== afterWeeklyReset || afterWeekly > beforeWeekly;
 
         if (resetChanged5h || resetChangedWeekly) {
           sampleClass = "reset_crossed";
-          // Preserve provisional charge against background cap if weekly window did not roll over
-          bookedWeekly = resetChangedWeekly ? 0 : row.estimated_weekly_bps;
+          // Incomparable readings do not train prices or cancel the charge.
+          // The weekly aggregate releases it only at a dated or fallback expiry.
         } else {
           const delta5h = before5h - after5h;
           const deltaWeekly = beforeWeekly - afterWeekly;
           observed5h = delta5h;
           observedWeekly = deltaWeekly;
 
-          if (input.overlappingActivity) {
+          const interval = input.observationInterval;
+          const recordedOverlap = interval && this.db.query(
+            `SELECT 1 FROM routine_cost_runs
+              WHERE scope = ? AND pool = ? AND run_id <> ? AND started_at <= ?
+                AND (finished_at IS NULL OR finished_at >= ?) LIMIT 1`,
+          ).get(row.scope, row.pool, row.run_id, interval[1], interval[0]);
+          if (input.overlappingActivity || recordedOverlap) {
             sampleClass = "mixed";
             // Do not learn from mixed delta; book conservative provisional estimate against background cap
             bookedWeekly = row.estimated_weekly_bps;
-          } else if (delta5h === 0 && deltaWeekly === 0) {
-            // Rounded zero on a model-consuming run is below measurement resolution, NOT proof of free inference
+          } else if (deltaWeekly === 0 && (delta5h === 0 || beforeWeeklyReset === Infinity)) {
+            // No measured weekly spend without a comparable deadline is not proof of free inference.
             sampleClass = "censored";
             bookedWeekly = Math.max(0, row.estimated_weekly_bps);
           } else {
             sampleClass = "clean";
-            bookedWeekly = deltaWeekly;
+            bookedWeekly = beforeWeeklyReset === Infinity ? Math.max(bookedWeekly, deltaWeekly) : deltaWeekly;
           }
         }
       }
 
       const err5h =
-        sampleClass === "clean" && observed5h !== null ? observed5h - row.estimated_5h_bps : null;
+        !row.observation_only && sampleClass === "clean" && observed5h !== null ? observed5h - row.estimated_5h_bps : null;
       const errWeekly =
-        sampleClass === "clean" && observedWeekly !== null
+        !row.observation_only && sampleClass === "clean" && observedWeekly !== null
           ? observedWeekly - row.estimated_weekly_bps
           : null;
 
@@ -705,39 +842,33 @@ export class RoutineCostStore {
    * Returns aggregate commitment and weekly background spend totals for a shared capacity scope.
    * Exposes ONLY aggregate totals — never another profile's prompts, titles, or recipients.
    */
-  getScopeAggregateTotals(opts: {
+  getScopeAggregateTotals(opts: CapacityWindowSelection & {
     scope?: string;
     pool: QuotaPoolId;
-    weekKey?: string;
   }): ScopeAggregateTotals {
     const scope = (opts.scope || "default").trim();
     const weekKey = opts.weekKey ?? "current-week";
 
-    const unsettled = this.db
-      .query<{ c5: number | null; cw: number | null; cnt: number }, [string, QuotaPoolId]>(
-        `SELECT SUM(estimated_5h_bps) AS c5, SUM(estimated_weekly_bps) AS cw, COUNT(*) AS cnt
-           FROM routine_cost_runs
-          WHERE scope = ? AND pool = ? AND settled = 0`,
-      )
-      .get(scope, opts.pool);
-
-    const spent = this.db
-      .query<{ spent: number | null }, [string, QuotaPoolId, string]>(
-        `SELECT SUM(booked_weekly_bps) AS spent
-           FROM routine_cost_runs
-          WHERE scope = ? AND pool = ? AND settled = 1 AND week_key = ?`,
-      )
-      .get(scope, opts.pool, weekKey);
-
     return {
       scope,
       pool: opts.pool,
-      committed5hBps: unsettled?.c5 ?? 0,
-      committedWeeklyBps: unsettled?.cw ?? 0,
-      unsettledCount: unsettled?.cnt ?? 0,
-      weeklySpentBps: spent?.spent ?? 0,
+      ...readPendingScopeSpend(this.db, scope, opts.pool, opts),
+      weeklySpentBps: readWeeklySpentBps(this.db, scope, opts.pool, opts),
       weekKey,
     };
+  }
+
+  /** Remember confirmed observations in the launch transaction; a preview never calls this. */
+  recordWindowObservationsInTx(scope: string, pool: QuotaPoolId, selection: CapacityWindowSelection): void {
+    if (selection.nowMs === undefined) return;
+    for (const [kind, reading] of [["5h", selection.currentFiveHourWindow], ["weekly", selection.currentWeeklyWindow]] as const) {
+      const confirmedAt = confirmedObservationTime(reading, selection.nowMs);
+      if (!Number.isFinite(confirmedAt)) continue;
+      this.db.query(`INSERT INTO cost_meta (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        WHERE CAST(excluded.value AS INTEGER) > CAST(cost_meta.value AS INTEGER)`)
+        .run(windowObservationKey(scope, pool, kind), String(confirmedAt));
+    }
   }
 
   getRun(runId: string): RawCostRunRow | null {

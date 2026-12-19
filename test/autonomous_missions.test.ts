@@ -131,7 +131,8 @@ describe("Autonomous Missions runner", () => {
     const dir = makeTempDir("aeolus-mission-guard-");
     const baseNow = new Date("2026-12-15T12:00:00.000Z");
 
-    const c = createMission({ goal: "Overnight benchmark sweep", maxSteps: 1, intervalMinutes: 0, now: baseNow }, { dir });
+    // Only a known read-only mission may retry a failed invocation automatically.
+    const c = createMission({ goal: "Overnight benchmark sweep", resumeClass: "read_only", maxSteps: 1, intervalMinutes: 0, now: baseNow }, { dir });
     expect(c.ok).toBe(true);
     if (!c.ok) return;
     const id = c.mission.id;

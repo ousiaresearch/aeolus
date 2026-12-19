@@ -409,7 +409,7 @@ export async function dispatchSlashCommand(
     return { handled: true };
   }
   if (lower === "/quota") {
-    const res = applyQuotaAutopilotCommand(arg, { quota: state.quota });
+    const res = applyQuotaAutopilotCommand(arg, { quota: state.quota, modelId: state.currentModelId, profile: getActiveProfile() });
     dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
     if (res.mutated) showToast("Quota autopilot updated", "success");
     return { handled: true };
@@ -1836,7 +1836,7 @@ export async function dispatchSlashCommand(
         refreshSchedules();
         dispatch({
           type: "PUSH_SYSTEM_NOTICE",
-          text: `Schedule ${job.name} [${res.job.lastStatus}]: ${res.output.slice(0, 500)}`,
+          text: `Schedule ${job.name} [${res.outcome === "held_quota" ? res.outcome : res.job.lastStatus}]: ${res.output.slice(0, 500)}`,
         });
       });
       return { handled: true };

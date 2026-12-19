@@ -8,14 +8,21 @@ import { ESTOP_PATH, isEstopActive, readEstopReason } from "../remote/remoteConf
 import { saveJsonAtomic } from "../setup/configBackup.js";
 import { defaultCommandRunner, type CommandRunner } from "../setup/preflight.js";
 import { AEOLUS_DIR, loadTuiConfig } from "./discovery.js";
-import { resolveAuxiliaryModel } from "./quota.js";
+import { classifyModelPoolStrict, fetchFirstPartyQuota, resolveAuxiliaryModel, type FirstPartyQuotaSnapshot } from "./quota.js";
+import { abortAdmissionLease, admitBackgroundWork, settleAdmissionLease, type AdmissionLease } from "./admission.js";
+import { getActiveProfile } from "./profile.js";
+import { getQuotaAutopilotPath, loadQuotaAutopilotConfig } from "./quotaAutopilot.js";
 import { redactSecrets } from "./redact.js";
+import { loadReserveRollout } from "./reserveRollout.js";
+import { getEffectiveReserveBps, getEffectiveWeeklyBudgetBps, loadReservationPolicy } from "./reservations.js";
 import {
   computeScheduleSlotUtc,
-  hashRoutineRevision,
   RUN_LEDGER_FILENAME,
   withRunLedger,
 } from "./runLedger.js";
+import { getScheduleRoutineRevision, isBriefingSchedule, isValidCronExpression, matchesCronExpression, type ScheduledAutomation } from "./scheduleSpec.js";
+
+export { getScheduleRoutineRevision, isValidCronExpression, matchesCronExpression, type ScheduledAutomation } from "./scheduleSpec.js";
 
 export const SCHEDULES_FILE_PATH = join(AEOLUS_DIR, "schedules.json");
 export const KANBAN_DB_PATH = join(AEOLUS_DIR, "kanban.db");
@@ -126,26 +133,10 @@ export async function executeStopFanOut(handlers: {
 
 // ── Scheduled `agy -p` Automations ──────────────────────────────────────────
 
-export interface ScheduledAutomation {
-  id: string;
-  name: string;
-  cron: string;
-  prompt: string;
-  cwd: string;
-  model: string;
-  effort: "none" | "low" | "medium" | "high";
-  enabled: boolean;
-  /** Explicit pause flag. Paused ALWAYS takes precedence over enabled (conflict surfaced in Work view). */
-  paused?: boolean;
-  createdAt: string;
-  lastRunAt: string | null;
-  lastStatus: "idle" | "ok" | "error" | "skipped_estop" | "skipped_paused" | "uncertain";
-  lastOutputPreview: string;
-}
-
 export type AutomationOutcomeTag =
   | "completed"
   | "failed"
+  | "held_quota"
   | "skipped_estop"
   | "skipped_duplicate"
   | "skipped_paused"
@@ -168,65 +159,6 @@ export interface AutomationRunResult {
 /** True when a schedule is marked both enabled and paused (paused always wins). */
 export function hasScheduleConflict(job: Pick<ScheduledAutomation, "enabled" | "paused">): boolean {
   return Boolean(job.enabled && job.paused);
-}
-
-function matchesCronField(field: string, value: number, min: number, max: number): boolean {
-  const trimmed = field.trim();
-  if (trimmed === "*") return true;
-
-  for (const part of trimmed.split(",")) {
-    const stepParts = part.split("/");
-    const rangeExpr = stepParts[0]!;
-    const step = stepParts[1] ? Number.parseInt(stepParts[1], 10) : 1;
-    if (!Number.isInteger(step) || step <= 0) return false;
-
-    if (rangeExpr === "*") {
-      if ((value - min) % step === 0) return true;
-      continue;
-    }
-
-    if (rangeExpr.includes("-")) {
-      const [loStr, hiStr] = rangeExpr.split("-");
-      const lo = Number.parseInt(loStr ?? "", 10);
-      const hi = Number.parseInt(hiStr ?? "", 10);
-      if (
-        Number.isInteger(lo) &&
-        Number.isInteger(hi) &&
-        lo >= min &&
-        hi <= max &&
-        value >= lo &&
-        value <= hi &&
-        (value - lo) % step === 0
-      ) {
-        return true;
-      }
-      continue;
-    }
-
-    const exact = Number.parseInt(rangeExpr, 10);
-    if (Number.isInteger(exact) && exact === value) return true;
-  }
-
-  return false;
-}
-
-export function isValidCronExpression(expr: string): boolean {
-  const fields = expr.trim().split(/\s+/);
-  if (fields.length !== 5) return false;
-  return fields.every((f) => /^[\d*,\-/]+$/.test(f));
-}
-
-export function matchesCronExpression(expr: string, date: Date): boolean {
-  const fields = expr.trim().split(/\s+/);
-  if (fields.length !== 5) return false;
-  const [minF, hourF, domF, monF, dowF] = fields as [string, string, string, string, string];
-  return (
-    matchesCronField(minF, date.getMinutes(), 0, 59) &&
-    matchesCronField(hourF, date.getHours(), 0, 23) &&
-    matchesCronField(domF, date.getDate(), 1, 31) &&
-    matchesCronField(monF, date.getMonth() + 1, 1, 12) &&
-    matchesCronField(dowF, date.getDay(), 0, 6)
-  );
 }
 
 export function loadSchedules(filePath = SCHEDULES_FILE_PATH): ScheduledAutomation[] {
@@ -372,6 +304,7 @@ async function runCommandInCwd(
   try {
     const proc = Bun.spawn(cmd, {
       cwd: cwd || process.cwd(),
+      stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -394,6 +327,21 @@ export type ScheduleCustomExecutor = (
   job: ScheduledAutomation,
 ) => Promise<{ exitCode: number; stdout: string; stderr: string } | null>;
 
+export interface ScheduleQuotaReader {
+  before: () => Promise<FirstPartyQuotaSnapshot | null>;
+  after: () => Promise<FirstPartyQuotaSnapshot | null>;
+}
+
+function scheduleQuotaIsConfigured(job: ScheduledAutomation, dir: string, scope: string | undefined, nowMs: number): boolean {
+  const pool = classifyModelPoolStrict(job.model);
+  const pools = pool === "unknown" ? ["gemini", "third_party"] as const : [pool];
+  const policy = loadReservationPolicy(scope ? { scope, baseDir: dir } : { dir }, true);
+  return Boolean(policy.unreadable) || pools.some((p) => getEffectiveReserveBps(policy, p, nowMs).some((target) => target > 0)
+      || Number.isFinite(getEffectiveWeeklyBudgetBps(policy, p)))
+    || loadReserveRollout(dir).stage !== "disabled"
+    || (existsSync(getQuotaAutopilotPath(dir)) && loadQuotaAutopilotConfig(dir).enabled);
+}
+
 export interface ExistingRunClaim {
   occurrenceKey: string;
   generation: number;
@@ -408,6 +356,7 @@ export async function runScheduledAutomation(
     estopPath?: string;
     runner?: ScheduleCommandRunner;
     customExecutor?: ScheduleCustomExecutor;
+    quotaReader?: ScheduleQuotaReader;
     now?: Date;
     slotUtc?: string;
     requestId?: string;
@@ -436,6 +385,10 @@ export async function runScheduledAutomation(
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
   const slotUtc = options.slotUtc ?? computeScheduleSlotUtc(now);
+  const trackedAtClaim = loadSchedules(filePath).some((saved) => saved.id === job.id);
+  const policyDir = options.briefingDir ?? dirname(filePath);
+  const profile = options.profile ?? getActiveProfile() ?? "default";
+  const routineRevision = getScheduleRoutineRevision(job);
 
   // Paused always beats enabled
   if (job.paused === true) {
@@ -455,9 +408,9 @@ export async function runScheduledAutomation(
       lastStatus: "skipped_estop",
       lastOutputPreview: `Skipped due to ESTOP (${reason})`,
     };
-    persistScheduleUpdate(updated, filePath);
+    const currentJob = persistScheduleRunResult(updated, filePath) ?? updated;
     return {
-      job: updated,
+      job: currentJob,
       ok: false,
       skippedEstop: true,
       outcome: "skipped_estop",
@@ -472,22 +425,17 @@ export async function runScheduledAutomation(
     occurrenceKey = options.existingClaim.occurrenceKey;
     generation = options.existingClaim.generation;
   } else {
-    const routineRevision = hashRoutineRevision({
-      cron: job.cron,
-      prompt: job.prompt,
-      model: job.model,
-      effort: job.effort,
-      cwd: job.cwd,
-    });
     const claimRes = withRunLedger(ledgerPath, (ledger) =>
       ledger.claimOccurrence({
         scope: options.scope ?? "default",
-        profile: options.profile ?? "default",
+        profile,
+        // Keep the old key on profile-local ledgers so upgrading or rolling back cannot replay a slot.
+        keyProfile: options.profile ?? "default",
         routineId: job.id,
         routineRevision,
         slotUtc,
         requestId: options.requestId,
-        owner: options.owner,
+        owner: options.owner ?? "local",
         workspace: job.cwd,
         destination: options.destination,
         claimerPid: options.claimerPid,
@@ -516,11 +464,60 @@ export async function runScheduledAutomation(
     generation = claimRes.generation;
   }
 
-  // Transition to 'dispatched' for exact generation before any side effect
+  function finishUnstarted(outcome: "held_quota" | "skipped_paused" | "skipped_estop", reason: string): AutomationRunResult {
+    const accepted = withRunLedger(ledgerPath, (ledger) => ledger.completeOccurrence(occurrenceKey, generation, {
+      state: outcome === "skipped_paused" ? "cancelled" : outcome,
+      outcomeTag: outcome,
+      holdReason: reason,
+      nowMs: options.now?.getTime() ?? Date.now(),
+    })).accepted;
+    return { job, ok: false, outcome: accepted ? outcome : "stale_generation", occurrenceKey, generation, output: reason };
+  }
+
+  const localBrief = isBriefingSchedule(job);
+  const quotaReader = options.quotaReader ?? { before: fetchFirstPartyQuota, after: fetchFirstPartyQuota };
+  // A custom executor may be billable, even for a schedule configured as a local briefing.
+  const billable = !localBrief || Boolean(options.customExecutor);
+  const needsQuota = () => billable && scheduleQuotaIsConfigured(job, policyDir, options.scope, options.now?.getTime() ?? Date.now());
+  const preQuota = needsQuota() ? await Promise.resolve().then(() => quotaReader.before()).catch(() => null) : null;
+  if (isEstopActive(estopPath)) return finishUnstarted("skipped_estop", "Skipped: ESTOP activated before dispatch.");
+  const current = loadSchedules(filePath).find((saved) => saved.id === job.id);
+  if ((trackedAtClaim && !current) || current?.paused || (job.enabled && current?.enabled === false)
+      || (current && getScheduleRoutineRevision(current) !== routineRevision)) {
+    return finishUnstarted("skipped_paused", "Skipped: schedule was paused, removed, or changed before dispatch.");
+  }
+
+  let quotaLease: AdmissionLease | undefined;
+  if (needsQuota()) {
+    try {
+      const admission = admitBackgroundWork({
+        runId: `schedule:${occurrenceKey}:${generation}`,
+        routineId: job.id,
+        routineRevision,
+        entryPath: "schedule",
+        dir: policyDir,
+        capacityScope: options.scope,
+        baseDir: options.scope ? policyDir : undefined,
+        profileId: profile,
+        modelId: job.model,
+        effort: job.effort,
+        quota: preQuota,
+        nowMs: options.now?.getTime() ?? Date.now(),
+      });
+      if (!admission.allow) return finishUnstarted("held_quota", admission.reason);
+      quotaLease = admission.lease;
+    } catch (error) {
+      console.warn(`[schedule] quota admission unavailable for ${job.id}: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+      return finishUnstarted("held_quota", "Held: quota admission could not be verified.");
+    }
+  }
+
+  // Transition to 'dispatched' for exact generation before any side effect.
   const dispatched = withRunLedger(ledgerPath, (ledger) =>
-    ledger.markDispatched(occurrenceKey, generation, nowMs),
+    ledger.markDispatched(occurrenceKey, generation, options.now?.getTime() ?? Date.now()),
   );
   if (!dispatched) {
+    if (quotaLease) abortAdmissionLease(quotaLease);
     return {
       job,
       ok: false,
@@ -536,10 +533,7 @@ export async function runScheduledAutomation(
   const customRes = options.customExecutor ? await options.customExecutor(job) : null;
   if (customRes) {
     res = customRes;
-  } else if (
-    job.name.startsWith("daily-briefing-") ||
-    job.prompt.includes("[AEOLUS_DAILY_BRIEFING]")
-  ) {
+  } else if (localBrief) {
     // Shared zero-model deterministic briefing executor across daemon, TUI, and direct CLI calls
     const briefingMod = await import("./briefing.js");
     const period = briefingMod.getBriefingSchedulePeriod(job);
@@ -566,6 +560,7 @@ export async function runScheduledAutomation(
     );
   }
 
+  const finishedAtMs = Date.now();
   const safeOut = redactSecrets((res.stdout || res.stderr || "").trim());
   const ok = res.exitCode === 0;
   const preview =
@@ -576,9 +571,24 @@ export async function runScheduledAutomation(
       state: ok ? "completed" : "failed",
       outcomeTag: ok ? "completed" : "failed",
       outputPreview: preview,
-      nowMs: Date.now(),
+      nowMs: finishedAtMs,
     }),
   );
+
+  if (quotaLease) {
+    const postQuota = await Promise.resolve().then(() => quotaReader.after()).catch(() => null);
+    // A missing reading keeps the booking unresolved; failure here must not replay dispatched work.
+    try {
+      settleAdmissionLease(quotaLease, {
+        outcome: ok ? "completed" : "failed",
+        postQuota,
+        stale: !postQuota || Boolean(postQuota.error) || !preQuota || postQuota.fetchedAt <= preQuota.fetchedAt,
+        finishedAtMs,
+      });
+    } catch (error) {
+      console.warn(`[schedule] could not settle quota observation for ${job.id}: ${redactSecrets(error instanceof Error ? error.message : String(error))}`);
+    }
+  }
 
   if (!completion.accepted) {
     return {
@@ -597,9 +607,9 @@ export async function runScheduledAutomation(
     lastStatus: ok ? "ok" : "error",
     lastOutputPreview: preview,
   };
-  persistScheduleUpdate(updated, filePath);
+  const currentJob = persistScheduleRunResult(updated, filePath) ?? updated;
   return {
-    job: updated,
+    job: currentJob,
     ok,
     outcome: ok ? "completed" : "failed",
     occurrenceKey,
@@ -621,6 +631,7 @@ export async function tickDueSchedules(
     estopPath?: string;
     runner?: ScheduleCommandRunner;
     customExecutor?: ScheduleCustomExecutor;
+    quotaReader?: ScheduleQuotaReader;
     now?: Date;
     slotUtc?: string;
     scope?: string;
@@ -643,7 +654,8 @@ export async function tickDueSchedules(
       estopPath: options.estopPath,
       runner: options.runner,
       customExecutor: options.customExecutor,
-      now,
+      quotaReader: options.quotaReader,
+      now: options.now,
       slotUtc,
       scope: options.scope,
       profile: options.profile,
@@ -660,13 +672,16 @@ export async function tickDueSchedules(
   return results;
 }
 
-function persistScheduleUpdate(updated: ScheduledAutomation, filePath: string): void {
+function persistScheduleRunResult(updated: ScheduledAutomation, filePath: string): ScheduledAutomation | undefined {
   const all = loadSchedules(filePath);
   const idx = all.findIndex((s) => s.id === updated.id);
-  if (idx >= 0) {
-    all[idx] = updated;
-    saveSchedules(all, filePath);
-  }
+  const current = all[idx];
+  if (!current || (current.lastRunAt && updated.lastRunAt && current.lastRunAt > updated.lastRunAt)) return current;
+  // Only execution metadata belongs to the runner; never restore pre-dispatch settings over an edit or pause.
+  const next = { ...current, lastRunAt: updated.lastRunAt, lastStatus: updated.lastStatus, lastOutputPreview: updated.lastOutputPreview };
+  all[idx] = next;
+  saveSchedules(all, filePath);
+  return next;
 }
 
 // ── Durable SQLite /kanban DAG Board ────────────────────────────────────────

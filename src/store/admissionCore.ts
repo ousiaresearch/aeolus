@@ -175,7 +175,7 @@ export function evaluateAdmissionVector(input: AdmissionVectorInput): AdmissionE
           : "Held: missing balance or routine cost estimate.",
     "hold:5h": `Held: projected 5h balance (${formatBps(projectedRemainingBps[0])}) below target (${formatBps(effectiveTargetBps[0])}).`,
     "hold:weekly": `Held: projected weekly balance (${formatBps(projectedRemainingBps[1])}) below target (${formatBps(effectiveTargetBps[1])}).`,
-    "hold:budget": `Held: projected weekly background spend (${formatBps(projectedWeeklySpentBps)}) exceeds local cap (${formatBps(input.weeklyBudget)}).`,
+    "hold:budget": describeWeeklyBudgetHold(projectedWeeklySpentBps, input.weeklyBudget),
     run: "Admitted within 5h, weekly, and background budget bounds.",
   };
 
@@ -187,6 +187,10 @@ export function evaluateAdmissionVector(input: AdmissionVectorInput): AdmissionE
     projectedWeeklySpentBps,
     reason: reasonMap[verdict],
   };
+}
+
+export function describeWeeklyBudgetHold(projectedBps: number | null, budgetBps: number): string {
+  return `Held: projected weekly background spend (${formatBps(projectedBps)}) exceeds local cap (${formatBps(budgetBps)}).`;
 }
 
 export function formatBps(bps: number | null | undefined): string {

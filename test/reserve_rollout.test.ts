@@ -62,7 +62,7 @@ describe("B06 · Opt-in rollout, backup privacy & rollback drill", () => {
       ];
       saveSchedules(legacySchedules, schedulesPath);
 
-      // 2. Staged opt-in: shadow -> single routine -> pilot gate blocks early scope expansion -> pass gate -> scope opt-in
+      // 2. Staged opt-in: shadow -> single routine -> local gate blocks -> explicit force for rollback fixture
       enableShadowRollout(dir, nowMs);
       expect(resolveRolloutPolicyForRoutine(loadReserveRollout(dir), { routineId: "legacy-brief-1" })).toEqual({
         active: true,
@@ -84,8 +84,8 @@ describe("B06 · Opt-in rollout, backup privacy & rollback drill", () => {
       expect(premature.gate.readyForScopeExpansion).toBe(false);
 
       recordRolloutCounter({ totalEvaluations: 6, admitted: 5, enforcedHolds: 1 }, dir, nowMs + 3000);
-      expect(evaluatePilotGate(loadReserveRollout(dir)).readyForScopeExpansion).toBe(true);
-      const expanded = optInScopeRollout("default", dir, { nowMs: nowMs + 4000 });
+      expect(evaluatePilotGate(loadReserveRollout(dir)).readyForScopeExpansion).toBe(false);
+      const expanded = optInScopeRollout("default", dir, { force: true, nowMs: nowMs + 4000 });
       expect(expanded.ok).toBe(true);
 
       // 3. Create active reservation & held occurrence in ledger
@@ -330,7 +330,7 @@ describe("B06 · Opt-in rollout, backup privacy & rollback drill", () => {
       expect(cmd.ok).toBe(true);
       expect(cmd.mutated).toBe(true);
 
-      // Low 5h balance would normally hold (hold:5h), but shadow mode observes & counts without blocking
+      // Above the legacy floor, but below the new Reserve goal: observe the staged hold.
       const decision = admitBackgroundWork({
         routineId: "proactive_presence",
         entryPath: "proactive_presence",
@@ -343,11 +343,12 @@ describe("B06 · Opt-in rollout, backup privacy & rollback drill", () => {
             name: "Gemini",
             pool: "gemini",
             buckets: [],
-            fiveHour: { id: "g5", name: "5h", window: "5h", remainingFraction: 0.10, remainingPct: 10 },
+            fiveHour: { id: "g5", name: "5h", window: "5h", remainingFraction: 0.55, remainingPct: 55 },
             weekly: { id: "gw", name: "wk", window: "weekly", remainingFraction: 0.80, remainingPct: 80 },
           },
         },
         upperOverrideBps: [200, 100],
+        reserveOverrideBps: [6000, 0],
         nowMs,
       });
 

@@ -696,7 +696,15 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
     const dir = bridge.getOnboardingDir();
     void tickDueSchedules({
       briefingDir: dir,
+      quotaReader: {
+        before: () => bridge.refreshQuota(),
+        after: () => bridge.refreshQuota(),
+      },
       onRun: (res) => {
+        if (res.outcome === "held_quota") {
+          console.log(`[schedule] ${res.job.id} [held_quota]: ${res.output}`);
+          return;
+        }
         console.log(
           `[schedule] ${res.job.id} (${res.job.cwd}) [${res.job.lastStatus}]: ${res.job.lastOutputPreview}`,
         );
@@ -921,10 +929,7 @@ Quick 2-step setup (100% first-party agy acp — zero LLM API keys):
             upperOverrideBps: [300, 100],
             currentWorkspace: mSnap.cwd,
           },
-          invokeStep: async (prompt) => {
-            const r = await bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 });
-            return { ok: r.ok, text: r.text, error: r.error };
-          },
+          invokeStep: (prompt) => bridge.runProactiveCheckIn(prompt, { timeoutMs: 180_000 }),
         });
         if (missionTick.estopPaused.length > 0) {
           const notice = `🛑 ESTOP paused ${missionTick.estopPaused.length} active autonomous mission(s): ${missionTick.estopPaused.map((m) => m.id).join(", ")}.`;

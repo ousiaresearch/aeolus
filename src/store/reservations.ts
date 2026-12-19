@@ -2,7 +2,6 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -66,6 +65,7 @@ export interface ReservationPolicyFile {
   weeklyBudgets: Partial<Record<ReservationPool, WeeklyBackgroundBudget>>;
   updatedAt: string;
   corruptQuarantinedPath?: string;
+  unreadable?: true;
 }
 
 export interface ReservationStoreOptions {
@@ -92,6 +92,7 @@ export interface SaveReservationInput {
   /** Optional preview token to verify nothing changed since dry-run preview. */
   expectedPreviewToken?: string;
   currentPreviewToken?: string;
+  expectedPolicyRevision?: number;
 }
 
 export interface SaveReservationResult {
@@ -108,6 +109,9 @@ export interface QueuedRoutinePreviewItem {
   id: string;
   label: string;
   revision?: string;
+  slot?: string;
+  limitation?: string;
+  resetPending?: boolean;
   mode: AdmissionMode;
   upper: WindowPair<number | null>;
   changeOnly?: boolean;
@@ -167,7 +171,7 @@ export function resolveReservationsPath(opts?: ReservationStoreOptions): string 
 }
 
 export function isValidIanaTimeZone(tz: string): boolean {
-  if (!tz || typeof tz !== "string" || !tz.trim()) return false;
+  if (!tz || typeof tz !== "string" || !tz.trim() || /^[+-]/.test(tz.trim())) return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: tz.trim() }).format(new Date(0));
     return true;
@@ -355,10 +359,9 @@ function quarantineCorruptPolicyFile(path: string, err: unknown): string | undef
   }
 }
 
-export function loadReservationPolicy(opts?: ReservationStoreOptions): ReservationPolicyFile {
+export function loadReservationPolicy(opts?: ReservationStoreOptions, readOnly = false): ReservationPolicyFile {
   const path = resolveReservationsPath(opts);
   const scope = opts?.scope ?? "default";
-  if (!existsSync(path)) return defaultPolicyFile(scope);
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -374,6 +377,8 @@ export function loadReservationPolicy(opts?: ReservationStoreOptions): Reservati
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : new Date(0).toISOString(),
     };
   } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return defaultPolicyFile(scope);
+    if (readOnly) return { ...defaultPolicyFile(scope), unreadable: true };
     const quarantinedPath = quarantineCorruptPolicyFile(path, err);
     return {
       ...defaultPolicyFile(scope),
@@ -437,21 +442,21 @@ export function getEffectiveWeeklyBudgetBps(
   return entry.budgetBps;
 }
 
-/**
- * Saves or edits the single timed balance target for a pool without invoking any model.
- * Requires an explicit `date` (YYYY-MM-DD) so ambiguous local times (e.g. "20:00" near midnight
- * or "tonight") are never silently guessed.
- */
-export function saveTimedReservation(
-  input: SaveReservationInput,
-  opts?: ReservationStoreOptions,
-): SaveReservationResult {
+export type ValidatedReservation = Omit<TimedReservation,
+  "id" | "allowExpiringBacklog" | "releasedAtMs" | "cancelledAtMs" | "createdAt" | "updatedAt">;
+
+/** Resolve and validate a proposed reservation without reading or writing state. */
+export function validateTimedReservation(input: SaveReservationInput):
+  { ok: true; target: ValidatedReservation } | (Omit<SaveReservationResult, "ok"> & { ok: false }) {
   const nowMs = input.nowMs ?? Date.now();
   if (input.pool !== "gemini" && input.pool !== "third_party") {
     return { ok: false, error: `Invalid pool "${String(input.pool)}". Use "gemini" or "third_party".` };
   }
   if (!isValidIanaTimeZone(input.timeZone)) {
     return { ok: false, error: `Invalid IANA time zone "${input.timeZone}".` };
+  }
+  if (input.protectedWindow !== undefined && input.protectedWindow !== "5h" && input.protectedWindow !== "weekly") {
+    return { ok: false, error: "Invalid protected window. Use 5h or weekly." };
   }
   if (!Number.isInteger(input.targetBps) || input.targetBps < 0 || input.targetBps > 10_000) {
     return { ok: false, error: `Target must be between 0% and 100% (got ${input.targetBps} bps).` };
@@ -478,18 +483,6 @@ export function saveTimedReservation(
     return { ok: false, error: `Invalid date "${input.date}". Expected YYYY-MM-DD.` };
   }
 
-  if (
-    input.expectedPreviewToken &&
-    input.currentPreviewToken &&
-    input.expectedPreviewToken !== input.currentPreviewToken
-  ) {
-    return {
-      ok: false,
-      stalePreview: true,
-      error: "Preview is stale because balances, routines, model, or policy changed. Re-run preview before saving.",
-    };
-  }
-
   const startRes = resolveLocalWallTimeToUtcMs(parsedDate.normalized, startParsed.normalized, input.timeZone);
   if (!startRes.ok) return { ok: false, error: startRes.error };
 
@@ -511,11 +504,7 @@ export function saveTimedReservation(
     return { ok: false, error: "Reservation end time is already in the past." };
   }
 
-  const policy = loadReservationPolicy(opts);
-  const existing = policy.reservations[input.pool];
-  const isoNow = new Date(nowMs).toISOString();
-  const reservation: TimedReservation = {
-    id: existing?.id ?? `res_${randomUUID().slice(0, 8)}`,
+  return { ok: true, target: {
     pool: input.pool,
     protectedWindow: input.protectedWindow ?? "5h",
     targetBps: input.targetBps,
@@ -527,6 +516,35 @@ export function saveTimedReservation(
     startAtMs: startRes.utcMs,
     endAtMs: endRes.utcMs,
     label: input.label?.trim() || undefined,
+  } };
+}
+
+/** Save a validated local balance target. Does not invoke a model. */
+export function saveTimedReservation(
+  input: SaveReservationInput,
+  opts?: ReservationStoreOptions,
+): SaveReservationResult {
+  const nowMs = input.nowMs ?? Date.now();
+  const validated = validateTimedReservation({ ...input, nowMs });
+  if (!validated.ok) return validated;
+  if (input.expectedPreviewToken !== undefined &&
+    (!/^[0-9a-f]{20}$/.test(input.expectedPreviewToken) || input.expectedPreviewToken !== input.currentPreviewToken)) {
+    return {
+      ok: false,
+      stalePreview: true,
+      error: "Preview token is invalid or stale. Re-run preview before saving.",
+    };
+  }
+
+  const policy = loadReservationPolicy(opts, input.expectedPreviewToken !== undefined);
+  if (input.expectedPolicyRevision !== undefined && (policy.unreadable || policy.revision !== input.expectedPolicyRevision)) {
+    return { ok: false, stalePreview: true, error: "Preview token is stale: reservation policy changed. Re-run preview before saving." };
+  }
+  const existing = policy.reservations[input.pool];
+  const isoNow = new Date(nowMs).toISOString();
+  const reservation: TimedReservation = {
+    id: existing?.id ?? `res_${randomUUID().slice(0, 8)}`,
+    ...validated.target,
     allowExpiringBacklog: existing?.allowExpiringBacklog ?? false,
     releasedAtMs: null,
     cancelledAtMs: null,
@@ -647,12 +665,8 @@ export interface PreviewTokenInputs {
   weeklyBudgetBps: number;
   weeklySpentBps: number;
   weeklyPromisedBps: number;
-  queue: ReadonlyArray<{
-    id: string;
-    revision?: string;
-    mode: AdmissionMode;
-    upper: WindowPair<number | null>;
-  }>;
+  context?: unknown;
+  queue: ReadonlyArray<Omit<QueuedRoutinePreviewItem, "label"> & { label?: string }>;
 }
 
 /**
@@ -672,11 +686,22 @@ export function computePreviewToken(inputs: PreviewTokenInputs): string {
     weeklyBudgetBps: Number.isFinite(inputs.weeklyBudgetBps) ? inputs.weeklyBudgetBps : "inf",
     weeklySpentBps: inputs.weeklySpentBps,
     weeklyPromisedBps: inputs.weeklyPromisedBps,
+    context: inputs.context,
     queue: inputs.queue.map((q) => ({
       id: q.id,
+      label: q.label,
       rev: q.revision ?? "",
       mode: q.mode,
       upper: q.upper,
+      slot: q.slot,
+      limitation: q.limitation,
+      resetPending: q.resetPending,
+      changeOnly: q.changeOnly,
+      changed: q.changed,
+      cacheExpired: q.cacheExpired,
+      unknownOutcome: q.unknownOutcome,
+      duplicate: q.duplicate,
+      enabled: q.enabled,
     })),
   });
   return createHash("sha256").update(canonical).digest("hex").slice(0, 20);
@@ -727,7 +752,7 @@ function simulateOrderedQueue(opts: {
       weeklySpent: opts.weeklySpentBps,
       weeklyPromised,
       stale: opts.stale,
-      resetPending: opts.resetPending,
+      resetPending: opts.resetPending || job.resetPending === true,
       estop: opts.estop,
       mode: job.mode,
       dataOK: opts.dataOK,
@@ -789,6 +814,8 @@ export function previewReservationQueue(opts: {
   resetPending?: boolean;
   estop?: boolean;
   dataOK?: boolean;
+  tokenContext?: unknown;
+  showToken?: boolean;
   queue: ReadonlyArray<QueuedRoutinePreviewItem>;
 }): QueuePreviewSummary {
   const committedBps: WindowPair<number> = opts.committedBps ?? [0, 0];
@@ -837,15 +864,21 @@ export function previewReservationQueue(opts: {
     weeklyBudgetBps,
     weeklySpentBps,
     weeklyPromisedBps,
+    context: [opts.tokenContext, marginBps, opts.stale, opts.resetPending, opts.estop, opts.dataOK],
     queue: opts.queue,
   });
 
   const lines: string[] = [
-    `Dry-run preview (${opts.pool}, reserve 5h=${formatBps(opts.reserveBps[0])} / wk=${formatBps(opts.reserveBps[1])}, token=${previewToken}):`,
+    `Dry-run preview (${opts.pool}, reserve 5h=${formatBps(opts.reserveBps[0])} / wk=${formatBps(opts.reserveBps[1])}${opts.showToken === false ? "" : `, token=${previewToken}`}):`,
   ];
-  for (const item of withReserve.items) {
+  for (const [index, item] of withReserve.items.entries()) {
+    const job = opts.queue[index]!;
+    const detail = item.verdict === "run:local" ? "zero model quota"
+      : item.verdict === "run" ? `Projected after costs and cushion: 5h=${formatBps(item.projectedRemainingBps[0])}, weekly=${formatBps(item.projectedRemainingBps[1])}.`
+      : item.verdict === "hold:unknown" && job.limitation ? `${item.reason} ${job.limitation}`
+      : item.reason;
     lines.push(
-      `• ${item.label}: ${item.verdict} (after: 5h=${formatBps(item.projectedRemainingBps[0])}, wk=${formatBps(item.projectedRemainingBps[1])})`,
+      `• ${item.label}: ${item.verdict}${job.slot ? ` at ${job.slot}` : ""} — ${detail}`,
     );
   }
   if (withReserve.firstHold) {
@@ -853,11 +886,12 @@ export function previewReservationQueue(opts: {
       `First hold: ${withReserve.firstHold.label} (${withReserve.firstHold.verdict}).`,
     );
   } else {
-    lines.push("First hold: none (all queued routines fit).");
+    lines.push(withReserve.items.length ? "First hold: none in the simulated rows." : "No occurrences to simulate; this does not verify capacity.");
   }
   if (newlyAdmittedIfDeferredIds.length > 0) {
+    const labels = new Map(opts.queue.map((job) => [job.id, job.label]));
     lines.push(
-      `If reservation is released/deferred: ${newlyAdmittedIfDeferredIds.join(", ")} would also fit.`,
+      `If reservation is released/deferred: ${newlyAdmittedIfDeferredIds.map((id) => labels.get(id) ?? id).join(", ")} would also fit in this simulation.`,
     );
   }
 

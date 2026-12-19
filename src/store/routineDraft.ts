@@ -133,7 +133,7 @@ export function draftRoutineFromText(input: DraftRoutineInput): RoutineDraft {
   const configured = new Set((input.configuredIntegrations ?? []).map((x) => x.toLowerCase()));
   const pool: ReservationPool = input.pool ?? "gemini";
 
-  const policy = loadReservationPolicy({ dir });
+  const policy = loadReservationPolicy({ dir }, true);
   const activeRes = getActiveReservation(policy, pool, nowMs);
   const whatWillWait = activeRes
     ? `Active reserve (${formatBps(activeRes.targetBps)} ${activeRes.protectedWindow} until ${activeRes.endLocal} ${activeRes.timeZone}) may hold model-backed runs if balance drops below target; local non-inference routines still run.`
