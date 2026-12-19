@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RemoteAcpBridge } from "../src/remote/acpBridge.js";
@@ -204,9 +204,13 @@ test.each([1, 2])("preview reads a closed v%i WAL ledger without migrating it or
     }
   }
   const before = readFileSync(path);
+  const walPath = `${path}-wal`;
+  const walBefore = existsSync(walPath) ? readFileSync(walPath) : null;
   const scopeDir = join(dir, "scopes", "shared");
-  const filesBefore = readdirSync(scopeDir);
-  expect(filesBefore).toEqual(["routine-cost.db"]);
+  const nonWalFiles = (files: string[]) =>
+    files.filter((file) => file !== "routine-cost.db-wal" && file !== "routine-cost.db-shm");
+  // macOS SQLite may retain WAL/SHM coordination files after closing a WAL database.
+  expect(nonWalFiles(readdirSync(scopeDir))).toEqual(["routine-cost.db"]);
   const preview = applyQuotaAutopilotCommand(`${REQUEST} --dry-run`, {
     dir, scope: "shared", profile: "work", nowMs: NOW, quota: quota(),
   });
@@ -214,10 +218,13 @@ test.each([1, 2])("preview reads a closed v%i WAL ledger without migrating it or
   expect(preview.message).toContain("Scope commitments: 5h=4%, weekly=2%");
   expect(preview.message).toMatch(/token=[0-9a-f]{20}/);
   expect(readFileSync(path).equals(before)).toBe(true);
+  if (walBefore !== null) {
+    expect(existsSync(walPath)).toBe(true);
+    expect(readFileSync(walPath).equals(walBefore)).toBe(true);
+  }
   // SQLite may create WAL coordination files on read-only open, but preview
   // must not write any application state or change the database itself.
-  expect(readdirSync(scopeDir).filter((file) => file !== "routine-cost.db-wal" && file !== "routine-cost.db-shm"))
-    .toEqual(filesBefore);
+  expect(nonWalFiles(readdirSync(scopeDir))).toEqual(["routine-cost.db"]);
 }));
 
 test("authenticated web quota action uses its profile queue and last telemetry without fetching quota", async () => {

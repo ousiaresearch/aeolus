@@ -241,7 +241,7 @@ describe("P0-3: Shadow-git secret exclusion, broad-dir guard & agent-write ledge
     writeFileSync(join(workDir, "human_notes.txt"), "keep my personal notes!\n");
 
     const rb = rollbackToCheckpoint(workDir, cp1!.shortSha, storeRoot);
-    expect(rb.ok).toBe(true);
+    expect({ ok: rb.ok, error: rb.error }).toEqual({ ok: true, error: undefined });
     expect(readFileSync(join(workDir, "app.ts"), "utf8")).toBe("export const version = 1;\n");
     expect(existsSync(join(workDir, "agent_gen.ts"))).toBe(false);
     // Both secrets AND untouched human untracked files survive rollback cleanly

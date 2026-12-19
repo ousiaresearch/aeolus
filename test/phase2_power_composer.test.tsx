@@ -68,7 +68,7 @@ describe("Shadow-git checkpoints & rollback", () => {
     expect(listed.length).toBeGreaterThanOrEqual(1);
 
     const rb = rollbackToCheckpoint(workDir, cp1!.shortSha, storeRoot);
-    expect(rb.ok).toBe(true);
+    expect({ ok: rb.ok, error: rb.error }).toEqual({ ok: true, error: undefined });
     expect(readFileSync(join(workDir, "hello.ts"), "utf8")).toBe("export const v = 1;\n");
     expect(existsSync(join(workDir, "untracked.ts"))).toBe(false);
   });
