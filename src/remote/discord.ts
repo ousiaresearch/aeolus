@@ -26,6 +26,7 @@ import {
 } from "../store/missions.js";
 import { applyPackCommand } from "../store/packs.js";
 import { applySkillCommand } from "../store/skillInstaller.js";
+import { applyWorldCommand } from "../store/worlds.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { applyPresenceCommand } from "../store/proactive.js";
 import { applyProjectCommand } from "../store/projects.js";
@@ -870,7 +871,7 @@ export class DiscordGateway implements RemoteChannelGateway {
             "☀ **Aeolus Discord Commands**",
             "• `/status` · `/briefing` · `/pivot` · `/yolo` (DM only) · `/pause` · `/unpause`",
             "• `/mission` · `/recall` · `/remind` · `/journal` · `/people` · `/flow`",
-            "• `/connect` · `/project` · `/pack` · `/quota` · `/tools` · `/mcp` · `/voice` · `/presence`",
+            "• `/connect` · `/project` · `/pack` · `/quota` · `/tools` · `/mcp` · `/world` · `/voice` · `/presence`",
           ].join("\n"),
         );
         return true;
@@ -1077,6 +1078,20 @@ export class DiscordGateway implements RemoteChannelGateway {
           profile: getActiveProfile(),
           scriptPath: join(import.meta.dir, "..", "index.tsx"),
         });
+        await this.sendMessage(channelId, out.message);
+        return true;
+      }
+      case "/world": {
+        const sub = (arg.trim().toLowerCase().split(/\s+/)[0] ?? "");
+        const isReadOnly =
+          sub === "" ||
+          sub === "list" ||
+          sub === "status" ||
+          sub === "help" ||
+          sub === "-h" ||
+          sub === "--help";
+        if (!isReadOnly && !(await requireDm("Managing Living Worlds"))) return true;
+        const out = await applyWorldCommand(arg, { dir });
         await this.sendMessage(channelId, out.message);
         return true;
       }

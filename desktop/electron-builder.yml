@@ -1,0 +1,49 @@
+appId: xyz.ousiaresearch.aeolus
+productName: Aeolus
+copyright: "Copyright © 2026 Ousia Research"
+asar: true
+
+directories:
+  output: dist
+
+files:
+  - main.cjs
+  - preload.cjs
+  - connect.html
+  - package.json
+
+artifactName: "Aeolus-${version}-${os}-${arch}.${ext}"
+
+mac:
+  category: public.app-category.developer-tools
+  darkModeSupport: true
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+
+linux:
+  category: Development
+  maintainer: "Ousia Research <hello@ousiaresearch.xyz>"
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+
+publish: null

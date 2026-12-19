@@ -65,6 +65,7 @@ import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
 import { applyWorkCommand } from "../store/workView.js";
 import { applySkillCommand } from "../store/skillInstaller.js";
+import { applyWorldCommand } from "../store/worlds.js";
 import { applyPackCommand } from "../store/packs.js";
 import {
   formatAgentTypeCatalogLine,
@@ -438,6 +439,19 @@ export async function dispatchSlashCommand(
         const detail = err instanceof Error ? err.message : String(err);
         dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `Skill command failed: ${detail}` });
         showToast("Skill command failed", "error");
+      });
+    return { handled: true };
+  }
+  if (lower === "/world") {
+    void applyWorldCommand(arg, { dir: AEOLUS_DIR })
+      .then((res) => {
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: res.message });
+        if (!res.ok) showToast("World command failed", "warning");
+      })
+      .catch((err) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        dispatch({ type: "PUSH_SYSTEM_NOTICE", text: `World command failed: ${detail}` });
+        showToast("World command failed", "error");
       });
     return { handled: true };
   }

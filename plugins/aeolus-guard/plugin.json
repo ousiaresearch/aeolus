@@ -1,6 +1,6 @@
 {
   "name": "aeolus-guard",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Unified first-party token, context & security guardrail plugin for Aeolus on Antigravity CLI: bundles SessionStart/PreToolUse/PostToolUse/PreInvocation/PostInvocation/Stop hooks, 29-tool aeolus-tools MCP server, 5 specialist subagents, 18 core skills, and aeolus-watch App sidecar.",
   "logo": "assets/logo.svg",
   "author": {

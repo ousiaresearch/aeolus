@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { extname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { getSpecialistExtraFiles, listAgentTypes, resolveAgentTypeForDir } from "../store/agentTypes.js";
 import { AEOLUS_DIR } from "../store/discovery.js";
@@ -111,6 +111,30 @@ import {
   type McpHubActionOptions,
 } from "../store/mcpHub.js";
 import { applyVoiceCommand, synthesizeSpeech, type VoiceProviderPreference } from "../store/voice.js";
+import {
+  BRIGHT_STARS,
+  CONSTELLATION_LINES,
+  computePlanetaryPositions,
+  equatorialToHorizontal,
+  generateNogglesSpec,
+  julianDate,
+  lstDeg,
+  moonPositionAndPhase,
+  spectralColorFromBv,
+  sunAltitude,
+  sunPosition,
+} from "../store/skyMath.js";
+import {
+  SAFE_WORLD_ID_RE,
+  applyWorldCommand,
+  fetchWorldWeather,
+  getWorldsInstallRoot,
+  getWorldsSnapshot,
+  loadWorldsState,
+  resolveWorldSpritePack,
+  roundWorldCoord,
+  saveWorldsState,
+} from "../store/worlds.js";
 import type { BridgeEvent, RemoteAcpBridge } from "./acpBridge.js";
 import { resolveSafeOutboundFile } from "./fileTransfer.js";
 import {
@@ -863,9 +887,219 @@ async function dispatchRemoteAction(
         ? { ok: true, message: rep.raw }
         : { ok: false, message: "No live idle ACP session to query /usage." };
     }
+    case "world_command": {
+      const dir =
+        typeof bridge.getOnboardingDir === "function"
+          ? (bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const rawArgs = typeof payload.args === "string"
+        ? payload.args
+        : typeof payload.command === "string"
+          ? payload.command
+          : "";
+      const res = await applyWorldCommand(rawArgs, { dir });
+      return { ok: res.ok, message: res.message };
+    }
     default:
       return { ok: false, message: `Unknown action '${type}'` };
   }
+}
+
+const WORLD_ASSET_MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+};
+
+const SAFE_ASSET_SEGMENT_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+function clampSkyOffsetMinutes(raw: string | null): number {
+  if (!raw) return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-720, Math.min(720, Math.round(n)));
+}
+
+function buildWorldAssetUrl(worldId: string, relPath: string): string {
+  const encodedRel = relPath
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return `/api/worlds/asset/${encodeURIComponent(worldId)}/${encodedRel}`;
+}
+
+function collectWorldSpritePacks(
+  dir: string,
+  activeWorldId: string,
+  installedWorldIds: string[],
+): { spritePack: string[]; spritePacksByWorld: Record<string, string[]> } {
+  const spritePacksByWorld: Record<string, string[]> = {};
+  for (const id of installedWorldIds) {
+    const files = resolveWorldSpritePack(id, dir);
+    if (files.length > 0) {
+      spritePacksByWorld[id] = files.map((f) => buildWorldAssetUrl(id, f.relativePath));
+    }
+  }
+  let spritePack = spritePacksByWorld[activeWorldId] ?? [];
+  if (spritePack.length === 0 && activeWorldId === "meadow-32") {
+    const firstInstalled = Object.keys(spritePacksByWorld)[0];
+    if (firstInstalled) spritePack = spritePacksByWorld[firstInstalled] ?? [];
+  }
+  return { spritePack, spritePacksByWorld };
+}
+
+function isSafeWorldAssetRelPath(rawRel: string): boolean {
+  if (!rawRel || rawRel.includes("\0") || rawRel.includes("\\") || rawRel.startsWith("/")) {
+    return false;
+  }
+  const segs = rawRel.split("/");
+  if (segs.length === 0 || segs.length > 4) return false;
+  for (const seg of segs) {
+    if (!seg || seg === "." || seg === ".." || !SAFE_ASSET_SEGMENT_RE.test(seg)) {
+      return false;
+    }
+  }
+  const ext = extname(segs[segs.length - 1] ?? "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(WORLD_ASSET_MIME_TYPES, ext);
+}
+
+function resolveWorldAssetFile(
+  worldId: string,
+  rawRel: string,
+  dir: string,
+): { path: string; mimeType: string; isSvg: boolean } | null {
+  if (!SAFE_WORLD_ID_RE.test(worldId) || !isSafeWorldAssetRelPath(rawRel)) {
+    return null;
+  }
+  const installRoot = getWorldsInstallRoot(dir);
+  const worldDir = join(installRoot, worldId);
+  const spritesDir = join(worldDir, "sprites");
+  for (const p of [installRoot, worldDir, spritesDir]) {
+    if (!existsSync(p)) return null;
+    try {
+      const st = lstatSync(p);
+      if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    } catch {
+      return null;
+    }
+  }
+  let rootReal: string;
+  let spritesReal: string;
+  let worldReal: string;
+  try {
+    rootReal = realpathSync(installRoot);
+    worldReal = realpathSync(worldDir);
+    spritesReal = realpathSync(spritesDir);
+  } catch {
+    return null;
+  }
+  if (!worldReal.startsWith(rootReal + sep) || !spritesReal.startsWith(worldReal + sep)) {
+    return null;
+  }
+  const candidate = resolve(spritesReal, ...rawRel.split("/"));
+  if (!candidate.startsWith(spritesReal + sep) || !existsSync(candidate)) {
+    return null;
+  }
+  try {
+    const st = lstatSync(candidate);
+    if (!st.isFile() || st.isSymbolicLink()) return null;
+    const fileReal = realpathSync(candidate);
+    if (!fileReal.startsWith(spritesReal + sep)) return null;
+    const ext = extname(fileReal).toLowerCase();
+    const mimeType = WORLD_ASSET_MIME_TYPES[ext];
+    if (!mimeType) return null;
+    return { path: fileReal, mimeType, isSvg: ext === ".svg" };
+  } catch {
+    return null;
+  }
+}
+
+function buildSkyApiPayload(dir: string, offsetMinutes: number): Record<string, unknown> {
+  const worldsSnap = getWorldsSnapshot({ dir });
+  const coords = worldsSnap.effectiveLocation;
+  const targetDate = new Date(Date.now() + offsetMinutes * 60_000);
+  const jd = julianDate(targetDate);
+  const lst = lstDeg(jd, coords.lon);
+
+  const starIndexById = new Map<string, number>();
+  const stars = BRIGHT_STARS.map((star, idx) => {
+    starIndexById.set(star.id, idx);
+    const horiz = equatorialToHorizontal(star.raDeg, star.decDeg, coords.lat, lst);
+    return {
+      id: star.id,
+      name: star.name ?? "",
+      constId: star.constId,
+      mag: star.mag,
+      ...(star.bv !== undefined ? { bv: star.bv } : {}),
+      color: spectralColorFromBv(star.bv),
+      raDeg: star.raDeg,
+      decDeg: star.decDeg,
+      altDeg: horiz.altDeg,
+      azDeg: horiz.azDeg,
+    };
+  });
+
+  const constellations = CONSTELLATION_LINES.map((con) => {
+    const edges: [string, string][] = con.edges.map(([fromId, toId]) => [fromId, toId]);
+    const lines: [number, number][] = [];
+    for (const [fromId, toId] of con.edges) {
+      const a = starIndexById.get(fromId);
+      const b = starIndexById.get(toId);
+      if (a !== undefined && b !== undefined) lines.push([a, b]);
+    }
+    return { id: con.id, name: con.name, edges, lines };
+  });
+
+  const sunEq = sunPosition(targetDate);
+  const sunAlt = sunAltitude(targetDate, coords.lat, coords.lon);
+  const sun = {
+    ...sunAlt,
+    raDeg: sunEq.raDeg,
+    decDeg: sunEq.decDeg,
+    eclLonDeg: sunEq.eclLonDeg,
+  };
+  const moon = moonPositionAndPhase(targetDate, coords.lat, coords.lon);
+  const planets = computePlanetaryPositions(targetDate);
+
+  const nogglesByAgent: Record<string, ReturnType<typeof generateNogglesSpec>> = {
+    aeolus: generateNogglesSpec("aeolus"),
+  };
+  try {
+    const agentType = resolveAgentTypeForDir(dir);
+    if (agentType?.id) {
+      nogglesByAgent[agentType.id] = generateNogglesSpec(agentType.id);
+    }
+  } catch {
+    // ignore optional lookup errors
+  }
+  try {
+    for (const fp of listFleetProfiles()) {
+      const key = (fp.profile || fp.identityName || "").trim().toLowerCase();
+      if (key && !nogglesByAgent[key]) {
+        nogglesByAgent[key] = generateNogglesSpec(key);
+      }
+    }
+  } catch {
+    // ignore optional lookup errors
+  }
+
+  return {
+    ok: true,
+    isoTime: targetDate.toISOString(),
+    offsetMinutes,
+    coords,
+    lstDeg: lst,
+    stars,
+    constellations,
+    sun,
+    moon,
+    planets,
+    nogglesByAgent,
+  };
 }
 
 /**
@@ -887,6 +1121,7 @@ export function createMobileWebFetchHandler(opts: {
     "syncAgy" | "runCmd" | "whichCmd" | "profile" | "fallbackToRoot" | "includeEnv" | "env"
   >;
   toolHealthFetchImpl?: typeof fetch;
+  worldWeatherFetchImpl?: typeof fetch;
 }): (req: Request, srv?: { upgrade: (req: Request, opts: { data: WsData }) => boolean }) => Response | Promise<Response> | undefined {
   const html = opts.html ?? buildMobileAppHtml();
   const ticketStore = opts.ticketStore ?? new WebTicketStore();
@@ -1228,6 +1463,377 @@ export function createMobileWebFetchHandler(opts: {
           ),
         );
       })();
+    }
+
+    if (url.pathname === "/api/worlds" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const snapshot = getWorldsSnapshot({ dir });
+      const { spritePack, spritePacksByWorld } = collectWorldSpritePacks(
+        dir,
+        snapshot.activeWorldId,
+        snapshot.installedWorlds.map((w) => w.id),
+      );
+      return wrap(
+        Response.json(
+          {
+            ok: true,
+            ...snapshot,
+            spritePack,
+            spritePacksByWorld,
+          },
+          { headers: { "Cache-Control": "no-store" } },
+        ),
+      );
+    }
+
+    if (url.pathname === "/api/worlds/sky" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const offsetMinutes = clampSkyOffsetMinutes(url.searchParams.get("offsetMinutes"));
+      return wrap(
+        Response.json(buildSkyApiPayload(dir, offsetMinutes), {
+          headers: { "Cache-Control": "no-store" },
+        }),
+      );
+    }
+
+    if (url.pathname === "/api/worlds/weather" && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const coords = getWorldsSnapshot({ dir }).effectiveLocation;
+      return (async () => {
+        const weather = await fetchWorldWeather(
+          { lat: coords.lat, lon: coords.lon },
+          opts.worldWeatherFetchImpl ? { fetchImpl: opts.worldWeatherFetchImpl } : undefined,
+        );
+        return wrap(
+          Response.json(
+            { ...weather, coords },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/worlds/use" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      return (async () => {
+        let body: Record<string, unknown>;
+        try {
+          const parsed = await req.json();
+          body = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid JSON body" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const worldId = typeof body.worldId === "string" ? body.worldId.trim() : "";
+        if (!worldId || !SAFE_WORLD_ID_RE.test(worldId)) {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid worldId" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const before = getWorldsSnapshot({ dir });
+        if (!before.worlds.some((w) => w.id === worldId)) {
+          return wrap(
+            Response.json(
+              { ok: false, error: `Unknown world "${worldId}"` },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const cur = loadWorldsState(dir);
+        saveWorldsState({ ...cur, activeWorldId: worldId }, dir);
+        const snapshot = getWorldsSnapshot({ dir });
+        return wrap(
+          Response.json({ ok: true, snapshot }, { headers: { "Cache-Control": "no-store" } }),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/worlds/location" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      return (async () => {
+        let body: Record<string, unknown>;
+        try {
+          const parsed = await req.json();
+          body = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid JSON body" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const cur = loadWorldsState(dir);
+        if (body.clear === true) {
+          const { location: _removed, ...rest } = cur;
+          saveWorldsState(rest, dir);
+          return wrap(
+            Response.json(
+              { ok: true, snapshot: getWorldsSnapshot({ dir }) },
+              { headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const latRaw = typeof body.lat === "number" ? body.lat : Number(body.lat);
+        const lonRaw = typeof body.lon === "number" ? body.lon : Number(body.lon);
+        if (
+          !Number.isFinite(latRaw) ||
+          !Number.isFinite(lonRaw) ||
+          latRaw < -90 ||
+          latRaw > 90 ||
+          lonRaw < -180 ||
+          lonRaw > 180
+        ) {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid lat/lon coordinates" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const lat = roundWorldCoord(latRaw);
+        const lon = roundWorldCoord(lonRaw);
+        const rawLabel = typeof body.label === "string" ? body.label.trim().replace(/[\r\n\0]/g, " ") : "";
+        const label = rawLabel ? rawLabel.slice(0, 80) : `${lat}, ${lon}`;
+        saveWorldsState(
+          {
+            ...cur,
+            location: { lat, lon, label, updatedAt: new Date().toISOString() },
+          },
+          dir,
+        );
+        return wrap(
+          Response.json(
+            { ok: true, snapshot: getWorldsSnapshot({ dir }) },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname === "/api/worlds/labels" && req.method === "POST") {
+      if (!isAllowedRequestOrigin(req, url)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden origin" },
+            { status: 403, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      return (async () => {
+        let body: Record<string, unknown>;
+        try {
+          const parsed = await req.json();
+          body = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+        } catch {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Invalid JSON body" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        if (typeof body.show !== "boolean") {
+          return wrap(
+            Response.json(
+              { ok: false, error: "Field 'show' must be a boolean" },
+              { status: 400, headers: { "Cache-Control": "no-store" } },
+            ),
+          );
+        }
+        const cur = loadWorldsState(dir);
+        saveWorldsState({ ...cur, showConstellationLabels: body.show }, dir);
+        return wrap(
+          Response.json(
+            { ok: true, snapshot: getWorldsSnapshot({ dir }) },
+            { headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      })();
+    }
+
+    if (url.pathname.startsWith("/api/worlds/asset/") && req.method === "GET") {
+      const provided = extractRequestToken(req, url);
+      if (!constantTimeTokenEqual(provided, opts.token)) {
+        return wrap(
+          Response.json(
+            { error: "Unauthorized" },
+            { status: 401, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const rawUrlPath = req.url.split("?")[0] ?? "";
+      if (/(?:%2e%2e|%2f|%5c|%00|\.\.|\\)/i.test(rawUrlPath)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Invalid asset path" },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const rest = url.pathname.slice("/api/worlds/asset/".length);
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx <= 0 || slashIdx === rest.length - 1) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Invalid asset path" },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      let worldId: string;
+      let relPath: string;
+      try {
+        worldId = decodeURIComponent(rest.slice(0, slashIdx));
+        relPath = rest
+          .slice(slashIdx + 1)
+          .split("/")
+          .map((seg) => decodeURIComponent(seg))
+          .join("/");
+      } catch {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Malformed asset encoding" },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      if (!SAFE_WORLD_ID_RE.test(worldId) || !isSafeWorldAssetRelPath(relPath)) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "Forbidden or unsupported asset path" },
+            { status: 400, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      const dir =
+        typeof opts.bridge.getOnboardingDir === "function"
+          ? (opts.bridge.getOnboardingDir() ?? AEOLUS_DIR)
+          : AEOLUS_DIR;
+      const asset = resolveWorldAssetFile(worldId, relPath, dir);
+      if (!asset) {
+        return wrap(
+          Response.json(
+            { ok: false, error: "World asset not found" },
+            { status: 404, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
+      try {
+        const bytes = readFileSync(asset.path);
+        const headers: Record<string, string> = {
+          "Content-Type": asset.mimeType,
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=300",
+        };
+        if (asset.isSvg) {
+          headers["Content-Security-Policy"] = "sandbox";
+        }
+        return wrap(new Response(new Uint8Array(bytes), { headers }));
+      } catch {
+        return wrap(
+          Response.json(
+            { ok: false, error: "World asset unavailable" },
+            { status: 404, headers: { "Cache-Control": "no-store" } },
+          ),
+        );
+      }
     }
 
     if (url.pathname === "/api/connections" && req.method === "GET") {

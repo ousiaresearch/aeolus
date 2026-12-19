@@ -354,6 +354,14 @@ export const COCKPIT_SLASH_COMMANDS: SlashCommandEntry[] = [
     insertSpace: true,
   },
   {
+    cmd: "/world",
+    usage: "[list|use <id>|location <lat>,<lon> [label]|location clear|labels on|off|install <dir|git:owner/repo[@ref]> [--allow-script]|rm <id>]",
+    desc: "Switch Living Worlds, sky location, labels & drop-in packs",
+    source: "cockpit",
+    busyPolicy: "dispatch",
+    insertSpace: true,
+  },
+  {
     cmd: "/hub",
     desc: "Open Live TUI Mission Control overlay (Missions, Recall, Journal, Flows, Quota, Projects) [Alt+H]",
     source: "cockpit",

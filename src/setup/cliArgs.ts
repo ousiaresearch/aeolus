@@ -157,6 +157,7 @@ export interface ParsedCliArgs {
     | "flow"
     | "quota"
     | "skill"
+    | "world"
     | "backup"
     | "sandbox"
     | "mcp"
@@ -597,6 +598,7 @@ export function parseCliArgs(
     first === "flow" ||
     first === "quota" ||
     first === "skill" ||
+    first === "world" ||
     first === "backup" ||
     first === "sandbox" ||
     first === "mcp" ||
@@ -662,6 +664,7 @@ export function parseCliArgs(
     "flow",
     "quota",
     "skill",
+    "world",
     "backup",
     "sandbox",
     "mcp",

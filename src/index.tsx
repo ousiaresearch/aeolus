@@ -97,6 +97,7 @@ import { applyPeopleCommand } from "./store/people.js";
 import { applyFlowCommand } from "./store/flows.js";
 import { applyQuotaAutopilotCommand } from "./store/quotaAutopilot.js";
 import { applySkillCommand } from "./store/skillInstaller.js";
+import { applyWorldCommand } from "./store/worlds.js";
 import { applyBackupCliCommand } from "./store/backup.js";
 import { defaultCommandRunner } from "./setup/preflight.js";
 import { runInitWizard } from "./setup/initWizard.js";
@@ -152,6 +153,7 @@ Usage:
   aeolus project [list|add|use|rm]      Bookmark & switch between repos/workspaces
   aeolus tools [list|set|unset|test|mcp-install] Manage optional BYO tooling keys & health checks (0o600 vault)
   aeolus mcp [catalog|list|install|add|doctor] Manage vault-proxied MCP servers
+  aeolus world [list|use|location|install|rm] Switch Living Worlds, sky location, labels & drop-in packs
   aeolus voice [status|mode|voice|test] Configure Voice Presence TTS & modes
   aeolus spawn <type> [name] [options]  1-command isolated specialist provisioning (auto-port + First-Breath)
   aeolus spawn [name] --from <pack>     Spawn a specialist directly from a curated, local, or GitHub pack
@@ -1152,6 +1154,16 @@ async function main() {
       profile: opts.profile ?? getActiveProfile(),
       scriptPath: `${import.meta.dir}/index.tsx`,
     });
+    console.log(res.message);
+    if (!res.ok) process.exit(1);
+    return;
+  }
+
+  if (opts.command === "world") {
+    const rawWorldArgs = opts.subArgs
+      .map((a) => (/[\s"'\\]/.test(a) || a.length === 0 ? `"${a.replace(/([\\"$])/g, "\\$1")}"` : a))
+      .join(" ");
+    const res = await applyWorldCommand(rawWorldArgs, { dir: AEOLUS_DIR });
     console.log(res.message);
     if (!res.ok) process.exit(1);
     return;

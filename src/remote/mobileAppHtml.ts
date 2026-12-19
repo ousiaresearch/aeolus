@@ -1,7 +1,9 @@
 /**
- * Standalone iPhone-first Mobile Web Companion PWA for `aeolus remote`.
+ * Standalone iPhone-first Mobile Web Companion PWA & Widescreen Living Cockpit for `aeolus remote`.
  * Zero external CDN dependencies — works completely offline over Tailscale or LAN Wi-Fi.
  */
+
+import { buildLivingWorldsEngineScript } from "./livingWorldsEngine.js";
 
 export const MOBILE_MANIFEST_JSON = JSON.stringify(
   {
@@ -35,8 +37,10 @@ export const MOBILE_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox=
 </svg>`;
 
 const OUSIA_ORBITAL_SEAL_72 = `<svg class="ousia-seal" width="72" height="72" viewBox="0 0 154 154" fill="none" role="img" aria-label="Ousia Research orbital seal"><g fill="none" stroke="currentColor" stroke-width="1.55"><circle cx="77" cy="77" r="53"/><circle cx="77" cy="77" r="43" stroke-dasharray="2 4"/><path d="M77 10v134M10 77h134" opacity=".46"/><path d="M77 11l4 8-4 6-4-6zM77 128l4 7-4 8-4-8zM11 77l8-4 6 4-6 4zM129 77l6-4 8 4-8 4z"/><path d="M77 53c-7 0-9 9-4 13l-3 6-23 2-5 3 5 3 22 0 3 14 0 14 4 8 1-22 1 22 4-8 0-14 3-14 22 0 5-3-5-3-23-2-3-6c5-4 3-13-4-13Z" fill="currentColor" stroke="none"/><circle cx="77" cy="34" r="2.5" fill="currentColor"/><circle cx="120" cy="77" r="2.3" fill="currentColor"/><circle cx="77" cy="120" r="2.5" fill="currentColor"/><circle cx="34" cy="77" r="2.3" fill="currentColor"/></g></svg>`;
+const OUSIA_ORBITAL_SEAL_24 = `<svg class="ousia-seal" width="22" height="22" viewBox="0 0 154 154" fill="none" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="5"><circle cx="77" cy="77" r="53"/><path d="M77 14v126M14 77h126" opacity=".5"/><circle cx="77" cy="77" r="16" fill="currentColor" stroke="none"/></g></svg>`;
 
 export function buildMobileAppHtml(): string {
+  const safeWorldsEngineJs = buildLivingWorldsEngineScript().replace(/<\/script/gi, "<\\/script");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -96,6 +100,11 @@ export function buildMobileAppHtml(): string {
     --err-soft: #2E1712;
     --backdrop: rgba(6, 12, 9, 0.76);
     --shadow: rgba(4, 10, 7, 0.5);
+    --glass-bg: rgba(16, 26, 22, 0.72);
+    --glass-strong: rgba(18, 30, 25, 0.80);
+    --glass-panel: rgba(18, 31, 26, 0.68);
+    --glass-user: rgba(26, 51, 41, 0.78);
+    --glass-border: rgba(229, 222, 209, 0.14);
   }
   html[data-theme="paper"] {
     /* Field Light (Ousia Paper — exact Brand Bible tokens) */
@@ -125,6 +134,11 @@ export function buildMobileAppHtml(): string {
     --err-soft: #EEDBD4;
     --backdrop: rgba(24, 39, 32, 0.52);
     --shadow: rgba(24, 39, 32, 0.16);
+    --glass-bg: rgba(238, 231, 217, 0.78);
+    --glass-strong: rgba(243, 237, 225, 0.86);
+    --glass-panel: rgba(232, 224, 206, 0.76);
+    --glass-user: rgba(218, 232, 225, 0.84);
+    --glass-border: rgba(24, 39, 32, 0.14);
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body {
@@ -133,13 +147,34 @@ export function buildMobileAppHtml(): string {
     font-family: var(--font-sans);
     font-size: 15px; line-height: 1.48; overscroll-behavior: none;
   }
+  #worldCanvas {
+    position: fixed; inset: 0; width: 100vw; height: 100vh;
+    z-index: 0; pointer-events: none; display: block;
+  }
   .app {
+    position: relative; z-index: 1; background: transparent;
     display: flex; flex-direction: column; height: 100dvh; max-width: 860px; margin: 0 auto;
     padding-top: env(safe-area-inset-top);
     border-left: 1px solid var(--border); border-right: 1px solid var(--border);
   }
-  @media (max-width: 860px) {
+  .cockpit-sidebar { display: none; }
+  .stage-main {
+    display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+    background: transparent; position: relative;
+  }
+  @media (max-width: 899px) {
     .app { border-left: none; border-right: none; }
+    header, .subbar, .chips, .composer, .studio-credit {
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    header { background: var(--glass-strong); }
+    .subbar { background: var(--glass-bg); }
+    .msg { background: var(--glass-bg); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+    .msg.user { background: var(--glass-user); }
+    .msg.assistant { background: var(--glass-strong); }
+    .chips { background: var(--glass-bg); }
+    .composer { background: var(--glass-strong); }
+    .studio-credit { background: var(--glass-bg); }
   }
   header {
     display: flex; align-items: center; justify-content: space-between; gap: 6px;
@@ -514,10 +549,308 @@ export function buildMobileAppHtml(): string {
     font-family: var(--font-mono); font-size: 12px;
   }
   .conn-key-input:focus { outline: none; border-color: var(--primary); }
+
+  /* ── Living Cockpit, Sky Scrubber, Companion Dock & Worlds Gallery ──────── */
+  .composer-dock { position: relative; flex-shrink: 0; }
+  .composer-sprite-dock {
+    position: absolute; right: 18px; bottom: calc(100% + 4px);
+    display: none; align-items: flex-end; justify-content: center;
+    pointer-events: none; z-index: 3;
+    filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.35));
+  }
+  .composer-sprite-dock.active { display: flex; }
+  .composer-sprite-dock img, .composer-sprite-dock video {
+    width: 44px; height: 44px; image-rendering: pixelated; object-fit: contain;
+    border-radius: 6px; display: none;
+  }
+  .sky-scrubber-bar {
+    display: none; align-items: center; justify-content: flex-end; gap: 6px;
+    padding: 4px 12px 2px; flex-shrink: 0;
+  }
+  .sky-scrubber-bar.visible { display: flex; }
+  .sky-scrub-pill {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 4px 10px; border-radius: 999px;
+    border: 1px solid var(--glass-border); background: var(--glass-strong);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    font-family: var(--font-mono); font-size: 10.5px; color: var(--bright);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+  }
+  .sky-scrub-toggle {
+    border: none; background: transparent; color: var(--bright); padding: 0;
+    font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.05em;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .sky-scrub-toggle:hover { color: var(--accent); }
+  .sky-scrub-controls {
+    display: none; align-items: center; gap: 7px;
+  }
+  .sky-scrub-pill.expanded .sky-scrub-controls { display: inline-flex; }
+  .sky-scrub-range {
+    width: 132px; accent-color: var(--primary); cursor: pointer;
+  }
+  .sky-scrub-btn {
+    border: 1px solid var(--glass-border); background: var(--elevated); color: var(--muted);
+    border-radius: 999px; padding: 1px 7px; font-family: var(--font-mono);
+    font-size: 10px; cursor: pointer;
+  }
+  .sky-scrub-btn:hover { color: var(--bright); border-color: var(--primary); }
+  .worlds-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 10px;
+    margin-bottom: 12px;
+  }
+  .world-card {
+    display: flex; flex-direction: column; text-align: left;
+    border: 1px solid var(--border-strong); border-radius: 9px; overflow: hidden;
+    background: var(--elevated); color: var(--text); padding: 0; cursor: pointer;
+    transition: border-color 140ms ease, transform 140ms ease;
+  }
+  .world-card:hover { border-color: var(--primary); transform: translateY(-1px); }
+  .world-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .world-preview-wrap {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; background: #0B1410; overflow: hidden;
+  }
+  .world-preview-canvas { width: 100%; height: 100%; display: block; }
+  .world-active-badge {
+    position: absolute; top: 6px; right: 6px; padding: 1px 6px; border-radius: 999px;
+    background: var(--accent); color: #101A16; font-family: var(--font-mono);
+    font-size: 9px; font-weight: 700; letter-spacing: 0.06em;
+  }
+  .world-card-body { padding: 7px 9px 9px; display: flex; flex-direction: column; gap: 3px; }
+  .world-card-title {
+    display: flex; align-items: center; justify-content: space-between; gap: 4px;
+    font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; color: var(--bright);
+  }
+  .world-card-tag {
+    font-family: var(--font-mono); font-size: 9px; color: var(--muted);
+    border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; text-transform: uppercase;
+  }
+  .world-card-desc {
+    font-size: 11px; color: var(--muted); line-height: 1.32;
+  }
+  .worlds-controls {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 11px 12px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--code-bg);
+  }
+  .worlds-ctrl-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    font-family: var(--font-mono); font-size: 11.5px; color: var(--text);
+  }
+  .worlds-loc-grid {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; width: 100%;
+  }
+  @media (max-width: 560px) {
+    .worlds-loc-grid { grid-template-columns: 1fr 1fr; }
+    .worlds-loc-label { grid-column: span 2; }
+  }
+  .worlds-input {
+    width: 100%; padding: 6px 8px; border-radius: 5px;
+    border: 1px solid var(--border-strong); background: var(--bg); color: var(--bright);
+    font-family: var(--font-mono); font-size: 11.5px;
+  }
+
+  /* ── Widescreen Desktop Cockpit (>= 900px) ──────────────────────────────── */
+  @media (min-width: 900px) {
+    .app {
+      max-width: none; width: 100%; height: 100dvh; overflow: hidden;
+      display: grid; grid-template-columns: 252px minmax(0, 1fr);
+      padding-top: 0; border-left: none; border-right: none;
+    }
+    .cockpit-sidebar {
+      display: flex; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto;
+      padding: 16px 13px 14px;
+      background: var(--glass-panel);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      border-right: 1px solid var(--glass-border);
+      scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+    }
+    .sb-brand {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 2px 2px 10px; border-bottom: 1px solid var(--glass-border);
+    }
+    .sb-brand-left {
+      display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--bright);
+    }
+    .sb-wordmark {
+      font-family: var(--font-display); font-weight: 800; font-size: 18px;
+      letter-spacing: 0.08em; text-transform: uppercase; line-height: 1;
+    }
+    .sb-world-pill {
+      font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.02em;
+      padding: 3px 8px; border-radius: 999px;
+      border: 1px solid var(--accent); background: rgba(229, 190, 139, 0.12);
+      color: var(--bright); cursor: pointer; white-space: nowrap;
+      max-width: 112px; overflow: hidden; text-overflow: ellipsis;
+    }
+    .sb-world-pill:hover { background: rgba(229, 190, 139, 0.22); }
+    .sb-new-btn {
+      width: 100%; padding: 9px 12px; border-radius: 8px;
+      border: 1px solid var(--primary); background: var(--primary); color: var(--primary-ink);
+      font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+      letter-spacing: 0.03em; cursor: pointer; text-align: left;
+    }
+    .sb-new-btn:hover { filter: brightness(1.06); }
+    .sb-nav {
+      display: flex; flex-direction: column; gap: 3px;
+    }
+    .sb-nav-btn {
+      display: flex; align-items: center; justify-content: space-between;
+      width: 100%; padding: 7px 10px; border-radius: 7px;
+      border: 1px solid transparent; background: transparent; color: var(--text);
+      font-family: var(--font-mono); font-size: 11.5px; letter-spacing: 0.02em;
+      cursor: pointer; text-align: left;
+    }
+    .sb-nav-btn:hover {
+      background: var(--glass-bg); border-color: var(--glass-border); color: var(--bright);
+    }
+    .sb-nav-glyph { color: var(--muted); font-size: 10.5px; }
+    .sb-world-card {
+      margin-top: auto; padding: 10px 11px; border-radius: 10px;
+      border: 1px solid var(--glass-border); background: var(--glass-bg);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .sb-world-card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--accent);
+    }
+    .sb-world-coords {
+      font-family: var(--font-mono); font-size: 11px; color: var(--bright);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .sb-world-readout {
+      font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); line-height: 1.38;
+    }
+    .sb-card-actions { display: flex; gap: 6px; margin-top: 3px; }
+    .sb-mini-btn {
+      flex: 1; padding: 5px 8px; border-radius: 6px;
+      border: 1px solid var(--glass-border); background: var(--elevated);
+      color: var(--text); font-family: var(--font-mono); font-size: 10.5px; cursor: pointer;
+    }
+    .sb-mini-btn:hover { border-color: var(--primary); color: var(--bright); }
+
+    .stage-main {
+      padding: 14px 28px 12px; height: 100dvh; overflow: hidden;
+    }
+    header {
+      max-width: 820px; width: 100%; margin: 0 auto 6px;
+      border-radius: 14px; border: 1px solid var(--glass-border);
+      background: var(--glass-strong);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
+      padding: 9px 14px;
+    }
+    .subbar {
+      max-width: 820px; width: 100%; margin: 0 auto 4px;
+      border-radius: 9px; border: 1px solid var(--glass-border);
+      background: var(--glass-bg);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    }
+    #messages {
+      max-width: 820px; width: 100%; margin: 0 auto;
+      padding: 14px 4px 20px; background: transparent;
+    }
+    .msg {
+      background: var(--glass-bg);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-color: var(--glass-border); border-radius: 10px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
+    }
+    .msg.user { background: var(--glass-user); }
+    .msg.assistant { background: var(--glass-strong); }
+    .msg.system { background: var(--glass-bg); }
+    #liveStepsBar, .approval-card, .hatch-card, .hatch-banner {
+      max-width: 820px; width: 100%; margin-left: auto; margin-right: auto;
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    }
+    .auth-gate {
+      background: var(--glass-strong);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 18px 46px rgba(0, 0, 0, 0.34);
+      border-radius: 14px;
+    }
+    .sky-scrubber-bar {
+      max-width: 820px; width: 100%; margin: 0 auto 4px; padding: 0 2px;
+    }
+    .chips {
+      max-width: 820px; width: 100%; margin: 0 auto 7px;
+      border: none; background: transparent; padding: 2px 2px;
+    }
+    .chip {
+      background: var(--glass-bg); border-color: var(--glass-border);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      border-radius: 999px; padding: 4px 11px;
+    }
+    .composer-dock {
+      max-width: 820px; width: 100%; margin: 0 auto;
+    }
+    .composer {
+      border-radius: 22px; padding: 8px 10px 8px 12px;
+      border: 1px solid var(--glass-border);
+      background: var(--glass-strong);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.28);
+    }
+    textarea#prompt {
+      border-radius: 14px; background: rgba(11, 20, 16, 0.48);
+    }
+    html[data-theme="paper"] textarea#prompt {
+      background: rgba(255, 252, 245, 0.72);
+    }
+    #sendBtn { border-radius: 14px; }
+    .studio-credit {
+      max-width: 820px; width: 100%; margin: 6px auto 0;
+      padding: 0 6px; background: transparent; border: none; opacity: 0.78;
+    }
+    .sheet-backdrop { align-items: center; padding: 24px; }
+    .sheet {
+      max-width: 780px; max-height: 84dvh; border-radius: 14px;
+      border: 1px solid var(--glass-border); border-top: 2px solid var(--accent);
+      background: var(--glass-strong);
+      backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
+    }
+  }
 </style>
 </head>
 <body>
+<canvas id="worldCanvas" aria-hidden="true"></canvas>
 <div class="app">
+  <aside class="cockpit-sidebar" id="cockpitSidebar" aria-label="Aeolus Navigation">
+    <div class="sb-brand">
+      <div class="sb-brand-left">
+        ${OUSIA_ORBITAL_SEAL_24}
+        <span class="sb-wordmark">AEOLUS</span>
+      </div>
+      <button class="sb-world-pill" id="sidebarWorldPill" type="button" data-sheet="worlds" title="Open Living Worlds Gallery">Far Watch</button>
+    </div>
+    <button class="sb-new-btn" id="sidebarNewBtn" type="button">+ New chat</button>
+    <nav class="sb-nav" aria-label="Cockpit sections">
+      <button class="sb-nav-btn" type="button" data-sheet="sessions"><span>Sessions</span><span class="sb-nav-glyph">S</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="work"><span>Work Ledger</span><span class="sb-nav-glyph">W</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="connections"><span>Connections</span><span class="sb-nav-glyph">C</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="packs"><span>Skills</span><span class="sb-nav-glyph">K</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="worlds"><span>Worlds</span><span class="sb-nav-glyph">O</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="briefing"><span>Briefing</span><span class="sb-nav-glyph">B</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="recall"><span>Recall</span><span class="sb-nav-glyph">R</span></button>
+      <button class="sb-nav-btn" type="button" data-sheet="about"><span>About</span><span class="sb-nav-glyph">?</span></button>
+    </nav>
+    <div class="sb-world-card" id="sidebarWorldCard">
+      <div class="sb-world-card-head">
+        <span id="sidebarWorldName">Far Watch</span>
+        <span id="sidebarWorldMode">LIVE</span>
+      </div>
+      <div class="sb-world-coords" id="sidebarWorldCoords">Resolving sky…</div>
+      <div class="sb-world-readout" id="sidebarWorldReadout">Observatory dome ready</div>
+      <div class="sb-card-actions">
+        <button class="sb-mini-btn" id="sidebarThemeBtn" type="button">◐ Theme</button>
+        <button class="sb-mini-btn" id="sidebarWorldsBtn" type="button" data-sheet="worlds">Gallery</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="stage-main">
   <header>
     <div class="brand">
       <div id="connDot" class="dot"></div>
@@ -561,8 +894,23 @@ export function buildMobileAppHtml(): string {
   <div id="onboardingHost"></div>
   <div id="approvalHost"></div>
 
+  <div class="sky-scrubber-bar" id="skyScrubber">
+    <div class="sky-scrub-pill" id="skyScrubPill">
+      <button class="sky-scrub-toggle" id="skyScrubToggleBtn" type="button" title="Scrub sky time -12h to +12h">LIVE · ↻</button>
+      <div class="sky-scrub-controls">
+        <span style="color:var(--muted)">-12h</span>
+        <input class="sky-scrub-range" id="skyScrubRange" type="range" min="-720" max="720" step="15" value="0" aria-label="Sky time offset in minutes" />
+        <span style="color:var(--muted)">+12h</span>
+        <span id="skyScrubReadout" style="min-width:46px;text-align:right">LIVE</span>
+        <button class="sky-scrub-btn" id="skyScrubLiveBtn" type="button">LIVE</button>
+        <button class="sky-scrub-btn" id="skyScrubCloseBtn" type="button" aria-label="Collapse sky scrubber">×</button>
+      </div>
+    </div>
+  </div>
+
   <div class="chips">
     <button class="chip chip-deck" data-sheet="deck" type="button">⊞ deck</button>
+    <button class="chip" data-sheet="worlds" type="button">worlds</button>
     <button class="chip" data-sheet="work" type="button">work</button>
     <button class="chip" data-sheet="briefing" type="button">briefing</button>
     <button class="chip" data-sheet="recall" type="button">recall</button>
@@ -571,18 +919,25 @@ export function buildMobileAppHtml(): string {
     <button class="chip" data-action="new" type="button">/new</button>
   </div>
 
-  <div class="composer">
-    <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
-    <input id="cameraInput" type="file" accept="image/*" capture="environment" style="display:none" />
-    <button class="composer-tool" id="lookBtn" type="button" title="Look — snap photo with camera" aria-label="Snap photo with camera"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
-    <button class="composer-tool" id="uploadBtn" type="button" title="Attach image, audio or file" aria-label="Attach file"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
-    <button class="composer-tool" id="voiceBtn" type="button" title="Record voice note (native agy audio)" aria-label="Record voice note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
-    <textarea id="prompt" rows="1" placeholder="Message Aeolus…"></textarea>
-    <button id="sendBtn" type="button">Send</button>
+  <div class="composer-dock">
+    <div class="composer-sprite-dock" id="composerSpriteDock" aria-hidden="true">
+      <video id="composerSpriteVid" autoplay loop muted playsinline></video>
+      <img id="composerSpriteImg" alt="" />
+    </div>
+    <div class="composer">
+      <input id="fileInput" type="file" accept="image/*,audio/*,.md,.txt,.json,.ts,.js,.py" style="display:none" />
+      <input id="cameraInput" type="file" accept="image/*" capture="environment" style="display:none" />
+      <button class="composer-tool" id="lookBtn" type="button" title="Look — snap photo with camera" aria-label="Snap photo with camera"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+      <button class="composer-tool" id="uploadBtn" type="button" title="Attach image, audio or file" aria-label="Attach file"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+      <button class="composer-tool" id="voiceBtn" type="button" title="Record voice note (native agy audio)" aria-label="Record voice note"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg></button>
+      <textarea id="prompt" rows="1" placeholder="Message Aeolus…"></textarea>
+      <button id="sendBtn" type="button">Send</button>
+    </div>
   </div>
   <div class="studio-credit">
     <span>Built by Ousia Research</span>
     <a href="https://ousiaresearch.xyz" target="_blank" rel="noopener noreferrer">ousiaresearch.xyz</a>
+  </div>
   </div>
 </div>
 
@@ -590,6 +945,7 @@ export function buildMobileAppHtml(): string {
   <h3>Field Deck</h3>
   <div class="deck-section">Tools &amp; Memory</div>
   <div class="deck-grid">
+    <button class="deck-tile" data-sheet="worlds" type="button"><span class="deck-tile-name">◇ worlds</span><span class="deck-tile-desc">Live sky, habitats &amp; themes</span></button>
     <button class="deck-tile" data-sheet="work" type="button"><span class="deck-tile-name">work</span><span class="deck-tile-desc">Ledger, holds &amp; reserves</span></button>
     <button class="deck-tile" data-sheet="briefing" type="button"><span class="deck-tile-name">briefing</span><span class="deck-tile-desc">Daily summary &amp; schedule</span></button>
     <button class="deck-tile" data-sheet="reminders" type="button"><span class="deck-tile-name">reminders</span><span class="deck-tile-desc">Timed pings &amp; check-ins</span></button>
@@ -629,6 +985,10 @@ export function buildMobileAppHtml(): string {
   <div class="sheet" id="sheetContent"></div>
 </div>
 <div id="toast"></div>
+
+<script>
+${safeWorldsEngineJs}
+</script>
 
 <script>
 (() => {
@@ -998,16 +1358,19 @@ export function buildMobileAppHtml(): string {
     lastSpriteState = state;
     const vid = $("spriteVid");
     const img = $("spriteImg");
+    const dock = $("composerSpriteDock");
+    const dVid = $("composerSpriteVid");
+    const dImg = $("composerSpriteImg");
     if (!vid || !img) return;
     let cached = spriteUrlCache.get(state);
     if (!cached) {
       try {
-        const hdrs = token ? { Authorization: "Bearer " + token } : {};
-        const res = await fetch("/api/sprite?state=" + encodeURIComponent(state), { headers: hdrs, credentials: "same-origin" });
+        const res = await fetch("/api/sprite?state=" + encodeURIComponent(state), { credentials: "same-origin" });
         if (res.status === 404) {
           spriteMissing = true;
           vid.style.display = "none";
           img.style.display = "none";
+          if (dock) dock.classList.remove("active");
           return;
         }
         if (!res.ok) return;
@@ -1025,10 +1388,23 @@ export function buildMobileAppHtml(): string {
       if (vid.src !== cached.url) vid.src = cached.url;
       vid.style.display = "block";
       vid.play().catch(() => {});
+      if (dock && dVid && dImg) {
+        dImg.style.display = "none";
+        if (dVid.src !== cached.url) dVid.src = cached.url;
+        dVid.style.display = "block";
+        dock.classList.add("active");
+        dVid.play().catch(() => {});
+      }
     } else {
       vid.style.display = "none";
       if (img.src !== cached.url) img.src = cached.url;
       img.style.display = "block";
+      if (dock && dVid && dImg) {
+        dVid.style.display = "none";
+        if (dImg.src !== cached.url) dImg.src = cached.url;
+        dImg.style.display = "block";
+        dock.classList.add("active");
+      }
     }
   }
 
@@ -1038,12 +1414,13 @@ export function buildMobileAppHtml(): string {
     const dot = $("connDot");
     dot.className = "dot " + (s.paused ? "err" : busy ? "busy" : s.activity === "error" ? "err" : "ok");
     void updateSpriteBadge(s.activity);
+    syncWorldActivity(s);
     $("headerTitle").textContent = s.sessionTitle || "ANTIGRAVITY";
     const curModel = (s.models || []).find((m) => m.modelId === s.currentModelId);
     $("modelPill").textContent = curModel ? curModel.name.replace(/^Gemini \\d+\\s*/i, "G ").slice(0, 14) : (s.currentModelId || "model").slice(0, 14);
     $("pausePill").textContent = s.paused ? "PAUSED" : "pause";
     $("pausePill").className = "pill " + (s.paused ? "err" : "");
-    $("statusText").textContent = (s.paused ? "ESTOP PAUSED · " : "") + (s.statusNote || s.activity);
+    $("statusText").textContent = (s.paused ? "ESTOP PAUSED · " : "") + (s.statusNote || s.activity || "Ready");
 
     const qParts = [];
     if (s.quota && s.quota.gemini && s.quota.gemini.fiveHour && typeof s.quota.gemini.fiveHour.remainingPct === "number") qParts.push("G:" + s.quota.gemini.fiveHour.remainingPct + "%");
@@ -1656,6 +2033,9 @@ export function buildMobileAppHtml(): string {
     } else if (kind === "packs") {
       sc.innerHTML = "<h3>📦 Specialist Packs</h3><p style='color:var(--muted);font-size:12px'>Loading starter &amp; installed packs…</p>";
       loadPacksSheet(sc);
+    } else if (kind === "worlds") {
+      sc.innerHTML = "<h3>◇ Living Worlds</h3><p style='color:var(--muted);font-family:var(--font-mono);font-size:12px'>Loading observatory &amp; habitats…</p>";
+      loadWorldsSheet(sc);
     }
     $("sheetBackdrop").classList.add("open");
   }
@@ -2992,7 +3372,639 @@ export function buildMobileAppHtml(): string {
     sc.appendChild(actions);
   }
 
-  function closeSheet() { $("sheetBackdrop").classList.remove("open"); }
+  /* ── Living Worlds State, Scrubber & Gallery Sheet ─────────────────────── */
+  let worldEngine = null;
+  let worldsBooted = false;
+  let skyRefreshTimer = null;
+  let weatherRefreshTimer = null;
+  let skyScrubDebounceTimer = null;
+  let lastPointerPushMs = 0;
+  let sheetScrubRange = null;
+  let sheetScrubReadout = null;
+  const worldState = {
+    activeWorldId: "far-watch",
+    worlds: [],
+    effectiveLocation: null,
+    hasExplicitLocation: false,
+    showConstellationLabels: false,
+    skyOffsetMinutes: 0,
+    sky: null,
+    weather: null,
+    spritePack: [],
+  };
+
+  function currentThemeName() {
+    return document.documentElement.getAttribute("data-theme") === "paper" ? "paper" : "dark";
+  }
+
+  function isReducedMotionPreferred() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    } catch {
+      return false;
+    }
+  }
+
+  function formatOffsetLabel(mins) {
+    const n = Math.round(Number(mins) || 0);
+    if (n === 0) return "LIVE";
+    const sign = n > 0 ? "+" : "-";
+    const abs = Math.abs(n);
+    const h = Math.floor(abs / 60);
+    const m = abs % 60;
+    return sign + String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0") + "h";
+  }
+
+  function normalizeClientWeather(w) {
+    if (!w || typeof w !== "object") return null;
+    const rawCloud = typeof w.cloudCover === "number" && isFinite(w.cloudCover) ? w.cloudCover : 20;
+    return {
+      windSpeedKmh: typeof w.windSpeedKmh === "number" ? w.windSpeedKmh : 10,
+      windDirectionDeg: typeof w.windDirectionDeg === "number" ? w.windDirectionDeg : 245,
+      cloudCover: rawCloud > 1 ? rawCloud / 100 : rawCloud,
+      precipitationMm: typeof w.precipitationMm === "number" ? w.precipitationMm : 0,
+      isRaining: Boolean(w.isRaining),
+      isSnowing: Boolean(w.isSnowing),
+      temperatureC: typeof w.temperatureC === "number" ? w.temperatureC : undefined,
+      isDay: typeof w.isDay === "boolean" ? w.isDay : undefined,
+    };
+  }
+
+  function findActiveWorldSpec() {
+    return (worldState.worlds || []).find((w) => w.id === worldState.activeWorldId) || null;
+  }
+
+  function resolveRenderWorldId(worldId) {
+    const api = window.AeolusWorlds;
+    if (api && typeof api.listWorlds === "function") {
+      const ids = api.listWorlds().map((m) => m.id);
+      if (ids.includes(worldId)) return worldId;
+    }
+    const spec = (worldState.worlds || []).find((w) => w.id === worldId);
+    if (spec && spec.spritePack) return "meadow-32";
+    return "far-watch";
+  }
+
+  function syncSidebarWorldCard() {
+    const spec = findActiveWorldSpec();
+    const api = window.AeolusWorlds;
+    const meta = api && typeof api.getWorldMeta === "function" ? api.getWorldMeta(resolveRenderWorldId(worldState.activeWorldId)) : null;
+    const name = (spec && spec.name) || (meta && meta.name) || "Far Watch";
+    const pill = $("sidebarWorldPill");
+    if (pill) pill.textContent = name;
+    const sbName = $("sidebarWorldName");
+    if (sbName) sbName.textContent = name;
+    const sbMode = $("sidebarWorldMode");
+    if (sbMode) sbMode.textContent = formatOffsetLabel(worldState.skyOffsetMinutes);
+    const coordsEl = $("sidebarWorldCoords");
+    if (coordsEl) {
+      const loc = worldState.effectiveLocation;
+      if (loc) {
+        coordsEl.textContent = loc.label + (loc.approximate ? " (approx)" : "");
+      } else {
+        coordsEl.textContent = "Timezone fallback";
+      }
+    }
+    const readoutEl = $("sidebarWorldReadout");
+    if (readoutEl) {
+      const wid = worldState.activeWorldId;
+      if (wid === "wind-atlas" || wid === "rain-greenhouse") {
+        if (worldState.weather) {
+          const w = worldState.weather;
+          const temp = typeof w.temperatureC === "number" ? Math.round(w.temperatureC) + "°C · " : "";
+          const cond = w.isSnowing ? "Snow" : w.isRaining ? "Rain" : (w.cloudCover > 60 ? "Cloudy" : "Clear");
+          readoutEl.textContent = temp + Math.round(w.windSpeedKmh || 0) + " km/h · " + cond;
+        } else {
+          readoutEl.textContent = "Fetching regional weather…";
+        }
+      } else if (wid === "scriptorium") {
+        readoutEl.textContent = "Candlelit study · quiet cadence";
+      } else if (wid === "field-instrument") {
+        readoutEl.textContent = "Minimal focus · reduced motion";
+      } else if (worldState.sky && worldState.sky.sun && worldState.sky.moon) {
+        const sunPhase = String(worldState.sky.sun.phase || "sky");
+        const illum = Math.round((Number(worldState.sky.moon.illumination) || 0) * 100);
+        const mName = worldState.sky.moon.name || "Moon";
+        readoutEl.textContent = sunPhase.charAt(0).toUpperCase() + sunPhase.slice(1) + " · " + mName + " (" + illum + "%)";
+      } else {
+        readoutEl.textContent = "Real-sky dome active";
+      }
+    }
+    const scrubBar = $("skyScrubber");
+    if (scrubBar) {
+      const hasScrub = Boolean(meta && meta.hasSkyScrubber);
+      scrubBar.classList.toggle("visible", hasScrub);
+    }
+    const toggleBtn = $("skyScrubToggleBtn");
+    if (toggleBtn) {
+      const lbl = formatOffsetLabel(worldState.skyOffsetMinutes);
+      toggleBtn.textContent = lbl + " · ↻";
+    }
+    const rangeEl = $("skyScrubRange");
+    if (rangeEl && Number(rangeEl.value) !== worldState.skyOffsetMinutes) {
+      rangeEl.value = String(worldState.skyOffsetMinutes);
+    }
+    const scrubReadout = $("skyScrubReadout");
+    if (scrubReadout) scrubReadout.textContent = formatOffsetLabel(worldState.skyOffsetMinutes);
+    if (sheetScrubRange && Number(sheetScrubRange.value) !== worldState.skyOffsetMinutes) {
+      sheetScrubRange.value = String(worldState.skyOffsetMinutes);
+    }
+    if (sheetScrubReadout) sheetScrubReadout.textContent = formatOffsetLabel(worldState.skyOffsetMinutes);
+  }
+
+  function pushWorldEngineState(patch) {
+    if (!worldEngine) return;
+    try {
+      worldEngine.setState(patch);
+    } catch {}
+  }
+
+  function syncWorldActivity(s) {
+    if (!s) return;
+    const raw = String(s.activity || "idle");
+    const status = raw === "tool_use" ? "working" : (["idle", "thinking", "working", "listening", "celebrating"].includes(raw) ? raw : "idle");
+    const agentName = (s.agentName || (s.sessionTitle ? String(s.sessionTitle).slice(0, 18) : "Aeolus"));
+    pushWorldEngineState({
+      status,
+      companionState: status,
+      agents: [{ id: "aeolus", name: agentName, status }],
+    });
+  }
+
+  function applyWorldsSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== "object") return;
+    if (snapshot.activeWorldId) worldState.activeWorldId = snapshot.activeWorldId;
+    if (Array.isArray(snapshot.worlds)) worldState.worlds = snapshot.worlds;
+    if (snapshot.effectiveLocation) worldState.effectiveLocation = snapshot.effectiveLocation;
+    if (typeof snapshot.hasExplicitLocation === "boolean") worldState.hasExplicitLocation = snapshot.hasExplicitLocation;
+    if (typeof snapshot.showConstellationLabels === "boolean") worldState.showConstellationLabels = snapshot.showConstellationLabels;
+    if (Array.isArray(snapshot.spritePack)) worldState.spritePack = snapshot.spritePack;
+    const loc = worldState.effectiveLocation;
+    if (worldEngine) {
+      try {
+        worldEngine.setWorld(resolveRenderWorldId(worldState.activeWorldId));
+      } catch {}
+      pushWorldEngineState({
+        theme: currentThemeName(),
+        showLabels: worldState.showConstellationLabels,
+        ...(loc ? { lat: loc.lat, lon: loc.lon } : {}),
+        spritePack: worldState.spritePack.length ? worldState.spritePack : null,
+      });
+    }
+    syncSidebarWorldCard();
+  }
+
+  function initWorldEngine() {
+    const canvas = $("worldCanvas");
+    if (!canvas || !window.AeolusWorlds || typeof window.AeolusWorlds.create !== "function") return;
+    try {
+      worldEngine = window.AeolusWorlds.create(canvas, {
+        worldId: worldState.activeWorldId,
+        isMobile: window.innerWidth < 900,
+        reducedMotion: isReducedMotionPreferred(),
+      });
+      pushWorldEngineState({
+        theme: currentThemeName(),
+        showLabels: worldState.showConstellationLabels,
+      });
+    } catch {
+      worldEngine = null;
+    }
+    syncSidebarWorldCard();
+    window.addEventListener("resize", () => {
+      pushWorldEngineState({ isMobile: window.innerWidth < 900 });
+    });
+    try {
+      const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+      if (mq && typeof mq.addEventListener === "function") {
+        mq.addEventListener("change", (ev) => {
+          pushWorldEngineState({ reducedMotion: Boolean(ev.matches) });
+        });
+      }
+    } catch {}
+    document.addEventListener("pointermove", (e) => {
+      if (!worldEngine || window.innerWidth < 900) return;
+      const now = performance.now();
+      if (now - lastPointerPushMs < 24) return;
+      lastPointerPushMs = now;
+      worldEngine.setPointer(e.clientX, e.clientY, true);
+    }, { passive: true });
+    document.addEventListener("pointerleave", () => {
+      if (worldEngine) worldEngine.setPointer(0, 0, false);
+    });
+  }
+
+  async function fetchWorldsCatalog() {
+    try {
+      const res = await fetch("/api/worlds", { credentials: "same-origin" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && data.ok) applyWorldsSnapshot(data);
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchWorldSky(offsetMinutes) {
+    const eff = Math.max(-720, Math.min(720, Math.round(Number(offsetMinutes) || 0)));
+    try {
+      const res = await fetch("/api/worlds/sky?offsetMinutes=" + encodeURIComponent(String(eff)), { credentials: "same-origin" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data && data.ok) {
+        worldState.sky = data;
+        if (data.coords) worldState.effectiveLocation = data.coords;
+        pushWorldEngineState({
+          sky: data,
+          ...(data.coords ? { lat: data.coords.lat, lon: data.coords.lon } : {}),
+        });
+        syncSidebarWorldCard();
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchWorldWeatherData() {
+    try {
+      const res = await fetch("/api/worlds/weather", { credentials: "same-origin" });
+      if (!res.ok) return null;
+      const data = await res.json();
+      if (data) {
+        worldState.weather = data;
+        if (data.coords) worldState.effectiveLocation = data.coords;
+        pushWorldEngineState({ weather: normalizeClientWeather(data) });
+        syncSidebarWorldCard();
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  function setSkyOffsetMinutes(nextMinutes) {
+    const clamped = Math.max(-720, Math.min(720, Math.round(Number(nextMinutes) || 0)));
+    worldState.skyOffsetMinutes = clamped;
+    pushWorldEngineState({ skyOffsetMinutes: clamped });
+    syncSidebarWorldCard();
+    if (skyScrubDebounceTimer) clearTimeout(skyScrubDebounceTimer);
+    skyScrubDebounceTimer = setTimeout(() => {
+      skyScrubDebounceTimer = null;
+      void fetchWorldSky(clamped);
+    }, 120);
+  }
+
+  async function bootstrapWorlds() {
+    await fetchWorldsCatalog();
+    await Promise.all([
+      fetchWorldSky(worldState.skyOffsetMinutes),
+      fetchWorldWeatherData(),
+    ]);
+    if (worldsBooted) return;
+    worldsBooted = true;
+    skyRefreshTimer = setInterval(() => {
+      if (!document.hidden) void fetchWorldSky(worldState.skyOffsetMinutes);
+    }, 60000);
+    weatherRefreshTimer = setInterval(() => {
+      if (!document.hidden) void fetchWorldWeatherData();
+    }, 600000);
+  }
+
+  async function postWorldsJson(path, body) {
+    const res = await fetch(path, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({ ok: false, error: "Request failed" }));
+    return { ok: res.ok && data && data.ok !== false, data };
+  }
+
+  async function loadWorldsSheet(sc) {
+    if (!worldState.worlds.length) {
+      await fetchWorldsCatalog();
+    } else {
+      void fetchWorldsCatalog();
+    }
+    const worlds = worldState.worlds.length
+      ? worldState.worlds
+      : (window.AeolusWorlds && typeof window.AeolusWorlds.listWorlds === "function"
+          ? window.AeolusWorlds.listWorlds().map((m) => ({ id: m.id, name: m.name, tagline: m.subtitle, category: "observatory", builtin: true }))
+          : []);
+
+    sc.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "conn-head";
+    head.innerHTML = "<h3>◇ Living Worlds</h3>";
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "conn-btn";
+    closeBtn.textContent = "Close";
+    closeBtn.onclick = closeSheet;
+    head.appendChild(closeBtn);
+    sc.appendChild(head);
+
+    const grid = document.createElement("div");
+    grid.className = "worlds-grid";
+    const cardEls = [];
+    const loc = worldState.effectiveLocation || { lat: 39.45, lon: -75.72 };
+    const normWx = normalizeClientWeather(worldState.weather);
+
+    for (const w of worlds) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "world-card" + (w.id === worldState.activeWorldId ? " active" : "");
+      btn.dataset.worldId = w.id;
+
+      const wrap = document.createElement("div");
+      wrap.className = "world-preview-wrap";
+      const cv = document.createElement("canvas");
+      cv.className = "world-preview-canvas";
+      cv.width = 320;
+      cv.height = 180;
+      wrap.appendChild(cv);
+      if (w.id === worldState.activeWorldId) {
+        const badge = document.createElement("span");
+        badge.className = "world-active-badge";
+        badge.textContent = "ACTIVE";
+        wrap.appendChild(badge);
+      }
+
+      const body = document.createElement("div");
+      body.className = "world-card-body";
+      const titleRow = document.createElement("div");
+      titleRow.className = "world-card-title";
+      const nm = document.createElement("span");
+      nm.textContent = w.name || w.id;
+      titleRow.appendChild(nm);
+      if (!w.builtin || w.spritePack) {
+        const tag = document.createElement("span");
+        tag.className = "world-card-tag";
+        tag.textContent = w.builtin ? "pack" : "custom";
+        titleRow.appendChild(tag);
+      }
+      const desc = document.createElement("div");
+      desc.className = "world-card-desc";
+      desc.textContent = w.tagline || "";
+      body.appendChild(titleRow);
+      body.appendChild(desc);
+
+      btn.appendChild(wrap);
+      btn.appendChild(body);
+      btn.onclick = async () => {
+        const prevId = worldState.activeWorldId;
+        worldState.activeWorldId = w.id;
+        if (worldEngine) {
+          try { worldEngine.setWorld(resolveRenderWorldId(w.id)); } catch {}
+        }
+        syncSidebarWorldCard();
+        cardEls.forEach((c) => {
+          const isAct = c.dataset.worldId === w.id;
+          c.classList.toggle("active", isAct);
+          const oldBadge = c.querySelector(".world-active-badge");
+          if (isAct && !oldBadge) {
+            const b = document.createElement("span");
+            b.className = "world-active-badge";
+            b.textContent = "ACTIVE";
+            c.querySelector(".world-preview-wrap").appendChild(b);
+          } else if (!isAct && oldBadge) {
+            oldBadge.remove();
+          }
+        });
+        const res = await postWorldsJson("/api/worlds/use", { worldId: w.id });
+        if (res.ok && res.data && res.data.snapshot) {
+          applyWorldsSnapshot(res.data.snapshot);
+          showToast("World: " + (w.name || w.id));
+        } else {
+          worldState.activeWorldId = prevId;
+          if (worldEngine) {
+            try { worldEngine.setWorld(resolveRenderWorldId(prevId)); } catch {}
+          }
+          syncSidebarWorldCard();
+          showToast((res.data && res.data.error) || "Could not switch world");
+        }
+      };
+
+      grid.appendChild(btn);
+      cardEls.push(btn);
+
+      if (window.AeolusWorlds && typeof window.AeolusWorlds.renderPreview === "function") {
+        try {
+          window.AeolusWorlds.renderPreview(cv, resolveRenderWorldId(w.id), {
+            width: 320,
+            height: 180,
+            theme: currentThemeName(),
+            lat: loc.lat,
+            lon: loc.lon,
+            skyOffsetMinutes: worldState.skyOffsetMinutes,
+            showLabels: worldState.showConstellationLabels,
+            weather: normWx || undefined,
+            sky: worldState.sky || undefined,
+          });
+        } catch {}
+      }
+    }
+    sc.appendChild(grid);
+
+    const ctrls = document.createElement("div");
+    ctrls.className = "worlds-controls";
+
+    // Constellation labels toggle
+    const labelRow = document.createElement("label");
+    labelRow.className = "worlds-ctrl-row";
+    labelRow.style.cursor = "pointer";
+    const labelTxt = document.createElement("span");
+    labelTxt.textContent = "Constellation labels";
+    const labelChk = document.createElement("input");
+    labelChk.type = "checkbox";
+    labelChk.style.cssText = "width:16px;height:16px;accent-color:var(--relay);cursor:pointer";
+    labelChk.checked = Boolean(worldState.showConstellationLabels);
+    labelChk.onchange = async () => {
+      const next = Boolean(labelChk.checked);
+      worldState.showConstellationLabels = next;
+      pushWorldEngineState({ showLabels: next });
+      const res = await postWorldsJson("/api/worlds/labels", { show: next });
+      if (res.ok && res.data && res.data.snapshot) {
+        applyWorldsSnapshot(res.data.snapshot);
+        showToast("Constellation labels " + (next ? "on" : "off"));
+      } else {
+        labelChk.checked = !next;
+        worldState.showConstellationLabels = !next;
+        pushWorldEngineState({ showLabels: !next });
+        showToast((res.data && res.data.error) || "Failed to update labels");
+      }
+    };
+    labelRow.appendChild(labelTxt);
+    labelRow.appendChild(labelChk);
+    ctrls.appendChild(labelRow);
+
+    // Synced 24h Sky Time Scrubber
+    const scrubRow = document.createElement("div");
+    scrubRow.className = "worlds-ctrl-row";
+    const scrubLbl = document.createElement("span");
+    scrubLbl.textContent = "24h Sky time";
+    const scrubMid = document.createElement("div");
+    scrubMid.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;justify-content:flex-end";
+    const sRange = document.createElement("input");
+    sRange.type = "range";
+    sRange.min = "-720";
+    sRange.max = "720";
+    sRange.step = "15";
+    sRange.value = String(worldState.skyOffsetMinutes);
+    sRange.className = "sky-scrub-range";
+    sRange.style.width = "160px";
+    const sVal = document.createElement("span");
+    sVal.style.minWidth = "46px";
+    sVal.style.textAlign = "right";
+    sVal.textContent = formatOffsetLabel(worldState.skyOffsetMinutes);
+    const sReset = document.createElement("button");
+    sReset.type = "button";
+    sReset.className = "conn-btn";
+    sReset.textContent = "Now";
+    sRange.oninput = () => {
+      setSkyOffsetMinutes(Number(sRange.value));
+      sVal.textContent = formatOffsetLabel(worldState.skyOffsetMinutes);
+    };
+    sReset.onclick = () => {
+      sRange.value = "0";
+      setSkyOffsetMinutes(0);
+      sVal.textContent = "LIVE";
+    };
+    sheetScrubRange = sRange;
+    sheetScrubReadout = sVal;
+    scrubMid.appendChild(sRange);
+    scrubMid.appendChild(sVal);
+    scrubMid.appendChild(sReset);
+    scrubRow.appendChild(scrubLbl);
+    scrubRow.appendChild(scrubMid);
+    ctrls.appendChild(scrubRow);
+
+    // Observer coarse location inputs
+    const locHeader = document.createElement("div");
+    locHeader.className = "worlds-ctrl-row";
+    locHeader.innerHTML = "<span>Observer location <span style='color:var(--muted)'>(~1 km rounded)</span></span>";
+    ctrls.appendChild(locHeader);
+
+    const locGrid = document.createElement("div");
+    locGrid.className = "worlds-loc-grid";
+    const latInp = document.createElement("input");
+    latInp.type = "number";
+    latInp.step = "0.01";
+    latInp.placeholder = "Latitude";
+    latInp.className = "worlds-input";
+    latInp.value = String(loc.lat != null ? loc.lat : "");
+    const lonInp = document.createElement("input");
+    lonInp.type = "number";
+    lonInp.step = "0.01";
+    lonInp.placeholder = "Longitude";
+    lonInp.className = "worlds-input";
+    lonInp.value = String(loc.lon != null ? loc.lon : "");
+    const lblInp = document.createElement("input");
+    lblInp.type = "text";
+    lblInp.placeholder = "Label (optional)";
+    lblInp.className = "worlds-input worlds-loc-label";
+    lblInp.value = worldState.hasExplicitLocation && loc.label ? loc.label : "";
+    locGrid.appendChild(latInp);
+    locGrid.appendChild(lonInp);
+    locGrid.appendChild(lblInp);
+    ctrls.appendChild(locGrid);
+
+    const locBtns = document.createElement("div");
+    locBtns.style.cssText = "display:flex;gap:6px;flex-wrap:wrap";
+    const saveLocBtn = document.createElement("button");
+    saveLocBtn.type = "button";
+    saveLocBtn.className = "conn-btn primary";
+    saveLocBtn.textContent = "Save location";
+    saveLocBtn.onclick = async () => {
+      const lat = Number(latInp.value);
+      const lon = Number(lonInp.value);
+      if (!isFinite(lat) || !isFinite(lon)) {
+        showToast("Enter valid lat / lon numbers");
+        return;
+      }
+      const res = await postWorldsJson("/api/worlds/location", {
+        lat: Math.round(lat * 100) / 100,
+        lon: Math.round(lon * 100) / 100,
+        label: lblInp.value.trim(),
+      });
+      if (res.ok && res.data && res.data.snapshot) {
+        applyWorldsSnapshot(res.data.snapshot);
+        void fetchWorldSky(worldState.skyOffsetMinutes);
+        void fetchWorldWeatherData();
+        showToast("Saved coarse location");
+      } else {
+        showToast((res.data && res.data.error) || "Invalid coordinates");
+      }
+    };
+    const clearLocBtn = document.createElement("button");
+    clearLocBtn.type = "button";
+    clearLocBtn.className = "conn-btn";
+    clearLocBtn.textContent = "Clear";
+    clearLocBtn.onclick = async () => {
+      const res = await postWorldsJson("/api/worlds/location", { clear: true });
+      if (res.ok && res.data && res.data.snapshot) {
+        applyWorldsSnapshot(res.data.snapshot);
+        latInp.value = String(worldState.effectiveLocation ? worldState.effectiveLocation.lat : "");
+        lonInp.value = String(worldState.effectiveLocation ? worldState.effectiveLocation.lon : "");
+        lblInp.value = "";
+        void fetchWorldSky(worldState.skyOffsetMinutes);
+        void fetchWorldWeatherData();
+        showToast("Reset to timezone fallback");
+      } else {
+        showToast("Could not clear location");
+      }
+    };
+    const geoBtn = document.createElement("button");
+    geoBtn.type = "button";
+    geoBtn.className = "conn-btn";
+    geoBtn.textContent = "Use device location";
+    geoBtn.onclick = () => {
+      if (!navigator.geolocation) {
+        showToast("Geolocation unavailable");
+        return;
+      }
+      geoBtn.disabled = true;
+      navigator.geolocation.getCurrentPosition(
+        async (pos) => {
+          geoBtn.disabled = false;
+          const rLat = Math.round(pos.coords.latitude * 100) / 100;
+          const rLon = Math.round(pos.coords.longitude * 100) / 100;
+          latInp.value = String(rLat);
+          lonInp.value = String(rLon);
+          const res = await postWorldsJson("/api/worlds/location", {
+            lat: rLat,
+            lon: rLon,
+            label: lblInp.value.trim() || "Device (coarse)",
+          });
+          if (res.ok && res.data && res.data.snapshot) {
+            applyWorldsSnapshot(res.data.snapshot);
+            void fetchWorldSky(worldState.skyOffsetMinutes);
+            void fetchWorldWeatherData();
+            showToast("Location updated (" + rLat + ", " + rLon + ")");
+          }
+        },
+        () => {
+          geoBtn.disabled = false;
+          showToast("Location permission denied");
+        },
+        { maximumAge: 600000, timeout: 8000, enableHighAccuracy: false },
+      );
+    };
+    locBtns.appendChild(saveLocBtn);
+    locBtns.appendChild(clearLocBtn);
+    locBtns.appendChild(geoBtn);
+    ctrls.appendChild(locBtns);
+    sc.appendChild(ctrls);
+  }
+
+  function closeSheet() {
+    sheetScrubRange = null;
+    sheetScrubReadout = null;
+    $("sheetBackdrop").classList.remove("open");
+  }
   $("sheetBackdrop").onclick = (e) => { if (e.target === $("sheetBackdrop")) closeSheet(); };
 
   async function exchangeToken(rawToken) {
@@ -3035,6 +4047,7 @@ export function buildMobileAppHtml(): string {
       // Fall through to WebSocket reconnect loop
     }
     $("authGate").classList.remove("open");
+    void bootstrapWorlds();
     if (ws) {
       const prev = ws;
       ws = null;
@@ -3192,14 +4205,41 @@ export function buildMobileAppHtml(): string {
     else document.documentElement.removeAttribute("data-theme");
     try { localStorage.setItem("aeolus_pwa_theme", next); } catch {}
     syncThemeUi();
+    pushWorldEngineState({ theme: next });
     showToast(next === "paper" ? "Field Paper theme" : "Field Dark theme");
   }
   syncThemeUi();
+  initWorldEngine();
 
   $("modelPill").onclick = () => openSheet("models");
   $("sessionsPill").onclick = () => openSheet("sessions");
   $("pausePill").onclick = () => sendAction({ type: "pause", paused: !(snap && snap.paused) });
   $("themeToggleBtn").onclick = toggleTheme;
+  if ($("sidebarThemeBtn")) $("sidebarThemeBtn").onclick = toggleTheme;
+  if ($("sidebarNewBtn")) $("sidebarNewBtn").onclick = () => sendAction({ type: "new" });
+  if ($("skyScrubToggleBtn")) {
+    $("skyScrubToggleBtn").onclick = () => {
+      const p = $("skyScrubPill");
+      if (p) p.classList.toggle("expanded");
+    };
+  }
+  if ($("skyScrubCloseBtn")) {
+    $("skyScrubCloseBtn").onclick = () => {
+      const p = $("skyScrubPill");
+      if (p) p.classList.remove("expanded");
+    };
+  }
+  if ($("skyScrubRange")) {
+    $("skyScrubRange").addEventListener("input", (e) => {
+      setSkyOffsetMinutes(Number(e.target.value));
+    });
+  }
+  if ($("skyScrubLiveBtn")) {
+    $("skyScrubLiveBtn").onclick = () => {
+      if ($("skyScrubRange")) $("skyScrubRange").value = "0";
+      setSkyOffsetMinutes(0);
+    };
+  }
 
   function dispatchControl(el) {
     const act = el.getAttribute("data-action");
@@ -3220,7 +4260,7 @@ export function buildMobileAppHtml(): string {
     }
   }
 
-  document.querySelectorAll(".chip").forEach((el) => {
+  document.querySelectorAll(".chip, .sb-nav-btn, #sidebarWorldPill, #sidebarWorldsBtn").forEach((el) => {
     el.onclick = () => dispatchControl(el);
   });
 
@@ -3340,7 +4380,7 @@ export function buildMobileAppHtml(): string {
   };
 
   connect();
-  if (initialSheet && ["stage", "sparks", "gaze", "chemistry", "deck", "about"].includes(initialSheet)) {
+  if (initialSheet && ["stage", "sparks", "gaze", "chemistry", "deck", "about", "worlds"].includes(initialSheet)) {
     setTimeout(() => openSheet(initialSheet), 500);
   }
 })();

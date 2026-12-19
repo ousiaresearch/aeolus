@@ -5,6 +5,34 @@ Aeolus remains **100% first-party `agy` quota** with **zero extra runtime npm de
 
 ---
 
+## [0.3.0] — Desktop Cockpit, Native Electron Shell & Open Living Worlds Engine
+
+### Added
+- **Widescreen Desktop + Mobile Cockpit (`src/remote/mobileAppHtml.ts`, `src/remote/livingWorldsEngine.ts`):**
+  - Full-bleed `60fps` living canvas behind a frosted-glass desktop sidebar (`252px`, `>=900px` viewport), translucent message bubbles, floating composer pill with live `/embody` companion sprite dock, collapsible 24h **Sky Time Scrubber**, and live **Worlds Gallery** preview sheet (`openSheet("worlds")`).
+  - Preserves the compact Field Dark / Field Paper Mobile PWA (`<900px`) with `◇ worlds` tile, battery-safe `30fps` mobile cap, `visibilitychange` pause, and zero-motion `field-instrument` / `prefers-reduced-motion` escape hatch.
+- **7 Signature Living Worlds + Focus Mode (`src/store/skyMath.ts`, `src/store/worlds.ts`):**
+  - **`far-watch` *(Default)*:** Pure J2000 real-sky astronomical observatory (`134` spectral-colored stars, `22` constellations, real Sun twilight/daylight gradient, Meeus Moon phase & position, Ousia brass orbital reticle, live working-agent beacons).
+  - **`nouns-square` *(CC0)*:** Crisp 32×32 pixel town square where each active agent/subagent wears its own deterministic pair of CC0 Noggles glasses.
+  - **`orrery-1911`:** *Risomorphism-1911* mechanical brass solar system using JPL Standish Keplerian orbital elements for today's UTC date.
+  - **`wind-atlas`:** Hand-engraved barometric streamline chart driven by real local wind speed/direction (15-min server-cached zero-key Open-Meteo proxy).
+  - **`scriptorium`:** Candlelit observatory library with arched clerestory dust motes and reasoning-reactive tallow glow.
+  - **`rain-greenhouse`:** Victorian botanical glasshouse synced to real local weather/precipitation with sliding glass raindrops.
+  - **`meadow-32`:** Open 32-bit day-cycle habitat with original starter creatures and clean drop-in personal sprite-pack support (`docs/LIVING_WORLDS.md`).
+  - **`field-instrument`:** Zero-motion static Field Dark / Field Paper focus mode.
+- **Open Living Worlds SDK & Surface Parity (`src/store/worlds.ts`, `aeolus world`, `/world`, `/api/worlds*`):**
+  - One-command local/Git install (`aeolus world install <dir|git:owner/repo[@ref]>`) with strict SSRF redirect validation, symlink/extension filtering, atomic `0o600` storage, coarse `0.01°` privacy location rounding, sandboxed `allowScript: false` default, and `/api/worlds/asset/:id/*` `realpathSync` + SVG sandbox containment.
+  - Full parity across CLI, TUI, Telegram, Discord (mutating subcommands private-DM guarded), and Mobile/Desktop Cockpit.
+- **Native Electron Desktop Shell (`desktop/`, `.github/workflows/desktop.yml`):**
+  - Zero-fork frameless desktop app wrapping the shared Cockpit with `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, OS `safeStorage` token encryption, HTTPS/loopback-only URL validation, system tray, `Cmd/Ctrl+Shift+A` summon hotkey, and 4-target CI matrix (`.dmg` arm64/x64, `.AppImage`/`.deb`, `.exe`) — keeping the core `aeolus` CLI binary 100% zero extra runtime deps.
+
+### Fixed
+- **Background Reserve Admission & Safe Mission Recovery (`ea77cfe`):**
+  - Enforced background admission on scheduled dispatch (preserving durable slots across upgrades), prevented weekly spend resets across timestamp variants/omitted deadlines/rising balances, and fenced ambiguous post-dispatch mission attempts unless a complete final checkpoint confirms status.
+  - Shared quota validation and accounting between `/quota reserve` and read-only `/quota preview` (including closed `v0.2.3` ledgers before first writable open), added optional `--preview-token=<token>` snapshot pinning, restricted Telegram/Discord previews to private DM, and separated `/quota rollout off` from `/quota off`.
+
+---
+
 ## [0.2.3] — Managed MCP Hub + Vault Proxy, 32-Tool Built-In Connectors, Gemini Helium & `agy 1.6.0` Alignment
 
 ### Added

@@ -114,6 +114,7 @@ import { applyFlowCommand } from "../store/flows.js";
 import { applyQuotaAutopilotCommand } from "../store/quotaAutopilot.js";
 import { applyWorkCommand } from "../store/workView.js";
 import { applySkillCommand } from "../store/skillInstaller.js";
+import { applyWorldCommand } from "../store/worlds.js";
 import { applyJournalCommand } from "../store/journal.js";
 import { applyPeopleCommand } from "../store/people.js";
 import { BUILTIN_STARTER_PACKS } from "../store/builtinPacks.js";
@@ -476,6 +477,7 @@ export const TELEGRAM_BOT_COMMANDS = [
   { command: "voice", description: "Voice Presence (voice-note replies & TTS settings)" },
   { command: "sprite", description: "Live animated companion activity card (on/off/test)" },
   { command: "embody", description: "Design, animate & compile your companion's 8-frame pixel form" },
+  { command: "world", description: "Switch Living Worlds & sky location" },
   { command: "skills", description: "List, audit, or lint local skills & rules" },
   { command: "skill", description: "Tier 2 optional skill packs & audited installer" },
   { command: "kanban", description: "View or update local SQLite Kanban tasks" },
@@ -3312,7 +3314,7 @@ export class TelegramGateway {
           "",
           "**Companion, Presence & Embodiment**",
           "- `/onboard` · `/presence` · `/briefing [--card]` · `/remind <when task>`",
-          "- `/voice [mode]` · `/sprite [on|off|test]` · `/embody [brief|status]` · `/imagine <brief>`",
+          "- `/voice [mode]` · `/sprite [on|off|test]` · `/embody [brief|status]` · `/world [list|use|location]` · `/imagine <brief>`",
           "- `/journal` · `/people` · `/recall [query]` · `/project` · `/connect` · `/tools` · `/mcp`",
           "",
           "**Autonomy, Fleet & Code**",
@@ -4682,6 +4684,28 @@ export class TelegramGateway {
         profile: getActiveProfile(),
         scriptPath: join(import.meta.dir, "..", "index.tsx"),
       });
+      await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
+      return;
+    }
+
+    if (cmd === "/world") {
+      const sub = (arg.trim().split(/\s+/)[0] ?? "").toLowerCase();
+      const isReadOnly =
+        sub === "" ||
+        sub === "list" ||
+        sub === "status" ||
+        sub === "help" ||
+        sub === "-h" ||
+        sub === "--help";
+      if (!isReadOnly && !route.isPrivate) {
+        await this.sendTextSafe(
+          chatId,
+          "🛡 Managing Living Worlds is restricted to private DM chats.",
+          threadOpt,
+        );
+        return;
+      }
+      const res = await applyWorldCommand(arg, { dir: this.getProfileDir() });
       await this.sendTextSafe(chatId, this.scrub(res.message), threadOpt);
       return;
     }

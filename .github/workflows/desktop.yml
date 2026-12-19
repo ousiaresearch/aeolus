@@ -1,0 +1,70 @@
+name: Build Desktop Shell
+
+on:
+  push:
+    tags:
+      - "v*"
+      - "v0.3.*"
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional git ref or tag to build (defaults to current ref)"
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Desktop (${{ matrix.os_label }}-${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            os_label: mac
+            arch: arm64
+            platform_flag: --mac --arm64
+          - runner: macos-15-intel
+            os_label: mac
+            arch: x64
+            platform_flag: --mac --x64
+          - runner: ubuntu-latest
+            os_label: linux
+            arch: x64
+            platform_flag: --linux --x64
+          - runner: windows-latest
+            os_label: win
+            arch: x64
+            platform_flag: --win --x64
+    runs-on: ${{ matrix.runner }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm install
+
+      - name: Package Electron app
+        working-directory: desktop
+        run: npx electron-builder ${{ matrix.platform_flag }} --publish never
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aeolus-desktop-${{ matrix.os_label }}-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            desktop/dist/Aeolus-*.dmg
+            desktop/dist/Aeolus-*.AppImage
+            desktop/dist/Aeolus-*.deb
+            desktop/dist/Aeolus-*.exe
