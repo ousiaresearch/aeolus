@@ -7,7 +7,7 @@
   "description": "Aeolus — an open-source workbench for Google Antigravity CLI. Built by Ousia Research.",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ousiaresearch/aeolus.git"
+    "url": "https://github.com/ousiaresearch/aeolus-agent.git"
   },
   "bin": {
     "aeolus": "./bin/aeolus"

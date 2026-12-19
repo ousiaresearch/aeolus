@@ -79,9 +79,9 @@ Before calling any write/send slug (e.g., creating a calendar invite with extern
 aeolus_vault_status()
 
 # Inspect existing open/closed GitHub issues, PRs, and CI runs
-aeolus_github(action="issues_list", repo="ousiaresearch/aeolus", state="open", limit=15)
-aeolus_github(action="prs_list", repo="ousiaresearch/aeolus", state="open", limit=10)
-aeolus_github(action="runs_list", repo="ousiaresearch/aeolus", limit=8)
+aeolus_github(action="issues_list", repo="ousiaresearch/aeolus-agent", state="open", limit=15)
+aeolus_github(action="prs_list", repo="ousiaresearch/aeolus-agent", state="open", limit=10)
+aeolus_github(action="runs_list", repo="ousiaresearch/aeolus-agent", limit=8)
 
 # Inspect existing Linear tickets matching the topic
 aeolus_linear_issues(action="list", query="watch recover", limit=15)

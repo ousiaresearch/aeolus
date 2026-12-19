@@ -1,6 +1,6 @@
 # Developing Aeolus
 
-Source anchor: [ousiaresearch/aeolus, 7f91f6f](https://github.com/ousiaresearch/aeolus/tree/7f91f6f8755a7b9ab2d7399644f0e29ba1f4d68c). This describes that tree, not every release. The standalone banner may lag source changes. Compare the requested branch, current remote, local changes and installed artifact separately. Re-check help before changing this guide.
+Source anchor: [ousiaresearch/aeolus-agent, 7f91f6f](https://github.com/ousiaresearch/aeolus-agent/tree/7f91f6f8755a7b9ab2d7399644f0e29ba1f4d68c). This describes that tree, not every release. The standalone banner may lag source changes. Compare the requested branch, current remote, local changes and installed artifact separately. Re-check help before changing this guide.
 
 ## Find the owning layer
 

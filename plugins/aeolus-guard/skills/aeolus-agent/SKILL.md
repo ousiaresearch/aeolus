@@ -14,7 +14,7 @@ metadata:
 
 ## When to Use
 
-Use for Ousia Research's **Aeolus** (`ousiaresearch/aeolus`), the terminal cockpit and remote companion for Google's **Antigravity CLI** (`agy`). Aeolus owns the UI, profiles, workspaces, local memory and orchestration. `agy` owns sign-in, model execution, provider permissions and subscription quota. Do not substitute Hermes commands, a separate model API or another account.
+Use for Ousia Research's **Aeolus** (`ousiaresearch/aeolus-agent`), the terminal cockpit and remote companion for Google's **Antigravity CLI** (`agy`). Aeolus owns the UI, profiles, workspaces, local memory and orchestration. `agy` owns sign-in, model execution, provider permissions and subscription quota. Do not substitute Hermes commands, a separate model API or another account.
 
 ## Start with the right instance
 

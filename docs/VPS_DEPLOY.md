@@ -52,7 +52,7 @@ agy usage --json
 Zero Bun or Git checkout required on the VPS — the compiled binary embeds all `.eikon` sprites and the `aeolus-guard` plugin:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus-agent/main/install.sh | sh
 export PATH="$HOME/.local/bin:$PATH"
 
 # Verify standalone install + readiness (non-interactive safe over SSH)

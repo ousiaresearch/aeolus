@@ -4,7 +4,7 @@ import { AEOLUS_VERSION } from "../runtime/embeddedBundle.js";
 import { AEOLUS_DIR } from "./discovery.js";
 
 export const UPDATE_CACHE_PATH = join(AEOLUS_DIR, "update-check.json");
-export const DEFAULT_RELEASES_API = "https://api.github.com/repos/ousiaresearch/aeolus/releases/latest";
+export const DEFAULT_RELEASES_API = "https://api.github.com/repos/ousiaresearch/aeolus-agent/releases/latest";
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface UpdateCheckResult {
@@ -173,7 +173,7 @@ export function formatUpdateCheckSummary(result: UpdateCheckResult): string {
     const lines = [
       `Update available: v${result.currentVersion} → v${result.latestVersion}`,
       result.releaseUrl ? `Release: ${result.releaseUrl}` : "",
-      `Upgrade (installer): curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh`,
+      `Upgrade (installer): curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus-agent/main/install.sh | sh`,
       `Upgrade (source):    git pull && bun run build:binary`,
     ].filter(Boolean);
     return lines.join("\n");

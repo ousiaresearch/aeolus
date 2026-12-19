@@ -1476,7 +1476,7 @@ async function runScrapeUrlTool(
     const res = await fetchWithTimeout(fetchFn, urlCheck.url.toString(), {
       method: "GET",
       headers: {
-        "User-Agent": "Aeolus/0.1 (+https://github.com/ousiaresearch/aeolus)",
+        "User-Agent": "Aeolus/0.1 (+https://github.com/ousiaresearch/aeolus-agent)",
         Accept: "text/markdown,text/plain,text/html;q=0.9,*/*;q=0.5",
       },
     });
@@ -1949,7 +1949,7 @@ async function runGithubTool(
   const repo = typeof args.repo === "string" ? args.repo.trim() : "";
   if (!repo || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     return makeTextResult(
-      "Error: `repo` in 'owner/name' format is required for aeolus_github (e.g. 'ousiaresearch/aeolus').",
+      "Error: `repo` in 'owner/name' format is required for aeolus_github (e.g. 'ousiaresearch/aeolus-agent').",
       true,
     );
   }

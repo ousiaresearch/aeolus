@@ -632,7 +632,7 @@ export async function ingestRecallUrl(
       redirect: "follow",
       signal: controller.signal,
       headers: {
-        "User-Agent": "Aeolus-DeepRecall/0.1 (+https://github.com/ousiaresearch/aeolus)",
+        "User-Agent": "Aeolus-DeepRecall/0.1 (+https://github.com/ousiaresearch/aeolus-agent)",
         Accept: "text/html,text/plain,text/markdown,application/json;q=0.8,*/*;q=0.5",
       },
     });

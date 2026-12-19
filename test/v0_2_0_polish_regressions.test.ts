@@ -403,11 +403,11 @@ describe("v0.2.0 Polish & Hardening Regressions", () => {
       currentVersion: "0.2.0-rc3",
       latestVersion: "0.2.0",
       updateAvailable: true,
-      releaseUrl: "https://github.com/ousiaresearch/aeolus/releases/tag/v0.2.0",
+      releaseUrl: "https://github.com/ousiaresearch/aeolus-agent/releases/tag/v0.2.0",
       checkedAt: new Date().toISOString(),
       fromCache: false,
     });
-    expect(summary).toContain("https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh");
+    expect(summary).toContain("https://raw.githubusercontent.com/ousiaresearch/aeolus-agent/main/install.sh | sh");
     expect(summary).not.toContain("scripts/install.sh");
 
     // 3. CLI forwards --help and subcommand flags to subArgs instead of hijacking

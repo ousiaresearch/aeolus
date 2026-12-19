@@ -1,6 +1,6 @@
 # Aeolus Desktop Shell
 
-Native Electron shell for [Aeolus](https://github.com/ousiaresearch/aeolus) (Ousia Research). It lives in `desktop/` as an isolated package so the core `aeolus` standalone binary stays zero-extra-dependency.
+Native Electron shell for [Aeolus](https://github.com/ousiaresearch/aeolus-agent) (Ousia Research). It lives in `desktop/` as an isolated package so the core `aeolus` standalone binary stays zero-extra-dependency.
 
 ## Quick Start
 

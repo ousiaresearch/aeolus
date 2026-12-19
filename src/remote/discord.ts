@@ -206,7 +206,7 @@ export function createFetchDiscordApi(
     for (let attempt = 0; attempt < 3; attempt++) {
       const headers: Record<string, string> = {
         Authorization: `Bot ${cleanToken}`,
-        "User-Agent": "AeolusBot (https://github.com/ousiaresearch/aeolus, 0.2)",
+        "User-Agent": "AeolusBot (https://github.com/ousiaresearch/aeolus-agent, 0.2)",
       };
 
       let reqBody: BodyInit | undefined;

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Aeolus — One-Command Zero-Dependency Installer (macOS & Linux)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ousiaresearch/aeolus-agent/main/install.sh | sh
 # Options (via env vars):
 #   AEOLUS_VERSION=v0.2.0        Pin a specific release tag (default: latest)
 #   AEOLUS_INSTALL_DIR=~/.local/bin  Install directory (default: $HOME/.local/bin)
@@ -9,7 +9,7 @@
 
 set -eu
 
-REPO="ousiaresearch/aeolus"
+REPO="ousiaresearch/aeolus-agent"
 INSTALL_DIR="${AEOLUS_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${AEOLUS_VERSION:-latest}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
