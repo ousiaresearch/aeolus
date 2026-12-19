@@ -185,6 +185,7 @@ export type BridgeEvent =
   | { type: "permission_resolved"; approvalId: string; optionId: string | null; reason?: string }
   | {
       type: "turn_done";
+      requestId?: string;
       assistantText: string;
       finalSegmentText?: string;
       hadProgressMessages?: boolean;
@@ -1394,6 +1395,7 @@ export class RemoteAcpBridge {
       toolCalls: [],
       timestamp: Date.now(),
     });
+    const requestId = this.state.messages[this.state.messages.length - 1]!.id;
     this.state.activity = "thinking";
     this.state.statusNote = isCompactCmd ? "Compacting context…" : "Thinking…";
     this.broadcastSnapshot();
@@ -1588,6 +1590,7 @@ export class RemoteAcpBridge {
 
       this.emit({
         type: "turn_done",
+        requestId,
         assistantText,
         finalSegmentText,
         hadProgressMessages,

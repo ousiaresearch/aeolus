@@ -1323,6 +1323,11 @@ ${safeWorldsEngineJs}
         entry.toolNodes.set(tid, tn);
       }
       const icon = tc.status === "completed" ? "✓" : tc.status === "failed" ? "✖" : "◐";
+      if (window.aeolusDesktop) {
+        const family = String(tc.kind || tc.title || "").toLowerCase().match(/^(terminal|shell|execute|command|read|view|open|edit|write|patch|delete|fetch|research|web|search|image|picture|memory|recall|agent|delegate|fork|task|background)/)?.[1];
+        tn.sum.dataset.kind = family === "shell" ? "terminal" : family || "unknown";
+        tn.sum.dataset.live = icon === "◐" ? "yes" : "no";
+      }
       const sumText = icon + " " + (tc.title || "tool");
       if (tn.lastSum !== sumText) {
         tn.sum.textContent = sumText;
@@ -1408,7 +1413,41 @@ ${safeWorldsEngineJs}
     }
   }
 
+  // Desktop-only presentation metadata. Never forward text, IDs or response objects.
+  let windTurn, windSession, windEnd, windBlocked, windOffline = false;
+  const sealIds = new Map();
+  function publishWind(s, event) {
+    if (!window.aeolusDesktop || !s) return;
+    const messages = s.messages || [];
+    const last = messages.at(-1);
+    const id = messages.findLast(x => x.role === "user")?.id;
+    const accepted = windSession === s.sessionId && id && id !== windTurn && last?.role === "user" && s.activity === "thinking";
+    if (id !== windTurn || windSession !== s.sessionId) { windEnd = null; windBlocked = false; }
+    const ap = s.pendingApproval;
+    if (windOffline || s.activity === "error" || s.statusNote === "Cancelled" || s.statusNote === "Permission denied" ||
+        (event?.type === "permission_resolved" && ap && ap.approvalId === event.approvalId &&
+         (!event.optionId || !ap.options?.some(o => o.optionId === event.optionId && o.kind?.startsWith("allow"))))) {
+      windEnd = null; windBlocked = true;
+    }
+    windTurn = id; windSession = s.sessionId;
+    if (event?.type === "turn_done" && id && id === event.requestId && !s.pendingApproval && !windOffline && ["thinking","working","tool_use"].includes(s.activity)) {
+      windEnd = !windBlocked && event.stopReason === "end_turn" ? "complete" : event.stopReason === "cancelled" ? "interrupted" : null;
+    }
+    const root = document.documentElement.dataset;
+    const key = s.cwd || "default";
+    if (!sealIds.has(key)) sealIds.set(key, crypto.getRandomValues(new Uint32Array(1))[0]);
+    root.seal = sealIds.get(key);
+    root.thread = messages.length ? "yes" : "no";
+    const active = last?.role === "assistant" && (last.toolCalls || []).some(t => ["pending","in_progress"].includes(t.status));
+    root.activity = windOffline ? "disconnected" : s.activity === "error" ? "error" : s.pendingApproval ? "approval" :
+      s.statusNote === "Cancelled" ? "interrupted" : s.activity === "idle" ? windEnd || "idle" :
+      active || s.activity === "tool_use" ? "tool" : s.activity === "thinking" ? "thinking" :
+      s.activity === "working" && last?.streaming ? "streaming" : "idle";
+    document.dispatchEvent(new Event(accepted ? "wind-send" : "wind-sync"));
+  }
+
   function renderSnapshot(s) {
+    publishWind(s);
     snap = s;
     const busy = ["thinking","working","tool_use"].includes(s.activity);
     const dot = $("connDot");
@@ -3446,6 +3485,16 @@ ${safeWorldsEngineJs}
   }
 
   function syncSidebarWorldCard() {
+    if (window.aeolusDesktop) {
+      const w = worldState.weather, age = Date.now() - Date.parse(w?.fetchedAt);
+      const live = w?.ok && age >= 0 && age < 900000;
+      const d = document.documentElement.dataset;
+      d.sky = worldState.activeWorldId;
+      d.flow = live ? Math.max(-1,Math.min(1,Math.sin(w.windDirectionDeg*Math.PI/180)*w.windSpeedKmh/50)) : 0.2;
+      d.lux = live ? Math.max(0,Math.min(1,1-normalizeClientWeather(w).cloudCover)) : 0.6;
+      d.expires = live ? Date.parse(w.fetchedAt) + 900000 : 0;
+      document.dispatchEvent(new Event("wind-sync"));
+    }
     const spec = findActiveWorldSpec();
     const api = window.AeolusWorlds;
     const meta = api && typeof api.getWorldMeta === "function" ? api.getWorldMeta(resolveRenderWorldId(worldState.activeWorldId)) : null;
@@ -3515,7 +3564,7 @@ ${safeWorldsEngineJs}
   function pushWorldEngineState(patch) {
     if (!worldEngine) return;
     try {
-      worldEngine.setState(patch);
+      worldEngine.setState(document.documentElement.hasAttribute("data-wind") ? {...patch, reducedMotion:true} : patch);
     } catch {}
   }
 
@@ -3554,6 +3603,7 @@ ${safeWorldsEngineJs}
     syncSidebarWorldCard();
   }
 
+  document.addEventListener("wind-budget", () => pushWorldEngineState({reducedMotion:isReducedMotionPreferred()}));
   function initWorldEngine() {
     const canvas = $("worldCanvas");
     if (!canvas || !window.AeolusWorlds || typeof window.AeolusWorlds.create !== "function") return;
@@ -4058,6 +4108,7 @@ ${safeWorldsEngineJs}
     ws = sock;
     sock.onopen = () => {
       if (ws !== sock) return;
+      windOffline = false;
       reconnectMs = 1000;
       $("connDot").className = "dot ok";
     };
@@ -4082,6 +4133,7 @@ ${safeWorldsEngineJs}
     }
 
     ws.onmessage = (ev) => {
+      if (ws !== sock) return;
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot" && msg.snapshot) renderSnapshot(msg.snapshot);
@@ -4098,7 +4150,9 @@ ${safeWorldsEngineJs}
             bar.style.display = "block";
           }
         }
+        else if (msg.type === "permission_resolved") publishWind(snap, msg);
         else if (msg.type === "turn_done") {
+          publishWind(snap, msg);
           const bar = $("liveStepsBar");
           if (bar) bar.style.display = "none";
         }
@@ -4158,10 +4212,18 @@ ${safeWorldsEngineJs}
             }
           }
         }
+        // Deltas often arrive without a snapshot. Ignore stale identities and never
+        // feed the event payload or message body to the desktop renderer.
+        if (window.aeolusDesktop && ["delta","thought","tool_call_delta","tool_call"].includes(msg.type) &&
+            ["thinking","working","tool_use"].includes(snap?.activity) && !windEnd &&
+            msg.messageId && msg.messageId === snap.messages.at(-1)?.id) {
+          publishWind({...snap, activity:msg.type === "thought" ? "thinking" : "working"});
+        }
       } catch {}
     };
     sock.onclose = (ev) => {
       if (ws !== sock) return;
+      windOffline = true; publishWind(snap);
       $("connDot").className = "dot err";
       if (ev.code === 4401) {
         $("authGate").classList.add("open");
@@ -4283,7 +4345,7 @@ ${safeWorldsEngineJs}
     promptEl.style.height = Math.min(130, promptEl.scrollHeight) + "px";
   });
   promptEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       submitPrompt();
     }
